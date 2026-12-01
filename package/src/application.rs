@@ -6,10 +6,16 @@ pub const MANIFEST_BYTES: usize = 512;
 pub const DESCRIPTOR_BYTES: usize = 112;
 pub const MAX_METADATA_BYTES: usize = 16 * 1024;
 pub const MAX_RESOURCES: usize = 128;
-pub const MAX_ELF_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_ELF_BYTES: u64 = 192 * 1024 * 1024;
 pub const MAX_RESOURCE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_ICON_BYTES: u64 = 8 + 256 * 256 * 4;
-pub const MAX_MEMORY_BYTES: u64 = 65535 * 4096;
+/// Aggregate process charge, including mappings created after loading the ELF.
+/// The image loader enforces its separate image-frame representation limit.
+pub const MAX_MEMORY_BYTES: u64 = u32::MAX as u64 * 4096;
+const MAX_DRIVER_MEMORY_BYTES: u64 = 65535 * 4096;
+/// The main thread and up to 62 workers. A separate selector in the
+/// kernel's 64-bit timed-receive mask belongs to the document handler.
+pub const MAX_THREADS: u16 = 63;
 
 /// Signed discovery metadata only; categories confer no runtime privileges.
 pub mod category {
@@ -144,6 +150,11 @@ impl<'a> Manifest<'a> {
         let entry = u16_at(bytes, 54);
         let width = u16_at(bytes, 56);
         let height = u16_at(bytes, 58);
+        let (max_threads, max_memory) = if domain == Domain::Driver {
+            (16, MAX_DRIVER_MEMORY_BYTES)
+        } else {
+            (MAX_THREADS, MAX_MEMORY_BYTES)
+        };
         if u64_at(bytes, 16) == 0
             || u64_at(bytes, 24)
                 & !(if domain == Domain::Driver {
@@ -152,9 +163,9 @@ impl<'a> Manifest<'a> {
                     permission::KNOWN
                 })
                 != 0
-            || !(4096..=MAX_MEMORY_BYTES).contains(&u64_at(bytes, 32))
+            || !(4096..=max_memory).contains(&u64_at(bytes, 32))
             || !(1..=MAX_RESOURCE_BYTES).contains(&u64_at(bytes, 40))
-            || !(1..=16).contains(&u16_at(bytes, 48))
+            || !(1..=max_threads).contains(&u16_at(bytes, 48))
             || !(1..=64).contains(&u16_at(bytes, 50))
             || u16_at(bytes, 52) > 16
             || !matches!(entry, 1 | 2)
@@ -178,7 +189,13 @@ impl<'a> Manifest<'a> {
             }
             let c = Component { record };
             let limit = match c.kind() {
-                1 if !gpu && i == 0 && name == "executable" => MAX_ELF_BYTES,
+                1 if !gpu && i == 0 && name == "executable" => {
+                    if domain == Domain::Driver {
+                        128 * 1024 * 1024
+                    } else {
+                        MAX_ELF_BYTES
+                    }
+                }
                 4 if gpu && i == 0 && name == "gpu-backend" => {
                     crate::driver::gpu_protocol::MAX_BACKEND_ELF
                 }
@@ -255,6 +272,9 @@ impl<'a> Manifest<'a> {
     }
     pub fn io_bytes(&self) -> u64 {
         u64_at(self.bytes, 40)
+    }
+    pub fn threads(&self) -> u16 {
+        u16_at(self.bytes, 48)
     }
     pub fn instances(&self) -> u16 {
         u16_at(self.bytes, 50)

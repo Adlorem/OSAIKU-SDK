@@ -6,6 +6,7 @@
 //! compare them with its live registry before granting access.
 use core::num::NonZeroU64;
 pub mod direct;
+pub mod wifi_frames;
 pub mod event;
 pub mod network_diagnostic;
 pub mod shared;

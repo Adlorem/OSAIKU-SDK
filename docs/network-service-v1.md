@@ -82,7 +82,7 @@ BUSY may be retried. After acceptance, poll its id instead of resubmitting.
 ## Service lifecycle and limits
 
 Only the registered network service endpoint may use TAKE 20, COMPLETE 21,
-CONFIGURATION 22, VALIDATE 23 and LINK_STATE 24. Completions must match the
+CONFIGURATION 22, VALIDATE 23, LINK_STATE 24 and PUBLISH_UTC 25. Completions must match the
 taken id/owner/handle/epoch, fit the request's output bound, and occur once.
 The service validates grants each turn; its L2 wait is bounded to 10 ms.
 Owner exit clears its grants/requests. Service loss/replacement resets policy
@@ -90,10 +90,23 @@ to offline. Link loss advances the epoch and retires grants while preserving
 static/DHCP selection; applications need new policy grants after recovery.
 DHCP lease loss removes the address and sockets; there is no static fallback.
 
+After IPv4 configuration, the service obtains UTC using an SNTPv4 request on
+UDP port 123. DHCP option 42 supplies the preferred server. With static
+addressing or when the DHCP server omits the option or its time server fails,
+the client can query Cloudflare at 162.159.200.1 or 162.159.200.123. A reply
+must come from the selected endpoint and echo the outstanding request. A
+successful sample is refreshed hourly and a new connection starts a fresh query.
+This system socket is independent of application Internet permissions.
+
+`PUBLISH_UTC (25)` carries the active epoch and eight little-endian bytes of
+Unix time in microseconds. The kernel accepts it from the registered service
+after link-up and publication of an applied IPv4 address. The sample and
+calibrated counter supply `CLOCK_REALTIME` across disconnects.
+
 The profile selects one Ethernet or Wi-Fi interface, eight sessions, 1500-byte
 IP MTU, 4096-byte TX/RX socket buffers and fixed 16-frame RX/TX queues. It has
 no heap allocator, IPv6, IP fragmentation, listeners, raw sockets, proxy, mDNS,
-or packet forwarding. ARP, ICMP echo, DHCP and DNS control traffic is generated
+or packet forwarding. ARP, ICMP echo, DHCP, NTP and DNS control traffic is generated
 by the service only while enabled. The pinned stack is smoltcp 0.14.0 (0BSD),
 with bounded socket storage and checksum validation. It is not linked into
 the kernel. Runtime stack/image memory is separately charged to this service.
@@ -124,21 +137,40 @@ closed on old kernels; deploy kernel, SDK clients and services together.
 | POLICY_TAKE 33 / POLICY_DECIDE 34 | policyd only; exact pending id and owner. Decision revalidates the live application instance. Public callers cannot impersonate the policy service. |
 | CONTROL_POLL 35 | Owner/id; BUSY until terminal result, consumed once. Request admission deadline 30 s. Wi-Fi-on completion returns authority epoch and SESSION_DEADLINE (u64::MAX); the panel then asynchronously submits RADIO. Explicit revocation or owner/service termination ends authority; individual operations remain bounded to 30 s. |
 | OUTBOUND_REQUEST 36 | Live application only; kernel replaces owner and package identity. Destination, deadline/budget and intent payload described below. Returns stable request id. |
-| OUTBOUND_ROW 37 | Panel only; id is queue slot 0..7. Reply id is the stable request; flags 0 pending/1 valid grant/2 refused or revoked. Package name from authenticated application context occupies data 384..512. |
-| OUTBOUND_DECIDE 38 | Panel and physical receipt; stable id, flags 1 allow/0 deny. Allow queues policyd validation; it does not directly create a grant. |
-| OUTBOUND_RESULT 39 | Request owner/id; BUSY until completed. Inspect result; success supplies the grant handle/epoch for existing OPEN/RESOLVE. Retained until deadline for visible revocation. |
-| OUTBOUND_REVOKE 40 | Panel and physical receipt; stable request id. Revokes its actual handle. |
+| OUTBOUND_ROW 37 | The panel reads one slot. Slots 0–7 hold individual requests (0 pending, 1 active, 2 completed or revoked). Slots 8–15 hold site or application sessions (3 or 5). Slots 16–31 hold remembered applications (7 saved, 8 committing, 9 write failed). The reply carries the stable ID and the authenticated package ID in bytes 384–511. |
+| OUTBOUND_DECIDE 38 | The panel supplies a physical action receipt and stable ID. Flag 0 denies, 1 allows one operation, 2 allows the named origin, 4 allows this application instance, and 6 saves Internet access for the signed application. Each handle still goes through policyd. |
+| OUTBOUND_RESULT 39 | The owner polls the request ID until it completes. A successful result gives the handle and epoch for OPEN or RESOLVE. |
+| OUTBOUND_REVOKE 40 | The panel supplies the selected ID and a physical receipt. Revoking a saved permission removes it from OSAIFS and invalidates the handles it covers. |
+| OUTBOUND_LIST 41 | The trusted panel receives 32 consecutive nine-byte slots. Each holds a little-endian u64 ID and a one-byte state. ID zero denotes a free slot. Connections covered by an existing session or saved application are omitted. The panel uses this directory to update its SDK virtual list and resolves details by slot and stable ID. |
 
 `control::outbound(Destination, purpose, DataClass, Redaction, deadline, budget)`
 constructs the typed request. Payload byte 0 is UTF-8 purpose length 1..124,
 byte 1 data class (1 metadata, 2 user data), byte 2 redaction (1 not needed,
-2 applied), byte 3 zero; purpose at 4..128 with zero padding. TCP/UDP length
-128; DNS appends its exact lowercase ASCII name at 128..381. No actual outbound
-content or credentials belong in this record. Data class/redaction are caller
-declarations, not proof of a transformation. Queue is bounded to eight entries.
-Deadline is absolute monotonic milliseconds, no more than 60 s ahead; it includes
-time spent awaiting user consent. Budget maximum 1 MiB (TCP/UDP) or 16 DNS queries.
-Configuration, link/service loss and process retirement invalidate grants.
+2 applied). The purpose occupies bytes 4..128 with zero padding. For an
+ordinary request byte 3 is zero. Ordinary TCP and UDP use length 128. DNS
+appends the exact lowercase ASCII name starting at offset 128. The caller
+declares the data class and redaction. Packet contents and credentials remain
+outside this record.
+
+For HTTP or HTTPS, call `control::for_site(&mut request, host, port, secure)`
+after constructing the request. Byte 3 then identifies the scheme (1 HTTP, 2
+HTTPS), the port is explicit and both DNS and TCP carry the canonical host.
+The system binds an approved site to the requesting process generation,
+configuration epoch, scheme, host, port, data class and redaction. Named TCP
+opens must match the address returned by that site's resolver grant or its
+literal IPv4 address. Each TCP operation still has its own byte budget. HTTPS
+clients authenticate the requested hostname against the peer's TLS certificate.
+
+The queue holds eight individual requests and eight site or application sessions.
+An Internet session covers new destinations for the same process instance.
+The protected OSAIFS system volume can remember 16 applications by verified
+publisher and package ID. The panel publishes a permanent change after commit.
+Saved applications appear in the list even after their processes exit. A
+deadline is an absolute monotonic time up to 60 seconds ahead and includes
+the wait for user consent. Named HTTP(S) TCP requests can ask for up to 8 MiB.
+Ordinary TCP/UDP transfers allow up to 1 MiB and DNS allows up to 16 queries.
+Revoking the site closes its active handles. A network epoch change or process
+retirement also invalidates its permissions.
 
 `control::configuration` is shared preflight: validates IPv4 fields including
 on-link gateway, network/broadcast host rejection, unsupported mode/interface,

@@ -419,6 +419,13 @@ ASCII letters, digits, `-`, `_`, `.`) becomes the icon's text, so the wire
 format is unchanged and a host without the image draws the square mark. An
 icon with `src` takes no other text.
 
+An icon with an `action` receives `input::IMAGE_PRESS` and
+`input::IMAGE_RELEASE` for a primary click. `Event::image_position()` returns
+the pixel coordinates within the icon's content box. A release must hit the
+same element and action in the same window incarnation. Dragging six pixels, cancelling
+the gesture or leaving the image discards the pending click. An icon without
+an action remains decorative.
+
 Images are never decoded or scaled at runtime. A build tool rasterizes each
 source, preferably SVG (each size drawn from the vector by resvg), else PNG
 (Lanczos on premultiplied alpha), at a fixed set of sizes into

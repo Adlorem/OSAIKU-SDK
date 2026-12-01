@@ -120,10 +120,19 @@ impl HardwareMapping {
     }
     /// Copy one untrusted TX frame into private service memory before parsing.
     pub fn read_copy_tx(&self, out: &mut [u8]) -> Result<(), Error> {
+        self.read_copy_tx_at(0, out)
+    }
+    pub fn read_copy_tx_at(&self, offset: usize, out: &mut [u8]) -> Result<(), Error> {
+        if offset
+            .checked_add(out.len())
+            .is_none_or(|end| end > PAGE as usize)
+        {
+            return Err(Error::Range);
+        }
         if !(14..=1518).contains(&out.len()) {
             return Err(Error::Range);
         }
-        let at = self.bytes(false, 0, out.len())?;
+        let at = self.bytes(false, offset, out.len())?;
         fence(Ordering::Acquire);
         for (i, b) in out.iter_mut().enumerate() {
             *b = unsafe { core::ptr::read_volatile((at + i as u64) as *const u8) };
@@ -131,10 +140,19 @@ impl HardwareMapping {
         Ok(())
     }
     pub fn write_copy_rx(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.write_copy_rx_at(0, data)
+    }
+    pub fn write_copy_rx_at(&mut self, offset: usize, data: &[u8]) -> Result<(), Error> {
+        if offset
+            .checked_add(data.len())
+            .is_none_or(|end| end > PAGE as usize)
+        {
+            return Err(Error::Range);
+        }
         if !(14..=1518).contains(&data.len()) {
             return Err(Error::Range);
         }
-        let at = self.bytes(false, PAGE as usize, data.len())?;
+        let at = self.bytes(false, PAGE as usize + offset, data.len())?;
         for (i, b) in data.iter().enumerate() {
             unsafe { core::ptr::write_volatile((at + i as u64) as *mut u8, *b) };
         }
@@ -425,6 +443,15 @@ impl DirectDevice {
         self.read_rx_at(page, 0, output)
     }
     pub fn copy_frame_tx(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.copy_frame_tx_at(0, data)
+    }
+    pub fn copy_frame_tx_at(&mut self, offset: usize, data: &[u8]) -> Result<(), Error> {
+        if offset
+            .checked_add(data.len())
+            .is_none_or(|end| end > PAGE as usize)
+        {
+            return Err(Error::Range);
+        }
         if self.closed || !self.mapped {
             return Err(Error::Stale);
         }
@@ -432,12 +459,23 @@ impl DirectDevice {
             return Err(Error::Permission);
         }
         for (i, b) in data.iter().enumerate() {
-            unsafe { core::ptr::write_volatile((DMA_START + i as u64) as *mut u8, *b) };
+            unsafe {
+                core::ptr::write_volatile((DMA_START + offset as u64 + i as u64) as *mut u8, *b)
+            };
         }
         fence(Ordering::Release);
         Ok(())
     }
     pub fn copy_frame_rx(&self, out: &mut [u8]) -> Result<(), Error> {
+        self.copy_frame_rx_at(0, out)
+    }
+    pub fn copy_frame_rx_at(&self, offset: usize, out: &mut [u8]) -> Result<(), Error> {
+        if offset
+            .checked_add(out.len())
+            .is_none_or(|end| end > PAGE as usize)
+        {
+            return Err(Error::Range);
+        }
         if self.closed || !self.mapped {
             return Err(Error::Stale);
         }
@@ -446,7 +484,9 @@ impl DirectDevice {
         }
         fence(Ordering::Acquire);
         for (i, b) in out.iter_mut().enumerate() {
-            *b = unsafe { core::ptr::read_volatile((DMA_START + PAGE + i as u64) as *const u8) };
+            *b = unsafe {
+                core::ptr::read_volatile((DMA_START + PAGE + offset as u64 + i as u64) as *const u8)
+            };
         }
         Ok(())
     }

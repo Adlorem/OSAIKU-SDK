@@ -23,6 +23,20 @@ fn driver_domain_and_sensitive_publisher_scopes_are_independent() {
     assert!(p::application::Package::parse(&forged).is_err());
 }
 #[test]
+fn driver_manifest_keeps_its_independent_memory_ceiling() {
+    let b = package("example.status", 1, 8, &[], false);
+    let end = 192 + u32::from_le_bytes(b[204..208].try_into().unwrap()) as usize;
+    let mut m = b[192..end].to_vec();
+    for (bytes, accepted) in [(65535u64 * 4096, true), (1 << 30, false)] {
+        m[32..40].copy_from_slice(&bytes.to_le_bytes());
+        assert_eq!(
+            p::application::Manifest::parse_for(&m, b.len() as u64, Domain::Driver).is_ok(),
+            accepted
+        );
+    }
+}
+
+#[test]
 fn streaming_and_contiguous_driver_verification_agree() {
     let b = package("example.status", 1, 8, &[], true);
     let policy = policy(2, false, &[4]);

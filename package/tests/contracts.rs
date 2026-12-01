@@ -42,6 +42,9 @@ fn signed(domain: Domain, payload: &[u8], epoch: u64) -> Vec<u8> {
     out
 }
 fn app() -> Vec<u8> {
+    app_with_threads(1)
+}
+fn app_with_threads(threads: u16) -> Vec<u8> {
     let mut p = vec![0; 656];
     p[..8].copy_from_slice(b"OSAMNF01");
     put32(&mut p, 8, 1);
@@ -49,7 +52,7 @@ fn app() -> Vec<u8> {
     put64(&mut p, 16, 5);
     put64(&mut p, 32, 1024 * 1024);
     put64(&mut p, 40, 65536);
-    put16(&mut p, 48, 1);
+    put16(&mut p, 48, threads);
     put16(&mut p, 50, 1);
     put16(&mut p, 54, 1);
     put16(&mut p, 60, 32);
@@ -98,13 +101,15 @@ fn policy<'a>(keys: &'a [TrustedKey]) -> TrustPolicy<'a> {
 
 #[test]
 fn exact_signed_bytes_and_publisher_are_verified_without_granting_a_role() {
-    let data = app();
+    let max_threads = osaiku_package::application::MAX_THREADS;
+    let data = app_with_threads(max_threads);
     let keys = [trust(Domain::Application)];
     let p = Package::parse(&data)
         .unwrap()
         .verify(&policy(&keys))
         .unwrap();
     assert_eq!(p.manifest().id(), "dev.example.hello");
+    assert_eq!(p.manifest().threads(), max_threads);
     assert_eq!(p.sha256(), digest(&data));
     assert_eq!(p.manifest().permissions(), 0);
     assert_eq!(p.check_rollback(6, None), Err(Error::Rollback));
@@ -184,6 +189,37 @@ fn every_truncation_and_trailing_byte_is_refused() {
     assert!(Package::parse(&bad).is_err());
 }
 #[test]
+fn aggregate_application_memory_is_independent_of_the_elf_limit() {
+    use osaiku_package::application::MAX_MEMORY_BYTES;
+    let data = app();
+    let mut metadata = data[192..848].to_vec();
+    for (bytes, accepted) in [
+        (1 << 30, true),
+        (MAX_MEMORY_BYTES, true),
+        (MAX_MEMORY_BYTES + 1, false),
+    ] {
+        put64(&mut metadata, 32, bytes);
+        assert_eq!(
+            Manifest::parse(&metadata, data.len() as u64).is_ok(),
+            accepted
+        );
+    }
+}
+
+#[test]
+fn ordinary_executable_size_is_bounded_before_streaming_its_bytes() {
+    let data = app();
+    let mut metadata = data[192..848].to_vec();
+    for (bytes, accepted) in [
+        (128 << 20, true),
+        (192 << 20, true),
+        ((192 << 20) + 1, false),
+    ] {
+        put64(&mut metadata, 560, bytes);
+        assert_eq!(Manifest::parse(&metadata, 848 + bytes).is_ok(), accepted);
+    }
+}
+#[test]
 fn manifest_ranges_reserved_id_privileges_and_budgets_are_checked() {
     let data = app();
     for (offset, value) in [
@@ -222,7 +258,7 @@ fn manifest_ranges_reserved_id_privileges_and_budgets_are_checked() {
     }
     for (offset, value) in [
         (48, 0),
-        (48, 17),
+        (48, osaiku_package::application::MAX_THREADS + 1),
         (50, 65),
         (52, 17),
         (54, 3),

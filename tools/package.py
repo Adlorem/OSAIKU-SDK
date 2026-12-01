@@ -25,6 +25,7 @@ DOMAINS = {"application": (1, b"OSAPPK01", b"OSAIKU/application-package/v1\0"),
            "driver-repository": (8, b"OSADIX01", b"OSAIKU/driver-repository-index/v1\0"),
            "driver-gpu": (9, b"OSADGP01", b"OSAIKU/driver-gpu/v1\0")}
 PACKAGE_LIMIT = 256 * 1024 * 1024
+APPLICATION_ELF_LIMIT = 192 * 1024 * 1024
 
 
 def read(path, limit):
@@ -161,7 +162,8 @@ def pack(config, base, key, driver=False):
         components = [(4, "gpu-backend", read(base / gpu["backend"], 16 * 1024 * 1024)),
                       (5, "gpu-renderer", read(base / gpu["renderer"], 128 * 1024 * 1024))]
     else:
-        components = [(1, "executable", read(base / p["executable"], 128 * 1024 * 1024))]
+        elf_limit = 128 * 1024 * 1024 if driver else APPLICATION_ELF_LIMIT
+        components = [(1, "executable", read(base / p["executable"], elf_limit))]
     content_bytes = sum(len(c[2]) for c in components)
     for resource in sorted(resources, key=lambda r: r["name"]):
         fields(resource, ("name", "path", "kind"), ("name", "path"))

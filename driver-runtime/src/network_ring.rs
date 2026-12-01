@@ -133,7 +133,8 @@ impl Ring {
         if self.available()? == 0 {
             return Err(Error::NotReady);
         }
-        let (bytes, next) = self.take_entry();
+        let bytes = self.read_entry();
+        let next = self.cursor.advance();
         Ok((bytes, self.publish(next)))
     }
 
@@ -144,33 +145,45 @@ impl Ring {
         wake: &mut bool,
         mut consume: impl FnMut([u8; ENTRY_BYTES]) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        self.drain_while(wake, |bytes| consume(bytes).map(|()| true))
+    }
+
+    /// A stopped device leaves the head on the ring. A rejected descriptor
+    /// is consumed as for pop. Publish the processed prefix with one wake.
+    pub(crate) fn drain_while(
+        &mut self,
+        wake: &mut bool,
+        mut consume: impl FnMut([u8; ENTRY_BYTES]) -> Result<bool, Error>,
+    ) -> Result<(), Error> {
         if self.producer {
             return Err(Error::Permission);
         }
-        let mut remaining = self.available()?;
-        while remaining != 0 {
-            let (bytes, next) = self.take_entry();
-            remaining -= 1;
-            if remaining == 0 {
-                *wake |= self.publish(next);
-                return consume(bytes);
+        let mut last = None;
+        for _ in 0..self.available()? {
+            match consume(self.read_entry()) {
+                Ok(true) => last = Some(self.cursor.advance()),
+                Ok(false) => break,
+                Err(error) => {
+                    let next = self.cursor.advance();
+                    *wake |= self.publish(next);
+                    return Err(error);
+                }
             }
-            if let Err(error) = consume(bytes) {
-                *wake |= self.publish(next);
-                return Err(error);
-            }
+        }
+        if let Some(next) = last {
+            *wake |= self.publish(next);
         }
         Ok(())
     }
 
-    fn take_entry(&mut self) -> ([u8; ENTRY_BYTES], u32) {
+    fn read_entry(&self) -> [u8; ENTRY_BYTES] {
         let mut bytes = [0; ENTRY_BYTES];
         let slot = self.cursor.index() * 8;
         for i in 0..8 {
             let word = unsafe { (*self.entries.add(slot + i)).load(Ordering::Relaxed) };
             bytes[i * 4..i * 4 + 4].copy_from_slice(&word.to_ne_bytes());
         }
-        (bytes, self.cursor.advance())
+        bytes
     }
     /// true means the caller can enter wait_event with its PREVIOUS last_seen.
     /// Call disarm after every wait return, including stale/deadline errors.

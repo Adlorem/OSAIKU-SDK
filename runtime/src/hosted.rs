@@ -72,6 +72,10 @@ pub trait WindowApplication: Sized {
     ) -> Result<usize, osaiku_ui::Error> {
         self.render(bytes)
     }
+    /// Called with the rendered frame ready, immediately before content
+    /// submission. A media window can pace this frame against its playback
+    /// clock. Keep any wait bounded so the host can continue servicing input.
+    fn before_submit(&mut self) {}
     /// Called only after the kernel accepts the rendered recipe. Bind its data
     /// snapshot to this exact identity and retain the preceding accepted one
     /// for queued events. Refused renders/submissions never call this method.

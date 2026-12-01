@@ -62,7 +62,7 @@ impl Geometry {
             || self.slots > self.capacity
             || self.slot_bytes == 0
             || self.slot_bytes > MAX_SLOT_BYTES
-            || self.slot_bytes & 4095 != 0
+            || (self.slot_bytes != 2048 && self.slot_bytes & 4095 != 0)
             || self.mtu < 68
             || self.mtu.checked_add(18).is_none_or(|n| n > self.slot_bytes)
         {
