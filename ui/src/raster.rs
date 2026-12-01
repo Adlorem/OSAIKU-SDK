@@ -68,6 +68,44 @@ impl Painter for Band<'_> {
         let r = bounds.intersect(self.viewport);
         r.width != 0 && r.height != 0
     }
+    fn image(&mut self, at: Rect, image: &'static crate::image::Image, clip: Rect) {
+        let visible = Rect {
+            width: at.width.min(u32::from(image.width)),
+            height: at.height.min(u32::from(image.height)),
+            ..at
+        }
+        .intersect(clip)
+        .intersect(self.viewport);
+        for y in visible.y..visible.bottom() {
+            let source =
+                (y - at.y) as usize * usize::from(image.width) + (visible.x - at.x) as usize;
+            let Some(pixels) = image.pixels.get(source..) else {
+                break;
+            };
+            let count = pixels.len().min(visible.width as usize);
+            let pixels = &pixels[..count];
+            let start = (y - self.viewport.y) as usize * self.stride + visible.x as usize * 4;
+            let row = &mut self.bytes[start..start + 4 * count];
+            if pixels.iter().all(|&pixel| pixel >> 24 == 255) {
+                for (dst, pixel) in row.chunks_exact_mut(4).zip(pixels) {
+                    dst.copy_from_slice(&pixel.to_le_bytes());
+                }
+            } else {
+                for (dst, &pixel) in row.chunks_exact_mut(4).zip(pixels) {
+                    match (pixel >> 24) as u8 {
+                        0 => (),
+                        255 => dst.copy_from_slice(&pixel.to_le_bytes()),
+                        alpha => {
+                            let behind = u32::from_le_bytes(dst.try_into().unwrap());
+                            dst.copy_from_slice(
+                                &foreground_over(pixel, alpha, behind).to_le_bytes(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
     fn fill_alpha(&mut self, rect: Rect, color: u32, alpha: u8, clip: Rect) {
         let rect = rect.intersect(clip).intersect(self.viewport);
         if alpha == 0 || rect.width == 0 || rect.height == 0 {

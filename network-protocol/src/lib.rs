@@ -4,6 +4,16 @@ pub const SYSCALL: u64 = 408;
 pub const BYTES: usize = 1152;
 pub const PAYLOAD: usize = 1024;
 pub const MAGIC: u64 = 0x3154454e4941534f;
+/// Out-of-line TCP SEND/RECEIVE limit. The fixed message stays BYTES long;
+/// the bulk form of SYSCALL passes `[0, message, BYTES, buffer, capacity]`
+/// and the kernel copies at most this many bytes through its own bounded
+/// per-request staging. Buffers are never forwarded as addresses.
+pub const BULK: usize = 32 * 1024;
+/// Request flags set by the broker, never by applications.
+pub mod flag {
+    /// TAKE/COMPLETE: the request's bytes travel in the bulk buffer, not `data`.
+    pub const BULK: u64 = 1 << 62;
+}
 pub mod control;
 pub mod op {
     pub const CONFIGURE: u64 = 1;
@@ -22,6 +32,8 @@ pub mod op {
     pub const CONFIGURATION: u64 = 22;
     pub const VALIDATE: u64 = 23;
     pub const LINK_STATE: u64 = 24;
+    /// Network service only. Eight little-endian Unix UTC microseconds for the applied epoch.
+    pub const PUBLISH_UTC: u64 = 25;
     pub const OVERVIEW: u64 = 30;
     pub const PUBLISH_STATE: u64 = 31;
     pub const CONTROL: u64 = 32;
@@ -33,6 +45,7 @@ pub mod op {
     pub const OUTBOUND_DECIDE: u64 = 38;
     pub const OUTBOUND_RESULT: u64 = 39;
     pub const OUTBOUND_REVOKE: u64 = 40;
+    pub const OUTBOUND_LIST: u64 = 41;
 }
 pub mod kind {
     pub const UDP: u64 = 1;
@@ -127,20 +140,31 @@ impl Message {
         b
     }
     pub fn decode(b: &[u8]) -> Result<Self, i64> {
-        if b.len() != BYTES {
+        Self::decode_with_bulk(b, 0)
+    }
+    /// Only TCP data messages can describe bytes in a separate syscall buffer.
+    /// TAKE and POLL replies retain the original SEND or RECEIVE operation.
+    pub fn decode_with_bulk(b: &[u8], capacity: usize) -> Result<Self, i64> {
+        if b.len() != BYTES || capacity > BULK {
             return Err(error::INVALID);
         }
         let n = |i: usize| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap());
+        let operation = n(2);
+        let limit = if capacity != 0 && matches!(operation, op::SEND | op::RECEIVE | op::COMPLETE) {
+            capacity
+        } else {
+            PAYLOAD
+        };
         if n(0) != MAGIC
             || n(1) != 1
             || n(15) != 0
-            || n(13) > PAYLOAD as u64
-            || !matches!(n(2),1..=11|20..=24|30..=40)
+            || n(13) > limit as u64
+            || !matches!(operation,1..=11|20..=25|30..=41)
         {
             return Err(error::INVALID);
         }
         let mut m = Self {
-            operation: n(2),
+            operation,
             id: n(3),
             owner: n(4),
             handle: n(5),

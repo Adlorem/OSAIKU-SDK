@@ -24,6 +24,10 @@ pub const EDIT: u32 = 10;
 /// A keyboard command for a menu item in a closed menu (its accelerator).
 /// It carries the item's action; applications treat it as an activation.
 pub const COMMAND: u32 = 11;
+/// Primary button positions inside an actionable image's content box.
+/// A release completes a click on the same image, action and window incarnation.
+pub const IMAGE_PRESS: u32 = 12;
+pub const IMAGE_RELEASE: u32 = 13;
 
 /// Platform editing commands, by the action a control declares to take one:
 /// the keyboard sends `Key::Shortcut(symbol(COMMANDS[i]))`. A visible control
@@ -90,18 +94,21 @@ struct SliderCapture {
 pub struct Pointer {
     capture: Option<ScrollCapture>,
     slider: Option<SliderCapture>,
+    image_press: Option<Event>,
 }
 impl Pointer {
     pub const EMPTY: Self = Self {
         capture: None,
         slider: None,
+        image_press: None,
     };
     pub fn captured(&self) -> bool {
-        self.capture.is_some() || self.slider.is_some()
+        self.capture.is_some() || self.slider.is_some() || self.image_press.is_some()
     }
     pub fn cancel(&mut self) {
         self.capture = None;
         self.slider = None;
+        self.image_press = None;
     }
     pub fn event(
         &mut self,
@@ -146,6 +153,7 @@ impl Pointer {
                 return self.scroll(view, scene, target, y);
             }
             let event = pointer_event(view, scene, target, x, y);
+            self.image_press = event.filter(|e| e.kind == IMAGE_PRESS);
             if let Some(e) = event.filter(|e| matches!(e.kind, VALUE | CARET)) {
                 self.slider = Some(SliderCapture {
                     target,
@@ -162,6 +170,27 @@ impl Pointer {
                 });
             }
             return event;
+        }
+        if let Some(press) = self.image_press.take() {
+            let hit = pointer_event(view, scene, target, x, y)?;
+            let (start_x, start_y) = press.image_position()?;
+            let (end_x, end_y) = hit.image_position()?;
+            // Pressing a focused window can republish the same image before release.
+            if !hit.target.same_window(press.target)
+                || hit.element != press.element
+                || hit.action != press.action
+                || start_x.abs_diff(end_x).max(start_y.abs_diff(end_y)) >= 6
+            {
+                return None;
+            }
+            if phase == PointerPhase::Release {
+                return Some(Event {
+                    kind: IMAGE_RELEASE,
+                    ..hit
+                });
+            }
+            self.image_press = Some(press);
+            return None;
         }
         let result = if self.slider.is_some() {
             self.slide(view, scene, target, x, y)
@@ -182,17 +211,7 @@ impl Pointer {
         y: i32,
     ) -> Option<Event> {
         let mut capture = self.slider.take()?;
-        if (
-            capture.target.epoch,
-            capture.target.owner,
-            capture.target.window,
-            capture.target.incarnation,
-        ) != (
-            target.epoch,
-            target.owner,
-            target.window,
-            target.incarnation,
-        ) {
+        if !capture.target.same_window(target) {
             return None;
         }
         let index = view.nodes[..view.len as usize]
@@ -222,17 +241,7 @@ impl Pointer {
         y: i32,
     ) -> Option<Event> {
         let capture = self.capture.take()?;
-        if (
-            capture.target.epoch,
-            capture.target.owner,
-            capture.target.window,
-            capture.target.incarnation,
-        ) != (
-            target.epoch,
-            target.owner,
-            target.window,
-            target.incarnation,
-        ) {
+        if !capture.target.same_window(target) {
             return None;
         }
         let index = view.nodes[..view.len as usize]
@@ -505,6 +514,29 @@ pub fn pointer_event(
     let index = view.nodes[..view.len as usize]
         .iter()
         .position(|n| n.id == element)?;
+    if view.nodes[index].kind == crate::Kind::Icon {
+        let layout = scene.layout();
+        let content = layout.nodes[index]
+            .bounds
+            .inset(view.insets(layout.style(view, index)));
+        if !content.contains(x, y) {
+            return None;
+        }
+        let dx = x.checked_sub(content.x)?;
+        let dy = y.checked_sub(content.y)?;
+        if dx as u32 >= crate::surface::MAX_EXTENT || dy as u32 >= crate::surface::MAX_EXTENT {
+            return None;
+        }
+        let event = Event {
+            target,
+            element,
+            kind: IMAGE_PRESS,
+            value: (dy << 16) | dx,
+            action: view.nodes[index].action,
+        };
+        event.validate(target, view).ok()?;
+        return Some(event);
+    }
     if view.nodes[index].kind == crate::Kind::Slider {
         return slider_event(view, scene, target, index, x);
     }
@@ -785,6 +817,14 @@ impl Event {
             action: a.action,
         }
     }
+    pub fn image_position(self) -> Option<(u32, u32)> {
+        let x = self.value as u32 & 0xffff;
+        let y = self.value as u32 >> 16;
+        (matches!(self.kind, IMAGE_PRESS | IMAGE_RELEASE)
+            && x < crate::surface::MAX_EXTENT
+            && y < crate::surface::MAX_EXTENT)
+            .then_some((x, y))
+    }
     /// The same owner, window and incarnation, and the presented revision.
     fn identity_matches(target: Identity, identity: Identity) -> Result<(), Error> {
         if identity.owner == 0
@@ -839,13 +879,13 @@ impl Event {
             .position(|n| n.id == self.element)
             .ok_or(Error::Stale)?;
         let node = &view.nodes[index];
-        // Only a slider position names its action; other input carries none.
-        let action =
-            if self.kind == VALUE || (self.kind == FOCUS && node.kind == crate::Kind::Tooltip) {
-                node.action
-            } else {
-                0
-            };
+        let action = if matches!(self.kind, VALUE | IMAGE_PRESS | IMAGE_RELEASE)
+            || (self.kind == FOCUS && node.kind == crate::Kind::Tooltip)
+        {
+            node.action
+        } else {
+            0
+        };
         let text_field = matches!(node.kind, crate::Kind::TextInput | crate::Kind::TextArea);
         let focused = node.state & crate::state::FOCUSED != 0;
         let area_offset = |value: i32| {
@@ -859,6 +899,10 @@ impl Event {
             return Err(Error::Value);
         }
         match self.kind {
+            IMAGE_PRESS | IMAGE_RELEASE
+                if node.kind == crate::Kind::Icon
+                    && node.action != 0
+                    && self.image_position().is_some() => {}
             TEXT if text_field
                 && focused
                 && char::from_u32(self.value as u32).is_some_and(|c| !c.is_control()) => {}

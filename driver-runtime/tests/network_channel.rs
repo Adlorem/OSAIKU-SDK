@@ -4,35 +4,48 @@ use osaiku_driver_runtime::{
     protocol::Error,
 };
 use std::alloc::{alloc_zeroed, dealloc, Layout};
-struct Object(*mut u8);
+struct Object(*mut u8, Layout);
 impl Object {
-    fn layout() -> Layout {
-        Layout::from_size_align(PAGES as usize * 4096, 4096).unwrap()
-    }
-    fn new() -> Self {
-        let p = unsafe { alloc_zeroed(Self::layout()) };
+    fn new(pages: u64) -> Self {
+        let layout = Layout::from_size_align(pages as usize * 4096, 4096).unwrap();
+        let p = unsafe { alloc_zeroed(layout) };
         assert!(!p.is_null());
-        Self(p)
+        Self(p, layout)
     }
     fn bytes(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.0, Self::layout().size()) }
+        unsafe { std::slice::from_raw_parts(self.0, self.1.size()) }
     }
 }
 impl Drop for Object {
     fn drop(&mut self) {
-        unsafe { dealloc(self.0, Self::layout()) };
+        unsafe { dealloc(self.0, self.1) };
     }
 }
 #[test]
 fn broker_layout_pairs_all_four_rings_and_only_writes_own_object() {
-    let d = Object::new();
-    let c = Object::new();
+    for medium in [0, 1] {
+        check_rings(medium);
+    }
+}
+fn check_rings(medium: u8) {
+    let wire = Wire {
+        medium,
+        generation: 3,
+        ..Wire::new(op::ATTACH)
+    };
+    let g = wire.geometry().unwrap();
+    let expected = if medium == 1 { 256 } else { 64 };
+    assert_eq!(g.slots, expected);
+    assert_eq!(wire.pages(), if medium == 1 { 136 } else { 70 });
+    assert_eq!(wire.data_offset() + g.data_bytes(), wire.pages() * 4096);
+    let d = Object::new(wire.pages());
+    let c = Object::new(wire.pages());
     let receipt = Wire {
         id: 7,
         generation: 3,
         own: d.0 as u64,
         peer: c.0 as u64,
-        ..Wire::new(op::ATTACH)
+        ..wire
     };
     let mut driver = unsafe { rings(receipt, true).unwrap() };
     let mut consumer = unsafe {
@@ -53,7 +66,7 @@ fn broker_layout_pairs_all_four_rings_and_only_writes_own_object() {
             (&mut consumer[i], &mut driver[i], &d, &c)
         };
         let peer_before = peer.bytes().to_vec();
-        for slot in 0..64 {
+        for slot in 0..expected {
             producer
                 .push(Entry {
                     slot,
@@ -66,12 +79,12 @@ fn broker_layout_pairs_all_four_rings_and_only_writes_own_object() {
         assert_eq!(peer.bytes(), peer_before);
         assert_eq!(producer.available().unwrap(), 0);
         let own_before = own.bytes().to_vec();
-        for slot in 0..64 {
+        for slot in 0..expected {
             let (bytes, _) = reader.pop().unwrap();
             assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), slot);
         }
         assert_eq!(own.bytes(), own_before);
-        assert_eq!(producer.available().unwrap(), 64);
+        assert_eq!(producer.available().unwrap(), expected);
     }
 }
 #[test]

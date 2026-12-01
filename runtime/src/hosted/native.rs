@@ -285,6 +285,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                     .and_then(|len| {
                         decline_code.set(3000);
                         let frame = UiDocumentWindowContentFrame::for_ui(&request, &wire[..len])?;
+                        state.app.before_submit();
                         // Bound backpressure; a refusal leaves the previous view.
                         let mut result = SYSCALL_ERR_BUSY;
                         for _ in 0..8 {

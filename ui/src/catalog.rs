@@ -89,6 +89,7 @@ pub const fn actionable(kind: Kind) -> bool {
             | Kind::Slider
             | Kind::Tooltip
             | Kind::Switch
+            | Kind::Icon
     )
 }
 

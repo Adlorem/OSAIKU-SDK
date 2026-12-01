@@ -6,9 +6,17 @@ pub trait Device {
     /// already snapped from the device descriptor. Does not recycle the slot.
     fn receive(&mut self) -> Result<Option<(u32, u32)>, Error>;
     fn recycle_rx(&mut self, slot: u32) -> Result<(), Error>;
+    /// False while all known hardware TX credits are in use.
+    fn tx_ready(&self) -> bool {
+        true
+    }
     /// Publishes a TX descriptor only after the required memory/MMIO barriers.
     /// On Err no descriptor was published; uncertain writes are completions.
     fn transmit(&mut self, slot: u32, bytes: u32) -> Result<(), Error>;
+    /// Publish a partially filled software batch before leaving this poll.
+    fn flush_tx(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
     /// Returned only after the NIC has finished reading this slot. This is a
     /// slot credit, never permission to return pinned memory to an allocator.
     fn complete_tx(&mut self) -> Result<Option<(u32, u32, u16)>, Error>;
@@ -24,6 +32,7 @@ pub struct Driver<D: Device, const N: usize> {
     tx_owner: Ownership<N>,
     returns: Returns<N>,
     tx_lengths: [u32; N],
+    deferred_tx: Option<Entry>,
     pub counters: Counters,
     closed: bool,
     errors: u8,
@@ -42,6 +51,21 @@ impl<D: Device, const N: usize> Driver<D, N> {
         tx: Ring,
         tx_done: Ring,
     ) -> Result<Self, Error> {
+        let mut storage = core::mem::MaybeUninit::uninit();
+        Self::initialize(&mut storage, device, g, rx, rx_return, tx, tx_done)?;
+        // initialize wrote the complete value and returned successfully.
+        Ok(unsafe { storage.assume_init() })
+    }
+    /// In-place construction for a driver whose private ledgers live in BSS.
+    pub fn initialize(
+        storage: &mut core::mem::MaybeUninit<Self>,
+        device: D,
+        g: Geometry,
+        rx: Ring,
+        rx_return: Ring,
+        tx: Ring,
+        tx_done: Ring,
+    ) -> Result<&mut Self, Error> {
         g.validate()?;
         if !rx.matches(g.capacity, true)
             || !rx_return.matches(g.capacity, false)
@@ -53,7 +77,7 @@ impl<D: Device, const N: usize> Driver<D, N> {
         if N < g.slots as usize {
             return Err(Error::Size);
         }
-        Ok(Self {
+        Ok(storage.write(Self {
             device,
             geometry: g,
             rx,
@@ -64,10 +88,11 @@ impl<D: Device, const N: usize> Driver<D, N> {
             tx_owner: Ownership::new(g, false)?,
             returns: Returns::new(g.slots as usize)?,
             tx_lengths: [0; N],
+            deferred_tx: None,
             counters: Counters::default(),
             closed: false,
             errors: 0,
-        })
+        }))
     }
     pub fn close(&mut self) {
         self.closed = true;
@@ -133,13 +158,28 @@ impl<D: Device, const N: usize> Driver<D, N> {
             }
             self.tx_done
                 .publish_returns(&mut self.returns, &mut self.tx_owner, &mut wake)?;
-            self.tx.drain(&mut wake, |b| {
-                let e = Entry::decode(b, self.geometry, RingKind::TxSubmit)?;
-                self.tx_owner.receive(e)?;
+            self.tx.drain_while(&mut wake, |b| {
+                if !self.device.tx_ready() {
+                    return Ok(false);
+                }
+                let e = match self.deferred_tx.take() {
+                    Some(e) => e,
+                    None => {
+                        let e = Entry::decode(b, self.geometry, RingKind::TxSubmit)?;
+                        self.tx_owner.receive(e)?;
+                        e
+                    }
+                };
                 match self.device.transmit(e.slot, e.length) {
                     Ok(()) => {
                         self.tx_lengths[e.slot as usize] = e.length;
                         count += 1;
+                    }
+                    Err(Error::Backpressure) => {
+                        // No descriptor was published. Retain the validated head
+                        // and its slot until the device can accept this frame.
+                        self.deferred_tx = Some(e);
+                        return Ok(false);
                     }
                     Err(_) => {
                         let done = Entry {
@@ -151,8 +191,12 @@ impl<D: Device, const N: usize> Driver<D, N> {
                         self.returns.push(done, now, timeout)?;
                     }
                 }
-                Ok(())
+                Ok(true)
             })?;
+            match self.device.flush_tx() {
+                Ok(()) | Err(Error::Backpressure) => (),
+                Err(error) => return Err(error),
+            }
             for _ in 0..self.geometry.capacity {
                 let Some((slot, length)) = self.device.receive()? else {
                     break;
@@ -195,7 +239,9 @@ impl<D: Device, const N: usize> Driver<D, N> {
             return Err(Error::Stale);
         }
         let result = (|| {
-            let tx = self.tx.arm()?;
+            // Queued work cannot progress until the device wakes us or the
+            // caller's bounded wait expires. RX and TX returns still run.
+            let tx = self.deferred_tx.is_some() || !self.device.tx_ready() || self.tx.arm()?;
             let rx = self.rx_return.arm()?;
             let space = if self.returns.front().is_some() {
                 self.tx_done.arm()?

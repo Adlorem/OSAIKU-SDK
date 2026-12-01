@@ -121,6 +121,10 @@ pub mod op {
     /// Bounded HECI PIO, with no raw BAR mapping in userspace.
     pub const ME_READ: u64 = 29;
     pub const ME_WRITE: u64 = 30;
+    /// Trusted service-DMA owner only: copied L2 RX frames or TX completions
+    /// were published for this assignment's client. The kernel bumps the
+    /// client's network-channel event; no payload, address or authority moves.
+    pub const SERVICE_NOTIFY: u64 = 31;
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Handle {
@@ -196,7 +200,7 @@ impl Message {
         if b[96..DATA].iter().any(|b| *b != 0) {
             return Err(Error::Reserved);
         }
-        if !(op::INVENTORY..=op::ME_WRITE).contains(&n(1)) || n(1) == 5 {
+        if !(op::INVENTORY..=op::SERVICE_NOTIFY).contains(&n(1)) || n(1) == 5 {
             return Err(Error::Kind);
         }
         let mut m = Self::new(n(1));

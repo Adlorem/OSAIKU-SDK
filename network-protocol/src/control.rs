@@ -12,15 +12,92 @@ pub const CONFIGURED: u64 = 4;
 /// DHCP did not acquire an address in 30 seconds; Apply starts a new attempt.
 pub const CONFIGURATION_FAILED: u64 = 5;
 /// OUTBOUND_REQUEST data: purpose length, data class (1 metadata, 2 user data),
-/// redaction (1 none needed, 2 applied), reserved, 124 UTF-8 purpose bytes,
-/// then optional DNS name. All padding must be zero. No data itself is sent.
+/// redaction (1 none needed, 2 applied), optional HTTP scheme, 124 UTF-8 purpose
+/// bytes, then the DNS or site name. All padding must be zero. No data itself is sent.
 pub const PURPOSE_BYTES: usize = 124;
+/// The panel offers a revocable, process-session permission for this exact HTTP origin.
+pub const SITE_HTTP: u8 = 1;
+pub const SITE_HTTPS: u8 = 2;
+pub const TRANSFER_BYTES: u64 = 1 << 20;
+pub const SITE_TRANSFER_BYTES: u64 = 8 << 20;
+pub const ALLOW_SITE: u64 = 2;
+pub const ACTIVE_SITE: u64 = 3;
+/// Grant outbound access to this application instance until revocation or exit.
+pub const ALLOW_APPLICATION: u64 = 4;
+pub const ACTIVE_APPLICATION: u64 = 5;
+/// An OUTBOUND_REQUEST receipt covered by an existing session; policy still issues each handle.
+pub const SESSION_COVERS_REQUEST: u64 = 1;
+pub const SITE_ROW_START: usize = 8;
+/// Saved applications have rows even while the corresponding process is closed.
+pub const SAVED_ROW_START: usize = 16;
+pub const SAVED_APPLICATIONS: usize = 16;
+pub const OUTBOUND_ROWS: usize = SAVED_ROW_START + SAVED_APPLICATIONS;
+/// Explicit physical decision for the authenticated package ID and publisher.
+pub const ALLOW_REMEMBERED: u64 = 6;
+pub const ACTIVE_REMEMBERED: u64 = 7;
+/// Transient row while a protected OSAIFS transaction commits.
+pub const SAVING_PERMISSION: u64 = 8;
+pub const SAVE_FAILED: u64 = 9;
+
+/// One compact slot in OUTBOUND_LIST. An empty slot has ID zero.
+pub const LIST_ENTRY: usize = 9;
+pub const LIST_BYTES: usize = LIST_ENTRY * OUTBOUND_ROWS;
+pub fn list_entry(m: &super::Message, slot: usize) -> Option<(u64, u8)> {
+    if m.operation != super::op::OUTBOUND_LIST
+        || m.length != LIST_BYTES as u64
+        || slot >= OUTBOUND_ROWS
+    {
+        return None;
+    }
+    let at = slot * LIST_ENTRY;
+    let id = u64::from_le_bytes(m.data[at..at + 8].try_into().ok()?);
+    (id != 0).then_some((id, m.data[at + 8]))
+}
+
+pub fn site_name(m: &super::Message) -> Option<&[u8]> {
+    if !matches!(m.data[3], SITE_HTTP | SITE_HTTPS) || !(1..=65535).contains(&m.port) {
+        return None;
+    }
+    let name = m.data.get(128..usize::try_from(m.length).ok()?)?;
+    (name.len() <= 253 && super::hostname(name)).then_some(name)
+}
+
+/// The larger byte ceiling applies only to a TCP request for a named HTTP origin.
+pub fn within_transfer_budget(m: &super::Message) -> bool {
+    let ceiling = if m.kind == super::kind::TCP && site_name(m).is_some() {
+        SITE_TRANSFER_BYTES
+    } else {
+        TRANSFER_BYTES
+    };
+    (1..=ceiling).contains(&m.budget)
+}
+
+/// Annotate a DNS or TCP intent with the canonical browser host, scheme and port.
+/// The broker checks a named TCP address against a completed resolver request.
+pub fn for_site(m: &mut super::Message, name: &str, port: u16, secure: bool) -> Result<(), i64> {
+    if m.operation != super::op::OUTBOUND_REQUEST
+        || port == 0
+        || !super::hostname(name.as_bytes())
+        || !matches!(m.kind, super::kind::TCP | super::kind::DNS)
+        || (m.kind == super::kind::TCP && m.port != u64::from(port))
+        || (m.kind == super::kind::DNS
+            && m.data.get(128..m.length as usize) != Some(name.as_bytes()))
+    {
+        return Err(super::error::INVALID);
+    }
+    m.data[3] = if secure { SITE_HTTPS } else { SITE_HTTP };
+    m.port = u64::from(port);
+    m.length = 128 + name.len() as u64;
+    m.data[128..m.length as usize].copy_from_slice(name.as_bytes());
+    Ok(())
+}
+
 pub fn intent(m: &super::Message) -> bool {
     let n = m.data[0] as usize;
     if !(1..=PURPOSE_BYTES).contains(&n)
         || !(1..=2).contains(&m.data[1])
         || !(1..=2).contains(&m.data[2])
-        || m.data[3] != 0
+        || m.data[3] > SITE_HTTPS
         || m.length < 128
         || m.length > 381
         || m.data[4 + n..128].iter().any(|v| *v != 0)
@@ -28,6 +105,14 @@ pub fn intent(m: &super::Message) -> bool {
         || m.data[4..4 + n].iter().any(|b| *b < 32)
     {
         return false;
+    }
+    if m.data[3] != 0 {
+        return site_name(m).is_some()
+            && match m.kind {
+                super::kind::DNS => m.address == 0 && m.budget <= 16,
+                super::kind::TCP => super::unicast(m.address),
+                _ => false,
+            };
     }
     if m.kind == super::kind::DNS {
         m.address == 0
@@ -126,7 +211,7 @@ pub fn outbound(
             m.length += name.len() as u64;
         }
     }
-    if !intent(&m) || budget == 0 || budget > 1_048_576 {
+    if !intent(&m) || !within_transfer_budget(&m) {
         return Err(error::INVALID);
     }
     Ok(m)

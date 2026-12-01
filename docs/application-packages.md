@@ -166,7 +166,7 @@ accepted epoch must not exceed the signed epoch. Revocation always overrides.
 Package payload begins with a 512-byte manifest, compatibility record, zero
 padding to eight bytes, then 112-byte component descriptors. Metadata totals at
 most 16 KiB. There are one ELF and at most 128 resources. Package size is at most
-256 MiB, ELF at most 128 MiB, each ordinary resource at most 16 MiB. Components
+256 MiB, application ELF at most 192 MiB, each ordinary resource at most 16 MiB. Components
 follow in descriptor order, eight-byte aligned, with zero padding and no gaps,
 overlap or trailing data beyond that alignment. Hashes cover actual component
 bytes, and the envelope additionally covers all padding.
@@ -176,7 +176,7 @@ bytes, and the envelope additionally covers all padding.
 | 0 / 8 / 12 | `OSAMNF01`, u32 manifest version 1 or 2, u32 metadata size |
 | 16 / 24 | u64 monotonic release / requested permission bits |
 | 32 / 40 | u64 memory budget / I/O budget |
-| 48 / 50 / 52 | u16 threads (1–16), instances (1–64), surfaces (0–16) |
+| 48 / 50 / 52 | u16 threads (1–63 for applications, 1–16 for drivers), instances (1–64), surfaces (0–16) |
 | 54 / 56 / 58 | u16 entry (1 native, 2 window), preferred width/height |
 | 60 / 62 | u16 compatibility length / component count |
 | 64 / 192 | 128-byte ID / 128-byte display name |
@@ -242,7 +242,7 @@ Base-container structural metadata is also frozen: a 32-byte header with
 then 64-byte service records sorted by strictly increasing role. Records carry
 u32 role (1–32), four zeros, u64 offset/length, SHA-256 (32), u32 service protocol
 major/minor. Component offsets are contiguous with eight-byte zero alignment,
-each image at most 128 MiB, complete object at most 256 MiB. The signed release
+each image at most 192 MiB, complete object at most 256 MiB. The signed release
 authenticates the entire base container. Kernel service profile 1 assigns roles
 1–10 to initd, logd, consoled, assistantd, policyd, serviced, inputd, compositord,
 updated and modeld. The kernel must require this set and reject unsupported roles

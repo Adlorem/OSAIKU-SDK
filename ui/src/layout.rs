@@ -697,8 +697,8 @@ impl Layout {
             })
             .find(|i| {
                 view.nodes[*i].action != 0
-                    // No key moves a slider yet; Tab must not stop on one.
-                    && view.nodes[*i].kind != Kind::Slider
+                    // Sliders and image coordinates currently require the pointer.
+                    && !matches!(view.nodes[*i].kind, Kind::Slider | Kind::Icon)
                     && !self.nodes[*i].hidden
                     && !self.nodes[*i].disabled
                     && self.nodes[*i].clip.width > 0

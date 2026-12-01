@@ -13,3 +13,30 @@ pub fn exchange(request: &Message) -> Result<Message, i64> {
     }
     Message::decode(&bytes)
 }
+/// Bulk form for TCP SEND/RECEIVE (up to `BULK` bytes per request). SEND
+/// submits `request.length` bytes from `buffer`; POLL of a bulk RECEIVE copies
+/// the returned `length` bytes into `buffer` (its `data` stays empty). The
+/// buffer must live in this image's static or stack memory.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub fn exchange_bulk(request: &Message, buffer: &mut [u8]) -> Result<Message, i64> {
+    if buffer.is_empty() || buffer.len() > BULK {
+        return Err(error::INVALID);
+    }
+    let mut bytes = request.encode();
+    let code = unsafe {
+        crate::raw::syscall(
+            SYSCALL,
+            [
+                0,
+                bytes.as_mut_ptr() as u64,
+                BYTES as u64,
+                buffer.as_mut_ptr() as u64,
+                buffer.len() as u64,
+            ],
+        )
+    } as i64;
+    if code != 0 {
+        return Err(code);
+    }
+    Message::decode_with_bulk(&bytes, buffer.len())
+}

@@ -96,12 +96,29 @@ impl Wire {
             medium: b[75],
         })
     }
+    fn ring_bytes(self) -> u64 {
+        if self.medium == 1 {
+            8192
+        } else {
+            4096
+        }
+    }
+    pub fn data_offset(self) -> u64 {
+        self.ring_bytes() * 2 + 4 * 4096
+    }
+    pub fn pages(self) -> u64 {
+        if self.medium == 1 {
+            self.data_offset() / 4096 + 128
+        } else {
+            PAGES
+        }
+    }
     pub fn geometry(self) -> Result<Geometry, Error> {
         let geometry = Geometry {
             generation: self.generation.try_into().map_err(|_| Error::Range)?,
-            capacity: 64,
-            slots: 64,
-            slot_bytes: 4096,
+            capacity: if self.medium == 1 { 256 } else { 64 },
+            slots: if self.medium == 1 { 256 } else { 64 },
+            slot_bytes: if self.medium == 1 { 2048 } else { 4096 },
             mtu: self.mtu,
         };
         geometry.validate()?;
@@ -125,12 +142,14 @@ pub unsafe fn rings(receipt: Wire, driver: bool) -> Result<[Ring; 4], Error> {
     } else {
         (receipt.peer, receipt.own)
     };
+    let ring = receipt.ring_bytes();
+    let control = 2 * ring;
     let make = |kind| {
         let (entries, producer, consumer, producing) = match kind {
-            RingKind::RxDone => (d, d + 2 * 4096, c + 2 * 4096, driver),
-            RingKind::RxReturn => (c, c + 4 * 4096, d + 4 * 4096, !driver),
-            RingKind::TxSubmit => (c + 4096, c + 5 * 4096, d + 5 * 4096, !driver),
-            RingKind::TxDone => (d + 4096, d + 3 * 4096, c + 3 * 4096, driver),
+            RingKind::RxDone => (d, d + control, c + control, driver),
+            RingKind::RxReturn => (c, c + control + 8192, d + control + 8192, !driver),
+            RingKind::TxSubmit => (c + ring, c + control + 12288, d + control + 12288, !driver),
+            RingKind::TxDone => (d + ring, d + control + 4096, c + control + 4096, driver),
         };
         let (own, peer) = if producing {
             (producer, consumer)

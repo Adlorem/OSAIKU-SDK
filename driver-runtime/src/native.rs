@@ -52,6 +52,31 @@ pub fn network_service(
     }
     Message::decode(&bytes)
 }
+/// Network service only: TAKE/COMPLETE with an out-of-line TCP byte buffer.
+pub fn network_service_bulk(
+    message: &osaiku_network_protocol::Message,
+    buffer: &mut [u8],
+) -> Result<osaiku_network_protocol::Message, i64> {
+    use osaiku_network_protocol::{Message, BULK, BYTES, SYSCALL};
+    if buffer.is_empty() || buffer.len() > BULK {
+        return Err(osaiku_network_protocol::error::INVALID);
+    }
+    let mut bytes = message.encode();
+    let code = invoke(
+        SYSCALL,
+        [
+            0,
+            bytes.as_mut_ptr() as u64,
+            BYTES as u64,
+            buffer.as_mut_ptr() as u64,
+            buffer.len() as u64,
+        ],
+    );
+    if code != 0 {
+        return Err(code as i64);
+    }
+    Message::decode_with_bulk(&bytes, buffer.len())
+}
 pub fn identity() -> Result<Message, isize> {
     let mut bytes = [0; BYTES];
     let code = invoke(SYSCALL, [2, bytes.as_mut_ptr() as u64, BYTES as u64, 0, 0]);

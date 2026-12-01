@@ -136,6 +136,26 @@ impl<const N: usize> Consumer<N> {
         now: u64,
         return_timeout: u64,
         scratch: &mut [u8],
+        receive: impl FnMut(&[u8]),
+        notify: impl FnMut(),
+    ) -> Result<usize, Error> {
+        self.poll_with_rx_budget(
+            now,
+            return_timeout,
+            scratch,
+            self.geometry.slots as usize,
+            receive,
+            notify,
+        )
+    }
+    /// Leave the unread suffix in the shared RX ring while the local IP stack
+    /// consumes its private queue. Returned TX credits always make progress.
+    pub fn poll_with_rx_budget(
+        &mut self,
+        now: u64,
+        return_timeout: u64,
+        scratch: &mut [u8],
+        rx_budget: usize,
         mut receive: impl FnMut(&[u8]),
         mut notify: impl FnMut(),
     ) -> Result<usize, Error> {
@@ -161,7 +181,10 @@ impl<const N: usize> Consumer<N> {
                 self.tx_lengths[e.slot as usize] = 0;
                 Ok(())
             })?;
-            self.rx.drain(&mut wake, |bytes| {
+            self.rx.drain_while(&mut wake, |bytes| {
+                if packets >= rx_budget {
+                    return Ok(false);
+                }
                 let e = Entry::decode(bytes, self.geometry, RingKind::RxDone)?;
                 self.rx_owner.receive(e)?;
                 let n = unsafe { network_ring::copy_rx(self.rx_data, self.geometry, e, scratch) }?;
@@ -182,7 +205,7 @@ impl<const N: usize> Consumer<N> {
                 };
                 self.returns.push(returned, now, return_timeout)?;
                 self.rx_owner.queue_return(returned)?;
-                Ok(())
+                Ok(true)
             })?;
             self.rx_return
                 .publish_returns(&mut self.returns, &mut self.rx_owner, &mut wake)?;

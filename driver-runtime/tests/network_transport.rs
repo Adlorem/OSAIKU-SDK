@@ -81,6 +81,11 @@ struct Nic {
     tx: std::collections::VecDeque<(u32, u32, u16)>,
     returned: Vec<u32>,
     sent: Vec<(u32, u32)>,
+    one_credit: bool,
+    hold_completion: bool,
+    report_credit: bool,
+    busy_replies: usize,
+    reject_slot: Option<u32>,
 }
 struct Backend(Rc<RefCell<Nic>>);
 impl Device for Backend {
@@ -91,14 +96,92 @@ impl Device for Backend {
         self.0.borrow_mut().returned.push(slot);
         Ok(())
     }
+    fn tx_ready(&self) -> bool {
+        let d = self.0.borrow();
+        !d.report_credit || d.tx.is_empty()
+    }
     fn transmit(&mut self, slot: u32, n: u32) -> Result<(), Error> {
         let mut d = self.0.borrow_mut();
+        if d.one_credit && !d.tx.is_empty() {
+            d.busy_replies += 1;
+            return Err(Error::Backpressure);
+        }
+        if d.reject_slot == Some(slot) {
+            return Err(Error::State);
+        }
         d.sent.push((slot, n));
         d.tx.push_back((slot, n, COMPLETED));
         Ok(())
     }
     fn complete_tx(&mut self) -> Result<Option<(u32, u32, u16)>, Error> {
-        Ok(self.0.borrow_mut().tx.pop_front())
+        let mut nic = self.0.borrow_mut();
+        Ok(if nic.hold_completion {
+            None
+        } else {
+            nic.tx.pop_front()
+        })
+    }
+}
+#[test]
+fn busy_nic_preserves_ack_and_data_in_order_until_credit_returns() {
+    for report_credit in [true, false] {
+        check_tx_credit(report_credit);
+    }
+}
+
+fn check_tx_credit(report_credit: bool) {
+    let (mut client, queues, _data) = consumer_fixture();
+    let nic = Rc::new(RefCell::new(Nic {
+        one_credit: true,
+        hold_completion: true,
+        report_credit,
+        reject_slot: Some(3),
+        ..Nic::default()
+    }));
+    let mut driver = Driver::<_, 64>::new(
+        Backend(nic.clone()),
+        geometry(),
+        unsafe { queues[0].producer() },
+        unsafe { queues[1].consumer() },
+        unsafe { queues[2].consumer() },
+        unsafe { queues[3].producer() },
+    )
+    .unwrap();
+    for length in [1514, 54, 1200, 60] {
+        client.transmit(&vec![0; length]).unwrap();
+    }
+    assert_eq!(driver.poll(0, 100, || {}), Ok(1));
+    assert_eq!(driver.poll(1, 100, || {}), Ok(0));
+    assert!(driver.arm().unwrap());
+    driver.disarm();
+    assert_eq!(
+        queues[3].prod.0.load(Ordering::Acquire),
+        0,
+        "no premature TX completion"
+    );
+
+    nic.borrow_mut().rx.push_back((7, 64));
+    assert_eq!(
+        driver.poll(2, 100, || {}),
+        Ok(1),
+        "RX continues while TX is stopped"
+    );
+    nic.borrow_mut().hold_completion = false;
+    for now in 3..=6 {
+        driver.poll(now, 100, || {}).unwrap();
+    }
+    assert_eq!(nic.borrow().sent, [(0, 1514), (1, 54), (2, 1200)]);
+    assert_eq!(nic.borrow().busy_replies == 0, report_credit);
+    let mut completions = unsafe { queues[3].consumer() };
+    for (slot, length, status) in [
+        (0, 1514, COMPLETED),
+        (1, 54, COMPLETED),
+        (2, 1200, COMPLETED),
+        (3, 0, FAILED),
+    ] {
+        let (b, _) = completions.pop().unwrap();
+        let e = Entry::decode(b, geometry(), RingKind::TxDone).unwrap();
+        assert_eq!((e.slot, e.length, e.status), (slot, length, status));
     }
 }
 #[test]
@@ -143,9 +226,23 @@ fn full_l2_batches_preserve_rx_copy_tx_credits_and_returns() {
     let mut scratch = [0u8; 4096];
     let mut copies = Vec::new();
     assert_eq!(
-        client.poll(2, 100, &mut scratch, |b| copies.push(b.to_vec()), || {}),
-        Ok(64)
+        client.poll_with_rx_budget(2, 100, &mut scratch, 0, |_| panic!(), || {}),
+        Ok(0)
     );
+    for _ in 0..4 {
+        assert_eq!(
+            client.poll_with_rx_budget(
+                2,
+                100,
+                &mut scratch,
+                16,
+                |b| copies.push(b.to_vec()),
+                || {}
+            ),
+            Ok(16)
+        );
+    }
+    assert_eq!(copies.len(), 64);
     rd.0.fill(255);
     assert_eq!(copies[2], [2; 64]);
     driver.poll(3, 100, || {}).unwrap();

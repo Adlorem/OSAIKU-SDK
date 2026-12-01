@@ -850,6 +850,15 @@ pub struct Identity {
     pub incarnation: u64,
     pub revision: u64,
 }
+impl Identity {
+    /// Two presentations of the same window within a compositor lifetime.
+    pub fn same_window(self, other: Self) -> bool {
+        self.epoch == other.epoch
+            && self.owner == other.owner
+            && self.window == other.window
+            && self.incarnation == other.incarnation
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Action {
