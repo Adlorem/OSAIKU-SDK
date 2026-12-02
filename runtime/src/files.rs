@@ -174,7 +174,8 @@ impl FileRequest {
             self.operation,
             operation::SAVE | operation::SAVE_AS | operation::LIST_V2
         );
-        (has_name == (self.name_len != 0)) && (has_content || self.content_len == 0)
+        (has_name == (self.name_len != 0))
+            && (has_content || self.content_len == 0 || self.requests_file_times())
     }
 }
 #[repr(C)]
@@ -233,6 +234,60 @@ impl FileReply {
             && self.content[..8] == 2u64.to_le_bytes()
             && self.content[16..].iter().all(|b| *b == 0))
         .then(|| u64::from_le_bytes(self.content[8..16].try_into().unwrap()))
+    }
+}
+
+/// Optional STAT_V2 extension. Old requests retain the length-only reply.
+const FILE_TIMES: u64 = 4;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileTimes {
+    /// Microseconds since the Unix epoch, in UTC.
+    pub created: Option<i64>,
+    pub modified: Option<i64>,
+}
+impl FileRequest {
+    pub fn request_file_times(&mut self) {
+        self.content.fill(0);
+        self.content[..8].copy_from_slice(&FILE_TIMES.to_le_bytes());
+        self.content_len = 8;
+    }
+    pub fn requests_file_times(&self) -> bool {
+        self.operation == operation::STAT_V2
+            && self.content_len == 8
+            && self.content[..8] == FILE_TIMES.to_le_bytes()
+            && self.content[8..].iter().all(|&b| b == 0)
+    }
+}
+impl FileReply {
+    pub fn set_file_times(&mut self, length: u64, times: FileTimes) {
+        self.content.fill(0);
+        self.content[..8].copy_from_slice(&FILE_TIMES.to_le_bytes());
+        self.content[8..16].copy_from_slice(&length.to_le_bytes());
+        self.content[16..24].copy_from_slice(&times.created.unwrap_or(i64::MIN).to_le_bytes());
+        self.content[24..32].copy_from_slice(&times.modified.unwrap_or(i64::MIN).to_le_bytes());
+        self.content_len = 32;
+    }
+    pub fn file_times(&self) -> Option<(u64, FileTimes)> {
+        if self.version != VERSION
+            || self.status != status::OK
+            || !matches!(self.kind, 1..=3)
+            || self.content_len != 32
+            || self.content[..8] != FILE_TIMES.to_le_bytes()
+            || self.content[32..].iter().any(|&b| b != 0)
+        {
+            return None;
+        }
+        let time = |offset: usize| {
+            let value = i64::from_le_bytes(self.content[offset..offset + 8].try_into().unwrap());
+            (value != i64::MIN).then_some(value)
+        };
+        Some((
+            u64::from_le_bytes(self.content[8..16].try_into().unwrap()),
+            FileTimes {
+                created: time(16),
+                modified: time(24),
+            },
+        ))
     }
 }
 
