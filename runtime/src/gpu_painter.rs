@@ -353,17 +353,41 @@ impl<F: FnMut(&mut Command) -> Result<(), u32>> Painter for GpuPainter<'_, F> {
             osaiku_ui::image::runs(self, at, image, clip);
             return;
         }
-        self.emit(
-            Command {
-                op: 6,
-                rect: rect(at),
-                data: image.pixels.as_ptr().cast(),
-                len: core::mem::size_of_val(image.pixels),
-                params: [255, image.width.into(), image.height.into(), 0, 0, 0, 0, 0],
-                ..Command::EMPTY
-            },
-            clip,
-        );
+        let width = usize::from(image.width);
+        let height = usize::from(image.height);
+        if width == 0 || height == 0 {
+            return;
+        }
+        if at.width != u32::from(image.width) || at.height != u32::from(image.height)
+            || image.pixels.len() != width * height
+        {
+            self.error = Some(22);
+            return;
+        }
+        // Keep stable row boundaries across paints. Each strip has its own sealed
+        // content identity, so a moving image does not invalidate the whole page.
+        // Split before wire validation, including for pages larger than 4 MiB.
+        const STRIP_BYTES: usize = 128 * 1024;
+        let rows = (STRIP_BYTES / (width * 4)).max(1);
+        for (index, pixels) in image.pixels.chunks(rows * width).enumerate() {
+            let band = Rect {
+                y: at.y.saturating_add((index * rows) as i32),
+                height: (pixels.len() / width) as u32,
+                ..at
+            };
+            let visible = band.intersect(clip);
+            self.emit(
+                Command {
+                    op: 6,
+                    rect: rect(band),
+                    data: pixels.as_ptr().cast(),
+                    len: core::mem::size_of_val(pixels),
+                    params: [255, band.width, band.height, 0, 0, 0, 0, 0],
+                    ..Command::EMPTY
+                },
+                visible,
+            );
+        }
     }
 }
 

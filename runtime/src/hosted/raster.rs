@@ -116,6 +116,18 @@ impl HostedRaster {
         offer: FrameOffer,
         wire: &[u8],
         images: &'static [osaiku_ui::image::ImageSet],
+        exchange: impl FnMut(&Request, &mut [u8], &mut Receipt) -> isize,
+        checkpoint: impl FnMut() -> Result<(), isize>,
+    ) -> Result<Handle, RasterError> {
+        self.publish_with_damage(offer, wire, images, None, exchange, checkpoint)
+    }
+
+    pub(super) fn publish_with_damage(
+        &self,
+        offer: FrameOffer,
+        wire: &[u8],
+        images: &'static [osaiku_ui::image::ImageSet],
+        _damage: Option<Rect>,
         mut exchange: impl FnMut(&Request, &mut [u8], &mut Receipt) -> isize,
         mut checkpoint: impl FnMut() -> Result<(), isize>,
     ) -> Result<Handle, RasterError> {
@@ -173,6 +185,7 @@ impl HostedRaster {
             &scene,
             offer,
             wire,
+            _damage,
             &mut scratch.metadata,
             &mut scratch.dirty,
             &mut exchange,

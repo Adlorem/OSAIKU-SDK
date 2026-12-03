@@ -6,19 +6,26 @@ struct Slot {
     target: Target,
     buffer: Buffer,
     used: u64,
+    // Changes since this particular buffer last held the sealed frame.
+    // None means it must be completely initialized before reuse.
+    pending: Option<Rect>,
 }
 pub(super) struct Pool {
     slots: [Option<Slot>; 8],
     clock: u64,
+    last_wire: [u8; osaiku_ui::MAX_WIRE],
+    wire_len: usize,
 }
 impl Pool {
     pub const fn new() -> Self {
         Self {
             slots: [const { None }; 8],
             clock: 0,
+            last_wire: [0; osaiku_ui::MAX_WIRE],
+            wire_len: 0,
         }
     }
-    fn acquire(&mut self, target: Target, bytes: usize) -> Result<&mut Buffer, isize> {
+    fn acquire(&mut self, target: Target, bytes: usize) -> Result<usize, isize> {
         self.clock = self.clock.saturating_add(1);
         let mut chosen = None;
         // Resize retires obsolete producer slots immediately. Displayed pins
@@ -85,12 +92,13 @@ impl Pool {
                 target,
                 buffer: Buffer::create(bytes)?,
                 used: self.clock,
+                pending: None,
             });
             n
         };
         let s = self.slots[n].as_mut().unwrap();
         s.used = self.clock;
-        Ok(&mut s.buffer)
+        Ok(n)
     }
 }
 fn data<T>(v: &mut T) -> &mut [u8] {
@@ -101,6 +109,7 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
     scene: &osaiku_ui::paint::Scene<'_, L>,
     offer: FrameOffer,
     wire: &[u8],
+    image_damage: Option<Rect>,
     metadata: &mut Publication,
     tracker: &mut DirtyTracker,
     exchange: &mut impl FnMut(&Request, &mut [u8], &mut Receipt) -> isize,
@@ -114,14 +123,10 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
     let previous = tracker.base.take().filter(|p| {
         p.frame.geometry == offer.geometry && p.handle.revision < offer.request.revision
     });
-    let buffer = pool
-        .acquire(
-            offer.geometry.target,
-            extent
-                .bytes()
-                .map_err(|e| RasterError::Publish(PublishError::Content(e)))? as usize,
-        )
-        .map_err(error)?;
+    let bytes = extent
+        .bytes()
+        .map_err(|e| RasterError::Publish(PublishError::Content(e)))? as usize;
+    let slot_index = pool.acquire(offer.geometry.target, bytes).map_err(error)?;
     metadata
         .prepare(
             scene,
@@ -136,30 +141,72 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
     metadata.source_hash = osaiku_ui::wire_hash(wire);
     metadata.damage.fill(Rect::default());
     metadata.damage_count = 0;
+    let full = Rect {
+        x: 0,
+        y: 0,
+        width: extent.width,
+        height: extent.height,
+    };
+    let hinted = image_damage.filter(|r| {
+        previous.is_some()
+            && wire == &pool.last_wire[..pool.wire_len]
+            && (*r == Rect::default() || r.within(extent))
+    });
+    let slot = pool.slots[slot_index].as_mut().unwrap();
+    let repaint = slot
+        .pending
+        .take()
+        .zip(hinted)
+        .map_or(full, |(missed, next)| missed.union(next));
+    let buffer = &mut slot.buffer;
     let mut timing = crate::gpu_timing::Accumulator::EMPTY;
     let stride = extent.stride as usize;
     let rows = (MAX_TRANSFER / stride).min(crate::surface::dirty::ROWS as usize);
     for (index, y) in (0..extent.height as usize).step_by(rows).enumerate() {
         let count = rows.min(extent.height as usize - y);
+        let top = y.max(repaint.y as usize);
+        let bottom = (y + count).min((repaint.y + repaint.height) as usize);
+        if top >= bottom || repaint.width == 0 {
+            continue;
+        }
         let bytes = &mut buffer.bytes_mut()[y * stride..(y + count) * stride];
         let start = crate::gpu_timing::stamp();
-        osaiku_ui::raster::rows(scene, y as u32, bytes)
-            .map_err(|e| RasterError::Publish(PublishError::Content(e)))?;
-        timing.add(start, crate::gpu_timing::stamp(), bytes.len());
+        osaiku_ui::raster::columns(
+            scene,
+            top as u32,
+            repaint.x,
+            repaint.width,
+            &mut bytes[(top - y) * stride..(bottom - y) * stride],
+        )
+        .map_err(|e| RasterError::Publish(PublishError::Content(e)))?;
+        timing.add(
+            start,
+            crate::gpu_timing::stamp(),
+            (bottom - top) * repaint.width as usize * 4,
+        );
         let hash = crate::surface::dirty::fingerprint(bytes);
-        if previous.is_none() || tracker.changed(index, hash) {
+        let changed = previous.is_none() || tracker.changed(index, hash);
+        // The system patch_window ABI transports complete scanlines for both
+        // software and GPU composition. Keep the two-axis clip private to raster.
+        let (first, end) = hinted.map_or((y as u32, (y + count) as u32), |r| {
+            (
+                (y as u32).max(r.y),
+                ((y + count) as u32).min(r.y + r.height),
+            )
+        });
+        if changed && first < end {
             let n = metadata.damage_count as usize;
             if n > 0
-                && (metadata.damage[n - 1].y + metadata.damage[n - 1].height == y as u32
+                && (metadata.damage[n - 1].y + metadata.damage[n - 1].height == first
                     || n == MAX_DAMAGE)
             {
-                metadata.damage[n - 1].height = (y + count) as u32 - metadata.damage[n - 1].y;
+                metadata.damage[n - 1].height = end - metadata.damage[n - 1].y;
             } else {
                 metadata.damage[n] = Rect {
                     x: 0,
-                    y: y as u32,
+                    y: first,
                     width: extent.width,
-                    height: count as u32,
+                    height: end - first,
                 };
                 metadata.damage_count += 1;
             }
@@ -248,6 +295,25 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         }
     }
     if let Ok(handle) = result {
+        // A newly allocated or stale slot has now been filled completely,
+        // even when BEGIN_SHARED had to retry without its original base.
+        for (i, slot) in pool.slots.iter_mut().enumerate() {
+            if let Some(s) = slot.as_mut().filter(|s| s.target == handle.target) {
+                s.pending = if i == slot_index {
+                    Some(Rect::default())
+                } else {
+                    s.pending.zip(hinted).map(|(old, next)| old.union(next))
+                };
+            }
+        }
+        if image_damage.is_some() && wire.len() <= pool.last_wire.len() {
+            if &pool.last_wire[..pool.wire_len] != wire {
+                pool.last_wire[..wire.len()].copy_from_slice(wire);
+                pool.wire_len = wire.len();
+            }
+        } else {
+            pool.wire_len = 0;
+        }
         tracker.base = Some(FrameSnapshot {
             handle,
             frame: offer,

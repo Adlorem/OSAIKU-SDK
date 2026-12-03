@@ -11,6 +11,12 @@ static RECOVERED: AtomicBool = AtomicBool::new(false);
 static FAILURE: AtomicU32 = AtomicU32::new(0);
 static DEVICE: AtomicU64 = AtomicU64::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static SEALED_FRAMES: AtomicU64 = AtomicU64::new(0);
+/// Successful GPU-backed window seals in this process. Video decode and
+/// scanout have separate owners and completion receipts.
+pub fn gpu_window_frames() -> u64 {
+    SEALED_FRAMES.load(Ordering::Relaxed)
+}
 fn log(reason: u32, frames: u64, glyphs: u64, images: u64) {
     #[cfg(target_os = "none")]
     {
@@ -207,7 +213,9 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         op: 7,
         ..Command::EMPTY
     });
-    if publication.is_ok() {
+    // A stats request is a synchronous round trip through the renderer.
+    // Count each confirmed seal locally and sample the expensive counters.
+    if publication.is_ok() && SEALED_FRAMES.fetch_add(1, Ordering::Relaxed) % 60 == 0 {
         let mut stats = Command {
             op: 10,
             ..Command::EMPTY

@@ -9,6 +9,15 @@ use crate::protocol::{
 pub trait Transport {
     fn exchange(&mut self, message: Message, payload: &mut [u8]) -> Result<Message, isize>;
 }
+pub fn vp9_probe(transport: &mut impl Transport) -> Result<wire::Vp9Probe, isize> {
+    let request = Message::new(op::VIDEO_PROBE);
+    let reply = transport.exchange(request, &mut [])?;
+    let value = reply.args[0];
+    let mut expected = request;
+    expected.args[0] = value;
+    if reply != expected { return Err(-5); }
+    wire::Vp9Probe::try_from(value).map_err(|_| -5)
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
     pub device: u64,

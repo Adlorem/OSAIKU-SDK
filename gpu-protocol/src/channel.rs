@@ -22,6 +22,28 @@ pub mod op {
     pub const MAP: u32 = 10;
     pub const RESIZE: u32 = 11;
     pub const OFFER: u32 = 12;
+    /// Read the active backend's VP9 profile 0 known-answer result.
+    pub const VIDEO_PROBE: u32 = 13;
+}
+/// This describes one hardware measurement, independent of stream-decoder support.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u64)]
+pub enum Vp9Probe {
+    #[default]
+    Unreported = 0,
+    Unconfirmed = 1,
+    Matched = 2,
+}
+impl TryFrom<u64> for Vp9Probe {
+    type Error = Error;
+    fn try_from(value: u64) -> Result<Self, Error> {
+        match value {
+            0 => Ok(Self::Unreported),
+            1 => Ok(Self::Unconfirmed),
+            2 => Ok(Self::Matched),
+            _ => Err(Error::Reserved),
+        }
+    }
 }
 pub mod status {
     pub const PENDING: u32 = 1;
@@ -86,7 +108,7 @@ impl Message {
             },
             length: u64at(208),
         };
-        if !(op::OPEN..=op::OFFER).contains(&m.operation) {
+        if !(op::OPEN..=op::VIDEO_PROBE).contains(&m.operation) {
             return Err(Error::Operation);
         }
         if m.length > crate::render::MAX_BYTES as u64 {
@@ -130,7 +152,7 @@ impl Message {
     pub fn request(self) -> Result<Self, Error> {
         let (args, handle, seq, payload) = match self.operation {
             op::OPEN | op::RESIZE => (2, false, false, false),
-            op::IDENTITY | op::TAKE | op::CLOSE | op::OFFER => (0, false, false, false),
+            op::IDENTITY | op::TAKE | op::CLOSE | op::OFFER | op::VIDEO_PROBE => (0, false, false, false),
             op::REGISTER => (3, false, false, false),
             op::RELEASE | op::MAP => (0, true, false, false),
             op::SUBMIT => (0, false, true, true),
@@ -146,7 +168,7 @@ impl Message {
             || (seq && self.sequence == 0)
             || (!payload && self.length != 0)
             || (payload && self.length == 0)
-            || (matches!(self.operation, op::OPEN | op::IDENTITY | op::OFFER)
+            || (matches!(self.operation, op::OPEN | op::IDENTITY | op::OFFER | op::VIDEO_PROBE)
                 && (self.session != 0 || self.generation != 0))
         {
             return Err(Error::Reserved);

@@ -431,13 +431,24 @@ mod native {
         })
     }
     pub fn install(application: u32) {
+        install_if_granted(application, crate::launch::current().ok());
+    }
+
+    /// External packages receive their application number at launch.
+    pub fn install_current() {
+        if let Ok(context) = crate::launch::current() {
+            // The label in the legacy painter log is 32-bit. Authorization
+            // uses the authenticated context even for a larger application ID.
+            install_if_granted(u32::try_from(context.application).unwrap_or(0), Some(context));
+        }
+    }
+
+    fn install_if_granted(application: u32, context: Option<crate::launch::Context>) {
         gpu_painter::label(application);
         // The same HostedRaster/Scene/Painter API serves both modes. Ordinary
         // UI never opens a channel, loads Mesa or uploads GPU asset packs.
         // This is only an optimization; the kernel rechecks authority on use.
-        if crate::launch::current()
-            .is_ok_and(|c| c.permissions & crate::launch::permission::GPU_RENDER != 0)
-        {
+        if context.is_some_and(|c| c.permissions & crate::launch::permission::GPU_RENDER != 0) {
             gpu_painter::install(dispatch);
             crate::log_write("app-render:v1;mode=gpu-opt-in;fallback=cpu;compositor=independent\n");
         } else {
@@ -464,4 +475,10 @@ mod native {
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub use native::composition;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
-pub use native::install;
+pub use native::{install, install_current};
+
+pub use osaiku_gpu_protocol::channel::Vp9Probe;
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub fn vp9_probe() -> Result<Vp9Probe, isize> {
+    osaiku_gpu_runtime::channel::vp9_probe(&mut osaiku_gpu_runtime::native::Native)
+}

@@ -298,6 +298,41 @@ fn large_image_tiles_preserve_every_row_without_enlarging_shared_quota() {
     assert_eq!(s.draws[2].rect, [0, 256, 1024, 256]);
     assert!(s.pages.values().all(|n| *n <= 256));
 }
+
+#[test]
+fn painter_clips_large_browser_surfaces_before_upload_and_reuses_unchanged_strips() {
+    use osaiku_runtime::gpu_painter::{GpuPainter, COMMAND_CAPACITY};
+    use osaiku_ui::{image::Image, layout::Rect, paint::Painter};
+    let (mut client, state) = client();
+    let (width, height) = (1280u16, 1024u16);
+    let bounds = Rect { x: 0, y: 0, width: u32::from(width), height: u32::from(height) };
+    let clip = Rect { y: 126, height: 42, ..bounds };
+    let first: Vec<_> = (0..usize::from(width) * usize::from(height)).map(|n| n as u32).collect();
+    let mut second = first.clone();
+    second[usize::from(width) * 128] ^= 0x00ffffff;
+    for pixels in [first, second] {
+        let image = Box::leak(Box::new(Image { width, height, pixels: pixels.leak() }));
+        begin(&mut client, i32::from(width), i32::from(height));
+        let mut commands = [Command::EMPTY; COMMAND_CAPACITY];
+        let mut painter = GpuPainter::new(bounds, &mut commands, |c| {
+            unsafe { client.dispatch(c) }.map_err(|_| 5u32)
+        });
+        painter.image(bounds, image, clip);
+        painter.finish().unwrap();
+    }
+    let state = state.borrow();
+    let images: Vec<_> = state.draws.iter().filter(|d| d.operation == 6).collect();
+    assert_eq!(images.len(), 4);
+    for (a, b) in images[..2].iter().zip(&images[2..]) {
+        assert_eq!(a.rect, b.rect);
+        assert_eq!(a.clip, b.clip);
+        assert!(a.length <= 128 * 1024);
+    }
+    assert_eq!(images[0].clip, [0, 126, 1280, 24]);
+    assert_eq!(images[1].clip, [0, 150, 1280, 18]);
+    assert_ne!(images[0].asset, images[2].asset);
+    assert_eq!((images[1].asset, images[1].offset), (images[3].asset, images[3].offset));
+}
 #[test]
 fn bad_last_command_is_rejected_before_upload_or_first_draw() {
     let (mut c, s) = client();

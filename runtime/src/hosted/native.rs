@@ -245,10 +245,11 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                 let sealed = if SURFACES {
                     len.and_then(|len| {
                         decline_code.set(4000);
-                        let result = RASTER.publish_with_images(
+                        let result = RASTER.publish_with_damage(
                             offer?,
                             &wire[..len],
                             state.app.images(),
+                            state.app.image_damage(),
                             |req, bytes, receipt| unsafe {
                                 crate::surface::transition(req, bytes, receipt)
                             },
