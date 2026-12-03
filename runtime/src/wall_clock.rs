@@ -1,8 +1,69 @@
-//! The desktop clock: the minute the taskbar shows, for applications that
-//! write a time into a document (Notepad's F5). It is the firmware's reading
-//! advanced by the calibrated counter, in the firmware's own zone. Reading it
-//! grants nothing and names no other process.
+//! The desktop clock and its presentation zone. Applications can display UTC
+//! file timestamps in the same local calendar as the taskbar and Notepad's F5.
 pub const SYSCALL: u64 = 416;
+
+mod warsaw;
+
+/// Desktop presentation zone. Zero also works in a freshly zeroed UI state.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(transparent)]
+pub struct Zone(u16);
+impl Zone {
+    pub const UNKNOWN: Self = Self(0);
+    pub const UTC: Self = Self(1441);
+    pub const WARSAW: Self = Self(2882);
+    pub fn fixed(minutes_east: i16) -> Option<Self> {
+        (-1440..=1440)
+            .contains(&minutes_east)
+            .then(|| Self((1441 + i32::from(minutes_east)) as u16))
+    }
+    pub const fn wire(self) -> u64 {
+        self.0 as u64
+    }
+    pub fn from_wire(raw: u64) -> Self {
+        if raw <= Self::WARSAW.wire() {
+            Self(raw as u16)
+        } else {
+            Self::UNKNOWN
+        }
+    }
+    pub fn offset_minutes(self, utc_seconds: i64) -> Option<i16> {
+        match self {
+            Self::UNKNOWN => None,
+            Self::WARSAW => Some(warsaw::offset_minutes(utc_seconds)),
+            Self(raw) => Some(raw as i16 - 1441),
+        }
+    }
+    /// UTC calendar fallback when the desktop has no known offset.
+    pub fn date(self, utc_micros: i64) -> (i64, u8, u8) {
+        let seconds = utc_micros.div_euclid(1_000_000);
+        let offset = i64::from(self.offset_minutes(seconds).unwrap_or(0)) * 60;
+        calendar((seconds + offset).div_euclid(86400))
+    }
+}
+
+const fn calendar(days: i64) -> (i64, u8, u8) {
+    let days = days + 719468;
+    let era = days.div_euclid(146097);
+    let day = days.rem_euclid(146097);
+    let year = (day - day / 1460 + day / 36524 - day / 146096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let date = day - (153 * month + 2) / 5 + 1;
+    let (month, next) = if month < 10 {
+        (month + 3, 0)
+    } else {
+        (month - 9, 1)
+    };
+    (era * 400 + year + next, month as u8, date as u8)
+}
+
+pub const GET_ZONE: u64 = 1;
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub fn zone() -> Zone {
+    // SAFETY: this operation exchanges scalar values only.
+    Zone::from_wire(unsafe { crate::raw::syscall(SYSCALL, [GET_ZONE, 0, 0, 0, 0]) } as u64)
+}
 
 /// A wall-clock minute as the kernel reports it: minutes since 1970-01-01
 /// 00:00 plus one, zero when there is no clock (no firmware time, or the
@@ -15,21 +76,11 @@ impl Minute {
         let Some(minute) = self.0.checked_sub(1) else {
             return None;
         };
-        let days = minute / (24 * 60) + 719_468;
-        let (era, day) = (days / 146_097, days % 146_097);
-        let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
-        let day = day - (365 * year + year / 4 - year / 100);
-        let month = (5 * day + 2) / 153;
-        let date = day - (153 * month + 2) / 5 + 1;
-        let (month, next) = if month < 10 {
-            (month + 3, 0)
-        } else {
-            (month - 9, 1)
-        };
+        let (year, month, day) = calendar((minute / 1440) as i64);
         Some((
-            era * 400 + year + next,
-            month as u8,
-            date as u8,
+            year as u64,
+            month,
+            day,
             (minute / 60 % 24) as u8,
             (minute % 60) as u8,
         ))
@@ -51,6 +102,21 @@ pub fn now() -> Result<Minute, isize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn warsaw_uses_the_offset_at_each_timestamp() {
+        let zone = Zone::WARSAW;
+        for (utc, before, after) in [(1_774_746_000, 60, 120), (1_792_890_000, 120, 60)] {
+            assert_eq!(zone.offset_minutes(utc - 1), Some(before));
+            assert_eq!(zone.offset_minutes(utc), Some(after));
+        }
+        // The autumn change in 1995 was still in September, and in July 1970
+        // Warsaw used standard time. The later EU schedule starts in 1996.
+        assert_eq!(zone.offset_minutes(811_987_200), Some(60));
+        assert_eq!(zone.offset_minutes(16_000_000), Some(60));
+        assert_eq!(Zone::fixed(-300).unwrap().date(0), (1969, 12, 31));
+        assert_eq!(Zone::fixed(330).unwrap().date(-1), (1970, 1, 1));
+        assert_eq!(Zone::from_wire(u64::MAX), Zone::UNKNOWN);
+    }
     #[test]
     fn civil_dates_follow_the_calendar() {
         assert_eq!(Minute(0).civil(), None);
