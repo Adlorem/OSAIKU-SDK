@@ -24,7 +24,7 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
                 .and_then(|(s, e)| e.checked_sub(s))
                 .unwrap_or(u64::MAX);
         }
-        if result.is_err() {
+        if result.is_err() && !(matches!(c.op,14|23) && result == Err(osaiku_gpu_protocol::channel::NO_SPACE)) {
             self.failed = true;
         }
         result
@@ -42,7 +42,7 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
             &mut self.wire,
         )
         .map_err(|_| -1isize)?;
-        self.submit(len)
+        self.submit(len, true)
     }
     unsafe fn compose_inner(&mut self, c: &mut Composition) -> Result<(), isize> {
         if c.result != [0; 4] {
@@ -125,8 +125,12 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
                 length: u64::from(c.width) * u64::from(c.height) * 4,
                 ..Wire::EMPTY
             };
-            self.send_composition(&[command])?;
-            self.channel.as_mut().unwrap().release(handle)?;
+            let result = self.send_composition(&[command]);
+            if matches!(result, Ok(_) | Err(osaiku_gpu_protocol::channel::NO_SPACE)) {
+                // The worker has retired the input even when it refused the texture.
+                self.channel.as_mut().unwrap().release(handle).map_err(|_| -5isize)?;
+            }
+            result?;
             c.result[..3].copy_from_slice(&[0, 0, 1]); // no copied tiles, one renderer job
             return Ok(());
         }

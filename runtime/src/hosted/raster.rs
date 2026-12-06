@@ -179,6 +179,10 @@ impl HostedRaster {
             scratch.dirty.base = None;
             return Ok(handle);
         }
+        // Materialize the exceptional software frame before the CPU painter reads its pixels.
+        let scene=match crate::gpu_painter::software_video().map_err(RasterError::Checkpoint)? {
+            Some(images)=>scene.with_images(images), None=>scene,
+        };
         #[cfg(target_os = "none")]
         return super::shared::publish(
             &mut scratch.shared,

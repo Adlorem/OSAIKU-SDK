@@ -69,6 +69,11 @@ impl<T: Transport> Process<T> {
         let request = Message { operation: op::VIDEO_PROBE, value: result as u64, ..self.identity };
         if self.transport.exchange(request)? == request { Ok(()) } else { Err(-5) }
     }
+    pub fn offer_vp9_stream(&mut self) -> Result<(), isize> {
+        if self.failed || self.identity.role != 4 { return Err(-8); }
+        let request = Message { operation: op::VIDEO_STREAM, value: 1, ..self.identity };
+        if self.transport.exchange(request)? == request { Ok(()) } else { Err(-5) }
+    }
     pub fn draining(&mut self) -> Result<bool, isize> {
         if self.failed {
             return Err(-5);

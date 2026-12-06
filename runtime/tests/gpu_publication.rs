@@ -9,9 +9,27 @@ use std::sync::atomic::{AtomicU32, Ordering::*};
 static FAIL: AtomicU32 = AtomicU32::new(0);
 static RESETS: AtomicU32 = AtomicU32::new(0);
 static DRAWS: AtomicU32 = AtomicU32::new(0);
+static VIDEO_DRAWS: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
+
+fn dual_video() -> gpu_painter::VideoLayers {
+    static PAGE: [u32; 1] = [0];
+    [31, 47].map(|picture| {
+        let bounds = osaiku_ui::layout::Rect { x: if picture == 31 { 2 } else { 23 },
+            y: 1, width: 20, height: 20 };
+        Some(gpu_painter::VideoLayer { picture, bounds, clip: bounds,
+            page: PAGE.as_ptr() as usize, page_revision: 10 })
+    })
+}
 unsafe extern "C" fn dispatch(c: *mut Command) -> i32 {
     DRAWS.fetch_add(1, Relaxed);
     let c = unsafe { &mut *c };
+    if c.op == 9 {
+        let batch = unsafe { std::slice::from_raw_parts(c.data.cast::<Command>(), c.len / std::mem::size_of::<Command>()) };
+        for draw in batch.iter().filter(|d| d.op == 11) {
+            assert!(draw.data.is_null() && draw.len == 0);
+            VIDEO_DRAWS.lock().unwrap().push((draw.params[1], draw.params[2]));
+        }
+    }
     if c.op == 8 {
         RESETS.fetch_add(1, Relaxed);
         return 0;
@@ -65,7 +83,12 @@ fn sdk_gpu_revision_atomicity_context_recreation_and_explicit_cpu_recovery() {
     // The identical application scene and publication API work when the host
     // withholds GPU permission, with GPU permission, and after GPU failure.
     for phase in -1..4 {
+        let previous_resets = RESETS.load(Relaxed);
+        if phase == 0 {
+            gpu_painter::install_video_layers_provider(dual_video, || panic!("unexpected video readback"));
+        }
         if phase == 2 {
+            gpu_painter::install_video_provider(|| None, || Ok(None));
             FAIL.store(1, Relaxed);
         }
         if phase == 3 {
@@ -125,6 +148,15 @@ fn sdk_gpu_revision_atomicity_context_recreation_and_explicit_cpu_recovery() {
         } else {
             assert!(result.is_ok(), "{phase}: {result:?}");
         }
+        if matches!(phase, 0 | 1) {
+            let reuse = u32::from(phase == 1);
+            let mut draws = VIDEO_DRAWS.lock().unwrap();
+            assert_eq!(&*draws, &[(31,reuse), (47,reuse)]);
+            draws.clear();
+        }
+        // Phase 2 resets on device change and retries a failed BEGIN.
+        // Phase 3 retries and then discards the failed context after the second failure.
+        assert_eq!(RESETS.load(Relaxed) - previous_resets, if phase >= 2 { 2 } else { 0 });
         if phase == -1 {
             assert_eq!(
                 DRAWS.load(Relaxed),
@@ -141,5 +173,4 @@ fn sdk_gpu_revision_atomicity_context_recreation_and_explicit_cpu_recovery() {
             assert!(!operations.contains(&BEGIN_GPU));
         }
     }
-    assert_eq!(RESETS.load(Relaxed), 3);
 }

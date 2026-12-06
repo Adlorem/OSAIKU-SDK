@@ -27,6 +27,9 @@ struct State {
     payloads: Vec<Vec<u8>>,
     result: [u64; 4],
     lost: bool,
+    frame_pressure: bool,
+    frame_busy: bool,
+    busy_once: Option<u32>,
     lost_op: u32,
     max_live: usize,
     clock: u64,
@@ -55,6 +58,10 @@ impl channel::Transport for Host {
         m.request().unwrap();
         let mut s = self.0.borrow_mut();
         s.calls.push(('c', m.operation as u64));
+        if s.busy_once == Some(m.operation) {
+            s.busy_once = None;
+            return Err(osaiku_gpu_protocol::channel::BUSY);
+        }
         match m.operation {
             op::OPEN => {
                 s.width = m.args[0] as u32;
@@ -160,8 +167,16 @@ impl channel::Transport for Host {
                 m.length = 0;
             }
             op::POLL => {
-                m.status = status::DONE;
-                m.args[..4].copy_from_slice(&s.result);
+                if std::mem::take(&mut s.frame_busy) {
+                    m.status = status::FAILED;
+                    m.args[..4].copy_from_slice(&osaiku_gpu_protocol::channel::FRAME_BUSY);
+                } else if std::mem::take(&mut s.frame_pressure) {
+                    m.status = status::FAILED;
+                    m.args[..4].copy_from_slice(&osaiku_gpu_protocol::channel::FRAME_NO_SPACE);
+                } else {
+                    m.status = status::DONE;
+                    m.args[..4].copy_from_slice(&s.result);
+                }
             }
             _ => panic!("unexpected operation {}", m.operation),
         }
@@ -181,8 +196,9 @@ unsafe impl upload::Transport for Host {
                 };
                 s.pages.insert(m.handle.id, m.pages);
                 s.max_live = s.max_live.max(s.pages.len());
-                assert!(s.pages.len() <= 4);
-                assert!(s.pages.values().sum::<u64>() <= 1024);
+                let packs = osaiku_gpu_protocol::resources::painter_packs(s.width, s.height);
+                assert!(s.pages.len() <= packs);
+                assert!(s.pages.values().sum::<u64>() <= packs as u64 * shared::MAX_PAGES);
             }
             shared::op::MAP => {
                 m.token = m.handle.id;
@@ -278,6 +294,32 @@ fn glyphs_share_one_sealed_pack_and_repeated_frames_reuse_exact_asset_identity()
     assert_eq!(s.max_live, 1);
 }
 #[test]
+fn moving_strip_and_changes_between_sampled_pixels_reach_the_renderer() {
+    let (mut client, state) = client();
+    begin(&mut client, 128, 64);
+    let mut pixels = vec![0u8; 128 * 64 * 4];
+    let image = Command {
+        op: 6,
+        rect: [0, 0, 128, 64],
+        clip: [0, 0, 128, 64],
+        params: [255, 128, 64, 0, 0, 0, 0, 0],
+        data: pixels.as_ptr(),
+        len: pixels.len(),
+        ..Command::EMPTY
+    };
+    for (index, value) in [(0, 0), (0, 1), (9, 2), (9, 3), (9, 3)] {
+        pixels[index] = value;
+        draw(&mut client, &[image]).unwrap();
+        assert_eq!(state.borrow().payloads.last().unwrap(), &pixels);
+    }
+    let state = state.borrow();
+    assert_eq!(
+        state.draws.last().unwrap().asset,
+        state.draws[state.draws.len() - 2].asset
+    );
+    assert_eq!(state.seals.len(), 4);
+}
+#[test]
 fn large_image_tiles_preserve_every_row_without_enlarging_shared_quota() {
     let (mut c, s) = client();
     begin(&mut c, 1024, 512);
@@ -343,6 +385,39 @@ fn bad_last_command_is_rejected_before_upload_or_first_draw() {
     let count = s.borrow().calls.len();
     assert!(draw(&mut c, &[glyph(&data), bad]).is_err());
     assert_eq!(s.borrow().calls.len(), count);
+}
+#[test]
+fn discarded_frame_keeps_the_same_channel_for_the_next_begin() {
+    let (mut client, state) = client();
+    let mut command = Command { op: 1, rect: [0, 0, 1920, 969], ..Command::EMPTY };
+    state.borrow_mut().frame_pressure = true;
+    assert_eq!(unsafe { client.dispatch(&mut command) }, Err(osaiku_gpu_protocol::channel::NO_SPACE));
+    assert!(client.healthy());
+    begin(&mut client, 1920, 969);
+    assert_eq!(state.borrow().seq, 3);
+}
+#[test]
+fn static_maximized_page_reuses_every_sealed_strip() {
+    use osaiku_runtime::gpu_painter::{GpuPainter, COMMAND_CAPACITY};
+    use osaiku_ui::{image::Image, layout::Rect, paint::Painter};
+    let (mut client, state) = client();
+    let bounds = Rect { x: 0, y: 0, width: 1920, height: 969 };
+    let pixels = (0..1920 * 969).map(|p| p as u32).collect::<Vec<_>>().leak();
+    let image = Box::leak(Box::new(Image { width: 1920, height: 969, pixels }));
+    let mut seals = 0;
+    for frame in 0..2 {
+        begin(&mut client, 1920, 969);
+        let mut commands = [Command::EMPTY; COMMAND_CAPACITY];
+        let mut painter = GpuPainter::new(bounds, &mut commands, |c| {
+            unsafe { client.dispatch(c) }.map_err(|_| 5u32)
+        });
+        painter.image(bounds, image, bounds);
+        painter.finish().unwrap();
+        let state = state.borrow();
+        if frame == 0 { seals = state.seals.len(); assert!(seals > 4); }
+        assert_eq!(state.seals.len(), seals);
+        assert_eq!(state.draws.iter().filter(|d| d.operation == 6).count(), 57 * (frame + 1));
+    }
 }
 #[test]
 fn fifth_pack_retires_renderer_alias_before_releasing_shared_pages() {
@@ -608,6 +683,23 @@ fn retained_full_hd_window_uses_one_job_and_no_tile_allocations() {
 }
 
 #[test]
+fn refused_shared_window_releases_its_lease_and_allows_a_fresh_upload() {
+    use osaiku_runtime::{gpu_compositor::Command as C, window_buffer::TAG};
+    let (mut client, state) = client();
+    state.borrow_mut().owner = (2 << 32) | 8;
+    unsafe { client.compose(&mut C { op: 1, width: 64, height: 64, ..C::EMPTY }) }.unwrap();
+    let id = TAG | 43;
+    state.borrow_mut().seals.push(id);
+    state.borrow_mut().data.insert(id, vec![0; 16384]);
+    let command = C { op: 23, width: 64, height: 64, rect: [0,0,64,64],
+        args: [id, 1, 1, 16384], ..C::EMPTY };
+    state.borrow_mut().frame_pressure = true;
+    assert_eq!(unsafe { client.compose(&mut command.clone()) }, Err(osaiku_gpu_protocol::channel::NO_SPACE));
+    assert!(client.healthy() && state.borrow().handles.is_empty());
+    assert_eq!(unsafe { client.compose(&mut command.clone()) }, Ok(()));
+    assert!(state.borrow().handles.is_empty());
+}
+#[test]
 fn lost_shared_upload_keeps_its_reader_lease_and_cannot_replay() {
     use osaiku_runtime::{gpu_compositor::Command as C, window_buffer::TAG};
     let (mut c, s) = client();
@@ -721,4 +813,56 @@ fn shared_window_wire_rejects_partial_creation_and_invalid_extents() {
         &mut wire
     )
     .is_err());
+}
+
+#[test]
+fn busy_open_register_and_poll_preserve_the_channel_and_release_unregistered_packs() {
+    let (mut client,state) = client();
+    state.borrow_mut().busy_once = Some(op::OPEN);
+    let mut start = Command { op:1, rect:[0,0,64,64], ..Command::EMPTY };
+    assert_eq!(unsafe { client.dispatch(&mut start) }, Err(osaiku_gpu_protocol::channel::BUSY));
+    state.borrow_mut().busy_once = Some(op::POLL);
+    begin(&mut client,64,64);
+    state.borrow_mut().busy_once = Some(op::REGISTER);
+    assert_eq!(draw(&mut client,&[glyph(&[42;32])]),Err(osaiku_gpu_protocol::channel::BUSY));
+    assert!(client.healthy());
+    assert!(state.borrow().handles.is_empty());
+    assert!(state.borrow().pages.is_empty());
+    draw(&mut client,&[glyph(&[42;32])]).unwrap();
+}
+
+#[test]
+fn a_discarded_busy_job_advances_the_sequence_once() {
+    let (mut client,state) = client();
+    state.borrow_mut().frame_busy = true;
+    let mut start = Command { op:1, rect:[0,0,64,64], ..Command::EMPTY };
+    assert_eq!(unsafe { client.dispatch(&mut start) },Err(osaiku_gpu_protocol::channel::FRAME_DEFERRED));
+    assert!(client.healthy());
+    begin(&mut client,64,64);
+    assert_eq!(state.borrow().seq,3);
+}
+
+#[test]
+fn leased_video_draw_carries_no_pixels_and_validates_geometry() {
+    let (mut client, state) = client();
+    begin(&mut client, 64, 48);
+    let movie = Command {
+        op: 11,
+        rect: [-4, 2, 60, 35],
+        clip: [0, 2, 56, 35],
+        params: [255, 7, 1, 0, 0, 0, 0, 0],
+        ..Command::EMPTY
+    };
+    draw(&mut client, &[movie]).unwrap();
+    let seen = state.borrow();
+    let item = seen.draws.last().unwrap();
+    assert_eq!(item.operation, 11);
+    assert_eq!(item.params[1..3], [7, 1]);
+    assert_eq!(item.asset, osaiku_gpu_protocol::render::NO_ASSET);
+    assert!(seen.payloads.is_empty());
+    assert!(seen.handles.is_empty());
+    drop(seen);
+    let mut invalid = movie;
+    invalid.params[1] = 0;
+    assert!(draw(&mut client, &[invalid]).is_err());
 }

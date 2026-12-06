@@ -64,7 +64,7 @@ impl<'a> Batch<'a> {
     pub fn permits_result(self) -> bool {
         matches!(
             self.control(),
-            Some(2 | 10 | 101 | 110 | 115 | 116 | 117 | 118)
+            Some(2 | 10 | 101 | 110 | 114 | 115 | 116 | 117 | 118)
         )
     }
 }
