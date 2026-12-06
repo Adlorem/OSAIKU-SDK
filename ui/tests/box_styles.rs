@@ -33,6 +33,41 @@ fn pixels(view: &Document, width: u32, height: u32, band_rows: u32) -> Vec<u32> 
         .collect()
 }
 
+#[test]
+fn retained_span_matches_full_paint_and_preserves_surrounding_bytes() {
+    let view = compile(
+        r#"<main id="root"><button id="b" action="go">Nautilus</button></main>"#,
+        "main { background-color: #193047; } button { background-color: #d7edff; border-radius: 6px; }",
+    ).unwrap();
+    let mut layout = Layout::EMPTY;
+    let scene = Scene::prepare(&view, 83, 47, &mut layout).unwrap();
+    let stride = 83 * 4;
+    let full = pixels(&view, 83, 47, 7);
+    let mut retained = vec![0x57; stride * 47];
+    for (x, y, w, h) in [(7, 3, 35, 18), (60, 35, 23, 12)] {
+        raster::columns(
+            &scene,
+            y,
+            x,
+            w,
+            &mut retained[y as usize * stride..(y + h) as usize * stride],
+        )
+        .unwrap();
+    }
+    for (i, dst) in retained.chunks_exact(4).enumerate() {
+        let (x, y) = (i % 83, i / 83);
+        let expected = if ((7..42).contains(&x) && (3..21).contains(&y)) || (x >= 60 && y >= 35) {
+            full[i].to_le_bytes()
+        } else {
+            [0x57; 4]
+        };
+        assert_eq!(dst, expected, "pixel {x},{y}");
+    }
+    let before = retained.clone();
+    assert!(raster::columns(&scene, 0, u32::MAX, 2, &mut retained[..stride]).is_err());
+    assert_eq!(retained, before);
+}
+
 #[derive(Default)]
 struct Calls(Vec<String>);
 impl Painter for Calls {

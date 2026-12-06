@@ -16,5 +16,6 @@ pub mod platform;
 pub mod process;
 pub mod render;
 pub mod upload;
+pub mod video_output;
 
 pub mod measurement;

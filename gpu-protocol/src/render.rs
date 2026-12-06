@@ -80,7 +80,7 @@ impl Draw {
             }
             return Ok(());
         }
-        if !(3..=6).contains(&self.operation) {
+        if !(3..=6).contains(&self.operation) && self.operation != 11 {
             return Err(Error::Operation);
         }
         if !rectangle(self.rect)
@@ -130,10 +130,12 @@ impl Draw {
             6 if self.rect[2] as u32 == self.params[1]
                 && self.rect[3] as u32 == self.params[2]
                 && self.params[0] == 255
-                && self.params[3..].iter().all(|n| *n == 0)
+                && self.params[3] <= 1 && self.params[4..].iter().all(|n| *n == 0)
                 && self.length == u64::from(self.params[1]) * u64::from(self.params[2]) * 4
                 && self.shape == [0; 4] => {}
-            3..=6 => return Err(Error::Geometry),
+            11 if self.params[0] == 255 && self.params[1] != 0 && self.params[2] <= 1
+                && self.color == 0 && self.shape == [0; 4] && self.params[3..] == [0;5] => {}
+            3..=6 | 11 => return Err(Error::Geometry),
             _ => return Err(Error::Operation),
         }
         Ok(())

@@ -21,12 +21,16 @@ fn exchange(
     t: &mut impl Transport,
     failed: &mut bool,
     packet: &mut [u8],
+    operation: u64,
 ) -> Result<Message, isize> {
     if *failed {
         return Err(-5);
     }
     let result = t.exchange(packet).and_then(|_| get(packet));
-    if result.as_ref().is_err_and(|e| *e != BUSY) {
+    if result.as_ref().is_err_and(|&e| {
+        e != BUSY && !(e == wire::DEVICE_EVENT && operation == op::RECEIVE_WAIT)
+            && !(e == wire::STAGING_LIMIT && matches!(operation, op::CALL | op::SEND))
+    }) {
         *failed = true;
     }
     result
@@ -38,6 +42,10 @@ pub struct Client<T> {
     failed: bool,
 }
 impl<T: Transport> Client<T> {
+    pub fn video(transport:T, peer:Peer)->Result<Self,isize>{
+        if !peer.media(){return Err(-8);}
+        Ok(Self{transport,peer,pending:None,failed:false})
+    }
     pub fn new(transport: T, identity: crate::channel::Identity) -> Result<Self, isize> {
         let peer = Peer {
             client: identity.client,
@@ -81,7 +89,7 @@ impl<T: Transport> Client<T> {
                 ..Message::new(op::CALL)
             },
         )?;
-        let r = exchange(&mut self.transport, &mut self.failed, packet)?;
+        let r = exchange(&mut self.transport, &mut self.failed, packet, op::CALL)?;
         if r.operation != op::CALL
             || r.peer != self.peer
             || r.serial == 0
@@ -111,6 +119,7 @@ impl<T: Transport> Client<T> {
             &mut self.transport,
             &mut self.failed,
             &mut packet[..wire::HEADER + bytes],
+            op::SEND,
         )?;
         if r.operation != op::SEND
             || r.peer != self.peer
@@ -135,7 +144,7 @@ impl<T: Transport> Client<T> {
             ..Message::new(op::POLL)
         };
         put(packet, m)?;
-        let r = exchange(&mut self.transport, &mut self.failed, packet)?;
+        let r = exchange(&mut self.transport, &mut self.failed, packet, op::POLL)?;
         if r.operation != op::POLL
             || r.peer != self.peer
             || r.serial != serial
@@ -189,7 +198,7 @@ impl<T: Transport> Server<T> {
         };
         m.request().map_err(|_| -8isize)?;
         let mut packet = m.encode();
-        let r = exchange(&mut self.transport, &mut self.failed, &mut packet)?;
+        let r = exchange(&mut self.transport, &mut self.failed, &mut packet, op::PROBE)?;
         let live = r.state == state::DONE;
         if !matches!(r.state, state::DONE | state::CLOSED)
             || r.serial > 1
@@ -223,16 +232,22 @@ impl<T: Transport> Server<T> {
         if !(1..=10).contains(&millis) {
             return Err(-1);
         }
-        self.receive_timed(packet, op::RECEIVE_WAIT, millis)
+        self.receive_timed(packet, op::RECEIVE_WAIT, millis, 0)
+    }
+    /// Like receive_wait_for, with a distinct DEVICE_EVENT wake for MSI.
+    pub fn receive_device_wait(&mut self, packet: &mut [u8], millis: u64) -> Result<(Ticket, usize), isize> {
+        if !(1..=10).contains(&millis) { return Err(-1); }
+        self.receive_timed(packet, op::RECEIVE_WAIT, millis, wire::REPORT_DEVICE_EVENT)
     }
     fn receive_op(&mut self, packet: &mut [u8], operation: u64) -> Result<(Ticket, usize), isize> {
-        self.receive_timed(packet, operation, 0)
+        self.receive_timed(packet, operation, 0, 0)
     }
     fn receive_timed(
         &mut self,
         packet: &mut [u8],
         operation: u64,
         millis: u64,
+        state: u64,
     ) -> Result<(Ticket, usize), isize> {
         if packet.len() > wire::MAX_BYTES {
             return Err(-1);
@@ -241,12 +256,13 @@ impl<T: Transport> Server<T> {
             packet,
             Message {
                 serial: millis,
+                state,
                 ..Message::new(operation)
             },
         )?;
-        let r = exchange(&mut self.transport, &mut self.failed, packet)?;
+        let r = exchange(&mut self.transport, &mut self.failed, packet, operation)?;
         if r.operation != op::RECEIVE
-            || !r.peer.valid()
+            || !r.peer.routed()
             || r.serial == 0
             || r.state != state::RUNNING
             || r.length == 0
@@ -279,6 +295,7 @@ impl<T: Transport> Server<T> {
             &mut self.transport,
             &mut self.failed,
             &mut packet[..wire::HEADER + bytes],
+            op::REPLY,
         )?;
         if r != (Message {
             state: state::DONE,

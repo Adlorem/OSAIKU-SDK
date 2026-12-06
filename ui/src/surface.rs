@@ -219,6 +219,32 @@ pub struct Rect {
     pub height: u32,
 }
 impl Rect {
+    /// Bounds of both nonempty regions in surface coordinates.
+    pub fn union(self, other: Self) -> Self {
+        if self.width == 0 || self.height == 0 {
+            return other;
+        }
+        if other.width == 0 || other.height == 0 {
+            return self;
+        }
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Self {
+            x,
+            y,
+            width: self
+                .x
+                .saturating_add(self.width)
+                .max(other.x.saturating_add(other.width))
+                - x,
+            height: self
+                .y
+                .saturating_add(self.height)
+                .max(other.y.saturating_add(other.height))
+                - y,
+        }
+    }
+
     pub fn within(self, extent: Extent) -> bool {
         self.width != 0
             && self.height != 0

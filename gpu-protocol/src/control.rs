@@ -12,6 +12,9 @@ pub mod op {
     pub const STOPPED: u64 = 7;
     /// Terminal pre-HANDOFF stop proof, after complete resource revocation.
     pub const FIRMWARE_ABORTED: u64 = 8;
+    /// Backend-owned, readback-qualified VP9 profile 0 status.
+    pub const VIDEO_PROBE: u64 = 9;
+    pub const VIDEO_STREAM: u64 = 10;
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Message {
@@ -71,7 +74,7 @@ impl Message {
             return Err(super::Error::Reserved);
         }
         let n = |i| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
-        if !(1..=op::FIRMWARE_ABORTED).contains(&n(8)) {
+        if !(1..=op::VIDEO_STREAM).contains(&n(8)) {
             return Err(super::Error::Version);
         }
         Ok(Self {

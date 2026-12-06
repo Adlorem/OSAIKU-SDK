@@ -43,6 +43,9 @@ fn scope_is_bound_once_and_changed_reply_poisoning_prevents_retries() {
     })
     .unwrap();
     client.heartbeat().unwrap();
+    client.report_vp9_probe(true).unwrap();
+    let report = *calls.borrow().last().unwrap();
+    assert_eq!((report.operation, report.value, report.sequence), (op::VIDEO_PROBE, 2, 0));
     client.fence(3).unwrap();
     client.presented(5, 3).unwrap();
     for c in calls.borrow().iter().skip(1) {
@@ -58,6 +61,10 @@ fn scope_is_bound_once_and_changed_reply_poisoning_prevents_retries() {
             (7, 8, 9, 10, 4, [42; 32])
         );
     }
+    *corrupt.borrow_mut() = true;
+    assert_eq!(client.report_vp9_probe(false), Err(-5));
+    *corrupt.borrow_mut() = false;
+    client.heartbeat().unwrap();
     *corrupt.borrow_mut() = true;
     assert_eq!(client.heartbeat(), Err(-5));
     let before = calls.borrow().len();

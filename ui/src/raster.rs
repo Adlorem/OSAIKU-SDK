@@ -17,7 +17,24 @@ pub fn rows<L: AsRef<Layout>>(
     first_y: u32,
     bytes: &mut [u8],
 ) -> Result<(), Refusal> {
+    columns(scene, first_y, 0, scene.layout().viewport.width, bytes)
+}
+
+/// Repaint a horizontal span in each complete row of a retained BGRA band.
+/// Pixels outside the span retain their previous value, including row padding
+/// represented by other pixels of the same surface.
+pub fn columns<L: AsRef<Layout>>(
+    scene: &Scene<'_, L>,
+    first_y: u32,
+    x: u32,
+    width: u32,
+    bytes: &mut [u8],
+) -> Result<(), Refusal> {
     let viewport = scene.layout().viewport;
+    let end = x
+        .checked_add(width)
+        .filter(|&v| v <= viewport.width)
+        .ok_or(Refusal::Bounds)?;
     let stride = viewport.width as usize * 4;
     if stride == 0 || bytes.is_empty() || bytes.len() > MAX_TRANSFER || bytes.len() % stride != 0 {
         return Err(Refusal::Bounds);
@@ -29,14 +46,23 @@ pub fn rows<L: AsRef<Layout>>(
     {
         return Err(Refusal::Bounds);
     }
-    bytes.fill(0);
+    if width == 0 {
+        return Ok(());
+    }
+    if width == viewport.width {
+        bytes.fill(0);
+    } else {
+        for row in bytes.chunks_exact_mut(stride) {
+            row[x as usize * 4..end as usize * 4].fill(0);
+        }
+    }
     scene.paint(&mut Band {
         bytes,
         stride,
         viewport: Rect {
-            x: 0,
+            x: x as i32,
             y: first_y as i32,
-            width: viewport.width,
+            width,
             height,
         },
     });

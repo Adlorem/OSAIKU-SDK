@@ -4,6 +4,30 @@ use osaiku_gpu_runtime::{
 };
 
 #[test]
+fn video_probe_query_carries_no_authority_and_checks_the_entire_reply() {
+    use osaiku_gpu_runtime::{channel, protocol::channel::Vp9Probe};
+    struct Reply(Message);
+    impl channel::Transport for Reply {
+        fn exchange(&mut self, m: Message, bytes: &mut [u8]) -> Result<Message, isize> {
+            assert_eq!(m.request(), Ok(Message::new(op::VIDEO_PROBE)));
+            assert!(bytes.is_empty());
+            Ok(self.0)
+        }
+    }
+    let mut reply = Reply(Message::new(op::VIDEO_PROBE));
+    assert_eq!(channel::vp9_probe(&mut reply), Ok(Vp9Probe::Unreported));
+    reply.0.args[0] = 2;
+    assert!(reply.0.request().is_err());
+    assert_eq!(channel::vp9_probe(&mut reply), Ok(Vp9Probe::Matched));
+    reply.0.args[0] = 3;
+    assert!(channel::vp9_probe(&mut reply).is_err());
+    reply.0.args[0] = 1;
+    reply.0.session = 4;
+    assert!(channel::vp9_probe(&mut reply).is_err());
+    assert!(reply.0.request().is_err());
+}
+
+#[test]
 fn persistent_wire_clears_previous_payload_before_every_request() {
     let mut wire = Wire::EMPTY;
     let mut payload = vec![0xa5; BYTES - HEADER];

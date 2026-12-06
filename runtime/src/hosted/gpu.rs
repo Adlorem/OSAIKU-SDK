@@ -8,9 +8,23 @@ use crate::{
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 static FAILED: AtomicBool = AtomicBool::new(false);
 static RECOVERED: AtomicBool = AtomicBool::new(false);
+static FRAME_IN_USE: AtomicBool = AtomicBool::new(false);
+static DISCARD_FRAME: AtomicBool = AtomicBool::new(false);
 static FAILURE: AtomicU32 = AtomicU32::new(0);
 static DEVICE: AtomicU64 = AtomicU64::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static VIDEO_PAGE: AtomicU64 = AtomicU64::new(0);
+static VIDEO_WIRE: AtomicU64 = AtomicU64::new(0);
+static VIDEO_SIZE: AtomicU64 = AtomicU64::new(0);
+static VIDEO_THEME: AtomicU64 = AtomicU64::new(0);
+static SEALED_FRAMES: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "none")]
+static LOGGED_VIDEO_LAYERS: AtomicU32 = AtomicU32::new(0);
+/// Successful GPU-backed window seals in this process. Video decode and
+/// scanout have separate owners and completion receipts.
+pub fn gpu_window_frames() -> u64 {
+    SEALED_FRAMES.load(Ordering::Relaxed)
+}
 fn log(reason: u32, frames: u64, glyphs: u64, images: u64) {
     #[cfg(target_os = "none")]
     {
@@ -54,6 +68,17 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
     if !gpu::available() {
         return Ok(None);
     }
+    if FRAME_IN_USE.swap(true, Ordering::Acquire) {
+        log(gpu::CLIENT_CONTENDED, 0, 0, 0);
+        return Ok(None);
+    }
+    struct PublicationGuard;
+    impl Drop for PublicationGuard {
+        fn drop(&mut self) {
+            FRAME_IN_USE.store(false, Ordering::Release);
+        }
+    }
+    let _frame_guard = PublicationGuard;
     let mut query = Negotiation::gpu_default(graphics::capability::UI_RENDERER);
     if FAILED.load(Ordering::Acquire) {
         query.policy = graphics::policy::DIAGNOSTIC_CPU;
@@ -72,6 +97,24 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         );
         return Ok(None);
     }
+    // A previous draw may have stopped halfway through a frame. Discard its
+    // target before BEGIN. A contended client has not accepted the discard.
+    if DISCARD_FRAME.load(Ordering::Acquire) {
+        match gpu::call(&mut Command {
+            op: 7,
+            ..Command::EMPTY
+        }) {
+            Ok(()) => DISCARD_FRAME.store(false, Ordering::Release),
+            Err(e) => {
+                if !matches!(e, gpu::CHANNEL_BUSY | gpu::CLIENT_CONTENDED) {
+                    FAILURE.store(e, Ordering::Release);
+                    FAILED.store(true, Ordering::Release);
+                }
+                log(e, 0, 0, 0);
+                return Ok(None);
+            }
+        }
+    }
     let previous = DEVICE.swap(selected.device, Ordering::AcqRel);
     let generation = GENERATION.swap(selected.generation, Ordering::AcqRel);
     if previous != 0 && (previous != selected.device || generation != selected.generation) {
@@ -79,8 +122,13 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
             op: 8,
             ..Command::EMPTY
         }) {
-            FAILURE.store(e, Ordering::Release);
-            FAILED.store(true, Ordering::Release);
+            if matches!(e, gpu::CHANNEL_BUSY | gpu::CLIENT_CONTENDED) {
+                DEVICE.store(previous, Ordering::Release);
+                GENERATION.store(generation, Ordering::Release);
+            } else {
+                FAILURE.store(e, Ordering::Release);
+                FAILED.store(true, Ordering::Release);
+            }
             log(e, 0, 0, 0);
             return Ok(None);
         }
@@ -91,10 +139,21 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         rect: [0, 0, viewport.width as i32, viewport.height as i32],
         ..Command::EMPTY
     };
-    let mut render = || {
+    let layers = gpu::video_layers();
+    let page = layers.iter().flatten().next().copied();
+    let extent=(u64::from(viewport.width)<<32)|u64::from(viewport.height);
+    let fingerprint=if page.is_some(){osaiku_ui::wire_hash(wire)}else{0};
+    let mut reuse=page.is_some_and(|v|v.page_revision!=0 && v.page_revision==VIDEO_PAGE.load(Ordering::Acquire)
+        && previous==selected.device && generation==selected.generation
+        && VIDEO_SIZE.load(Ordering::Relaxed)==extent && VIDEO_THEME.load(Ordering::Relaxed)==offer.geometry.theme as u64
+        && VIDEO_WIRE.load(Ordering::Relaxed)==fingerprint);
+    VIDEO_PAGE.store(0,Ordering::Release);
+    let mut render = |reuse:bool| {
         gpu::call(&mut begin)?;
         let mut painter = GpuPainter::new(viewport, commands, gpu::call);
-        scene.paint(&mut painter);
+        if let Some(v) = page { painter.page_with_video(v.page); }
+        if !reuse {scene.paint(&mut painter);}
+        for &layer in layers.iter().flatten() { painter.video(layer, reuse); }
         painter.finish()?;
         let mut done = Command {
             op: 2,
@@ -104,8 +163,13 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         gpu::call(&mut done)?;
         Ok::<_, u32>(done.result)
     };
-    let mut rendered = render();
-    if rendered.is_err() && !RECOVERED.swap(true, Ordering::AcqRel) {
+    let mut rendered = render(reuse);
+    let no_space = osaiku_gpu_protocol::channel::FRAME_NO_SPACE[0] as u32;
+    if rendered
+        .as_ref()
+        .is_err_and(|e| *e != no_space && !matches!(*e, gpu::CHANNEL_BUSY | gpu::CLIENT_CONTENDED))
+        && !RECOVERED.swap(true, Ordering::AcqRel)
+    {
         log(rendered.as_ref().err().copied().unwrap_or(5), 0, 0, 0);
         if gpu::call(&mut Command {
             op: 8,
@@ -113,11 +177,24 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         })
         .is_ok()
         {
-            rendered = render();
+            reuse=false;
+            rendered = render(reuse);
         }
     }
     let result = match rendered {
-        Ok(r) => r,
+        Ok(r) => {
+            RECOVERED.store(false, Ordering::Release);
+            r
+        }
+        Err(e @ (gpu::CHANNEL_BUSY | gpu::CLIENT_CONTENDED)) => {
+            DISCARD_FRAME.store(true, Ordering::Release);
+            log(e, 0, 0, 0);
+            return Ok(None);
+        }
+        Err(e) if e == no_space => {
+            log(e, 0, 0, 0);
+            return Ok(None);
+        }
         Err(e) => {
             // Stop calling a potentially poisoned context. CPU event loop stays alive.
             let _ = gpu::call(&mut Command {
@@ -130,6 +207,10 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
             return Ok(None);
         }
     };
+    if let Some(v) = page {
+        VIDEO_WIRE.store(fingerprint,Ordering::Relaxed);VIDEO_SIZE.store(extent,Ordering::Relaxed);
+        VIDEO_THEME.store(offer.geometry.theme as u64,Ordering::Relaxed);VIDEO_PAGE.store(v.page_revision,Ordering::Release);
+    }
     let mut gpu_offer = GpuOffer {
         frame: offer,
         data: result[0],
@@ -207,7 +288,25 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         op: 7,
         ..Command::EMPTY
     });
-    if publication.is_ok() {
+    // DONE exported the native target and SEAL accepted that exact handle.
+    // A fully clipped video command is omitted by the painter.
+    #[cfg(target_os = "none")]
+    if matches!(publication, Ok(Some(_))) {
+        let count = layers.iter().flatten().filter(|v| {
+            let clip = v.clip.intersect(viewport);
+            clip.width != 0 && clip.height != 0
+        }).count() as u32;
+        if count > LOGGED_VIDEO_LAYERS.load(Ordering::Relaxed) {
+            let line = if count == 2 { "sdk-gpu-video:v1;format=NV12;window_sealed=1;layers=2\n" }
+                       else { "sdk-gpu-video:v1;format=NV12;window_sealed=1\n" };
+            if crate::log_write(line) == SYSCALL_OK {
+                LOGGED_VIDEO_LAYERS.fetch_max(count, Ordering::Relaxed);
+            }
+        }
+    }
+    // A stats request is a synchronous round trip through the renderer.
+    // Count each confirmed seal locally and sample the expensive counters.
+    if publication.is_ok() && SEALED_FRAMES.fetch_add(1, Ordering::Relaxed) % 60 == 0 {
         let mut stats = Command {
             op: 10,
             ..Command::EMPTY

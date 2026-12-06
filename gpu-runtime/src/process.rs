@@ -60,6 +60,20 @@ impl<T: Transport> Process<T> {
     pub fn heartbeat(&mut self) -> Result<(), isize> {
         self.send(op::HEARTBEAT, 0, 0)
     }
+    /// Optional on earlier platforms. A refusal of this metadata update does
+    /// not invalidate a live rendering connection or a pending hardware fence.
+    pub fn report_vp9_probe(&mut self, matched: bool) -> Result<(), isize> {
+        use crate::protocol::channel::Vp9Probe;
+        if self.failed || self.identity.role != 4 { return Err(-8); }
+        let result = if matched { Vp9Probe::Matched } else { Vp9Probe::Unconfirmed };
+        let request = Message { operation: op::VIDEO_PROBE, value: result as u64, ..self.identity };
+        if self.transport.exchange(request)? == request { Ok(()) } else { Err(-5) }
+    }
+    pub fn offer_vp9_stream(&mut self) -> Result<(), isize> {
+        if self.failed || self.identity.role != 4 { return Err(-8); }
+        let request = Message { operation: op::VIDEO_STREAM, value: 1, ..self.identity };
+        if self.transport.exchange(request)? == request { Ok(()) } else { Err(-5) }
+    }
     pub fn draining(&mut self) -> Result<bool, isize> {
         if self.failed {
             return Err(-5);

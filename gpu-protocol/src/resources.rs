@@ -1,7 +1,15 @@
 //! Bounded software resource policy, independent of PCI ID and panel model.
 //! These are admission ceilings, not preallocated physical backing.
 pub const GEM_PAGES: usize = 69_632; // 272 MiB (includes the third scanout) across all GEM owners
-pub const CLIENT_PAGES: usize = 8192; // ordinary clients retain their quota
+pub const CLIENT_PAGES: usize = 8192; // baseline working set of an ordinary client
+pub const MAX_PAINTER_PACKS: usize = 12;
+
+/// One MiB per sealed upload pack. Keep a viewport of strips plus two packs
+/// for a changing strip, toolbar assets and partially filled batch boundaries.
+pub fn painter_packs(width: u32, height: u32) -> usize {
+    let bytes = u64::from(width.min(4096)) * u64::from(height.min(4096)) * 4;
+    (bytes.div_ceil(1024 * 1024) as usize + 2).clamp(4, MAX_PAINTER_PACKS)
+}
 pub const VM_TABLES: usize = 256;
 pub const DMA_PAGES: usize = GEM_PAGES + 4096; // eight VMs, scratch and engine state
 pub const ALLOCATION_SLOTS: usize = DMA_PAGES.div_ceil(32);
@@ -34,4 +42,34 @@ pub fn compositor_pages(width: u64, height: u64, stride: u64) -> Option<usize> {
     let bytes = texture * 4 + scanout * 3 + CACHE_BYTES * 2 + MESA_BYTES;
     let pages = usize::try_from(bytes.div_ceil(4096)).ok()?;
     (pages <= GEM_PAGES).then_some(pages)
+}
+/// compositord's GPU window textures and their pristine chrome copies. It
+/// evicts by LRU to stay within compositor_job::MAX_BYTES (also 64 MiB).
+pub const COMPOSITOR_WINDOW_BYTES: u64 = 64 * 1024 * 1024;
+/// The part of `compositor_pages` compositord needs to keep composing: four
+/// screen textures, three scanouts and Mesa. The LRU window textures and
+/// decorations grow on demand under the owner's quota, outside this guarantee.
+pub fn compositor_guarantee_pages(width: u64, height: u64, stride: u64) -> Option<usize> {
+    compositor_pages(width, height, stride)?;
+    let texture = (width * 4).div_ceil(512) * 512 * height.div_ceil(32) * 32;
+    let scanout = (stride * height).div_ceil(4096) * 4096;
+    let bytes = texture * 4 + scanout * 3 + MESA_BYTES;
+    usize::try_from(bytes.div_ceil(4096)).ok()
+}
+#[cfg(test)]
+mod guarantee_tests {
+    use super::*;
+    #[test]
+    fn guarantee_is_the_working_set_inside_the_compositor_quota() {
+        for (w, h) in [(1366, 768), (1920, 1080), (2560, 1440), (3840, 2160)] {
+            let (quota, guarantee) = (compositor_pages(w, h, w * 4), compositor_guarantee_pages(w, h, w * 4));
+            match quota {
+                Some(quota) => assert!(guarantee.unwrap() < quota),
+                None => assert!(guarantee.is_none()),
+            }
+        }
+        let fhd = compositor_guarantee_pages(1920, 1080, 7680).unwrap() as u64 * 4096;
+        assert_eq!(fhd, 22_427 * 4096);
+        assert!(compositor_guarantee_pages(0, 1080, 7680).is_none());
+    }
 }

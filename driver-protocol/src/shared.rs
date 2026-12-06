@@ -19,6 +19,8 @@ pub mod op {
     /// Permanently remove every writable CPU alias/grant. Success is returned
     /// only after all CPU TLB receipts; CPU-only backing never enters DMA.
     pub const SEAL: u64 = 7;
+    /// Active video backend creates a CPU-only output for an exact render client.
+    pub const VIDEO_OUTPUT: u64 = 8;
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Handle {
@@ -82,7 +84,7 @@ impl Request {
             return Err(Error::Reserved);
         }
         let n = |i: usize| u64::from_le_bytes(bytes[8 + i * 8..16 + i * 8].try_into().unwrap());
-        if !(op::CREATE..=op::SEAL).contains(&n(0)) {
+        if !(op::CREATE..=op::VIDEO_OUTPUT).contains(&n(0)) {
             return Err(Error::Kind);
         }
         Ok(Self {

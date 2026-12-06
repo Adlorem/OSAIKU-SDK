@@ -9,6 +9,15 @@ use crate::protocol::{
 pub trait Transport {
     fn exchange(&mut self, message: Message, payload: &mut [u8]) -> Result<Message, isize>;
 }
+pub fn vp9_probe(transport: &mut impl Transport) -> Result<wire::Vp9Probe, isize> {
+    let request = Message::new(op::VIDEO_PROBE);
+    let reply = transport.exchange(request, &mut [])?;
+    let value = reply.args[0];
+    let mut expected = request;
+    expected.args[0] = value;
+    if reply != expected { return Err(-5); }
+    wire::Vp9Probe::try_from(value).map_err(|_| -5)
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
     pub device: u64,
@@ -131,6 +140,10 @@ pub struct Channel<T> {
 }
 impl<T: Transport> Channel<T> {
     pub fn open(mut transport: T, width: u32, height: u32) -> Result<Self, isize> {
+        let identity = Self::open_identity(&mut transport, width, height)?;
+        Ok(Self::from_identity(transport, identity))
+    }
+    pub fn open_identity(transport: &mut T, width: u32, height: u32) -> Result<Identity, isize> {
         let mut m = Message::new(op::OPEN);
         m.args[0] = width.into();
         m.args[1] = height.into();
@@ -138,13 +151,10 @@ impl<T: Transport> Channel<T> {
         if identity.width != width || identity.height != height {
             return Err(-5);
         }
-        Ok(Self {
-            transport,
-            identity,
-            failed: false,
-            next: 1,
-            pending: None,
-        })
+        Ok(identity)
+    }
+    pub fn from_identity(transport: T, identity: Identity) -> Self {
+        Self { transport, identity, failed: false, next: 1, pending: None }
     }
     pub fn connect(mut transport: T) -> Result<Self, isize> {
         let identity = Identity::parse(transport.exchange(Message::new(op::IDENTITY), &mut [])?)?;
@@ -316,7 +326,15 @@ impl<T: Transport> Channel<T> {
             }
             status::FAILED => {
                 self.pending = None;
-                Err(-5)
+                if reply.args[..4] == wire::FRAME_NO_SPACE {
+                    Err(wire::NO_SPACE)
+                } else if reply.args[..4] == wire::FRAME_BUSY {
+                    Err(wire::FRAME_DEFERRED)
+                } else if reply.args[..4] == [0; 4] {
+                    Err(-5)
+                } else {
+                    self.bad()
+                }
             }
             _ => self.bad(),
         }

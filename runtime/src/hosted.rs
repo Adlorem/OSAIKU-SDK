@@ -8,6 +8,7 @@ mod raster;
 mod shared;
 mod surface;
 pub use raster::{HostedRaster, RasterError};
+pub use gpu::gpu_window_frames;
 
 pub use crate::compat::{
     DocumentEditorCommand as WindowCommand, DocumentEditorReply as WindowReply,
@@ -84,6 +85,12 @@ pub trait WindowApplication: Sized {
     /// Called after rendering, rasterization or content submission is refused.
     /// Discard staged application state; the prior accepted view stays current.
     fn submission_refused(&mut self) {}
+    /// Window-local bounds of all dynamic image changes since the last
+    /// accepted frame. An empty rectangle means unchanged; None requests the
+    /// usual full scan. Geometry and recipe changes are checked by the SDK.
+    fn image_damage(&self) -> Option<osaiku_ui::surface::Rect> {
+        None
+    }
     /// Private extension message from the authenticated lifecycle host. The
     /// sender is supplied by kernel IPC. A successful reply only acknowledges
     /// the extension; the host must request ordinary presentation separately.

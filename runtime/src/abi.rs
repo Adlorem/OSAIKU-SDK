@@ -55,6 +55,9 @@ pub mod number {
     pub const THREAD_CREATE: u64 = 370;
     pub const THREAD_JOIN: u64 = 371;
     pub const THREAD_EXIT: u64 = 372;
+    /// Bind the ordinary application's entry-thread FS base to its static ELF
+    /// storage before starting workers. Arguments are base, byte length and TCB.
+    pub const THREAD_BIND_ENTRY_TLS: u64 = 424;
     pub const THREAD_SLEEP: u64 = 374;
     /// Latched notification within the caller's own admitted graphics process.
     pub const THREAD_EVENT_WAIT: u64 = 402;

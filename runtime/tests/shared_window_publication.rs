@@ -14,12 +14,16 @@ mod shared;
 
 mod window_buffer {
     pub use osaiku_runtime::window_buffer::Handle;
-    use std::{cell::RefCell, collections::BTreeSet};
+    use std::{
+        cell::RefCell,
+        collections::{BTreeMap, BTreeSet},
+    };
     #[derive(Default)]
     pub struct State {
         pub next: u64,
         pub pinned: BTreeSet<u64>,
         pub released: Vec<u64>,
+        pub sealed: BTreeMap<u64, Vec<u8>>,
     }
     thread_local! {pub static STATE: RefCell<State> = RefCell::new(State::default());}
     pub struct Buffer {
@@ -60,6 +64,7 @@ mod window_buffer {
             assert!(self.writing);
             self.writing = false;
             self.generation += 1;
+            STATE.with(|s| s.borrow_mut().sealed.insert(self.id, self.data.clone()));
             Ok(Handle {
                 id: self.id,
                 generation: self.generation,
@@ -130,11 +135,127 @@ fn publish(
         &scene,
         offer(revision, width),
         &wire[..len],
+        None,
         &mut metadata,
         tracker,
         exchange,
         &mut || Ok(()),
     )
+}
+
+#[test]
+fn disjoint_image_edits_repair_both_buffers_and_survive_a_stale_gpu_base() {
+    use osaiku_ui::{
+        image::{Image, ImageSet},
+        layout::Layout,
+        paint::Scene,
+        raster,
+    };
+    window_buffer::STATE.with(|s| *s.borrow_mut() = Default::default());
+    let mut pool = shared::Pool::new();
+    let mut tracker = DirtyTracker::new();
+    let doc = osaiku_ui::compiler::compile_unstyled(
+        r#"<main id="root"><ui-icon id="page" src="page"></ui-icon></main>"#,
+        "main { padding: 0px; } #page { width: 64px; height: 129px; padding: 0px; }",
+    )
+    .unwrap();
+    let mut wire = vec![0; osaiku_ui::MAX_WIRE];
+    let len = doc.encode(&mut wire).unwrap();
+    let mut pixels = vec![0xff302010; 64 * 129];
+    let mut front = None;
+    for (i, (x, y)) in [(0, 0), (12, 6), (19, 95), (51, 42), (10, 124), (2, 1)]
+        .into_iter()
+        .enumerate()
+    {
+        let revision = i as u64 + 1;
+        pixels[(64 * y + x) as usize] = 0xffaabb00 + i as u32;
+        let images = Box::leak(Box::new([Image {
+            width: 64,
+            height: 129,
+            pixels: Box::leak(pixels.clone().into_boxed_slice()),
+        }]));
+        let sets = Box::leak(Box::new([ImageSet {
+            name: "page",
+            images,
+        }]));
+        let mut layout = Layout::EMPTY;
+        let scene = Scene::prepare(&doc, 64, 129, &mut layout)
+            .unwrap()
+            .with_images(sets);
+        let mut expected = vec![0; 64 * 129 * 4];
+        raster::rows(&scene, 0, &mut expected).unwrap();
+        let at = (y * 64 + x) as usize * 4;
+        assert_eq!(
+            &expected[at..at + 4],
+            &(0xffaabb00 + i as u32).to_le_bytes()
+        );
+        let pixel = Rect {
+            x,
+            y,
+            width: 1,
+            height: 1,
+        };
+        let full = Rect {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 129,
+        };
+        let mut stale = revision == 4;
+        let mut candidate = 0;
+        let mut metadata = Publication::EMPTY;
+        shared::publish(
+            &mut pool,
+            &scene,
+            offer(revision, 64),
+            &wire[..len],
+            Some(pixel),
+            &mut metadata,
+            &mut tracker,
+            &mut |req, data, receipt| {
+                if req.operation == BEGIN_SHARED {
+                    let shared = unsafe { data.as_ptr().cast::<SharedOffer>().read_unaligned() };
+                    candidate = shared.buffer.id;
+                    if stale {
+                        stale = false;
+                        assert_ne!(shared.base, Handle::default());
+                        return SYSCALL_ERR_STALE_ENDPOINT;
+                    }
+                    if revision == 4 {
+                        assert_eq!(shared.base, Handle::default());
+                    }
+                } else {
+                    assert_eq!(req.operation, SEAL);
+                    let meta = unsafe { &*data.as_ptr().cast::<Publication>() };
+                    assert_eq!(meta.damage_count, 1);
+                    assert_eq!(
+                        meta.damage[0],
+                        if revision == 1 || revision == 4 {
+                            full
+                        } else {
+                            Rect {
+                                x: 0,
+                                width: 64,
+                                ..pixel
+                            }
+                        }
+                    );
+                    window_buffer::STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        assert_eq!(s.sealed[&candidate], expected);
+                        assert!(s.pinned.insert(candidate));
+                        if let Some(old) = front.replace(candidate) {
+                            assert!(s.pinned.remove(&old));
+                        }
+                    });
+                }
+                accept(req, receipt);
+                SYSCALL_OK
+            },
+            &mut || Ok(()),
+        )
+        .unwrap();
+    }
 }
 
 fn accept(req: &Request, receipt: &mut Receipt) {

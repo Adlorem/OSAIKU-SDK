@@ -7,6 +7,13 @@ pub const BYTES: usize = HEADER + crate::render::MAX_BYTES;
 pub const MAX_SESSIONS: usize = 64;
 /// Transient refusal: the operation consumed no input or ownership.
 pub const BUSY: isize = -13;
+/// FAILED painter job after the renderer discarded its partial frame.
+/// The result carries no publication handles and the next sequence is usable.
+pub const FRAME_NO_SPACE: [u64; 4] = [28, 0, 0, 0];
+pub const FRAME_BUSY: [u64; 4] = [16, 0, 0, 0];
+/// Accepted job was discarded by the renderer. Unlike BUSY its sequence is complete.
+pub const FRAME_DEFERRED: isize = -16;
+pub const NO_SPACE: isize = -(FRAME_NO_SPACE[0] as isize);
 pub const ASSET_START: u64 = 0xa000_0000;
 pub const ASSET_END: u64 = 0xa100_0000;
 pub mod op {
@@ -22,6 +29,30 @@ pub mod op {
     pub const MAP: u32 = 10;
     pub const RESIZE: u32 = 11;
     pub const OFFER: u32 = 12;
+    /// Read the active backend's VP9 profile 0 known-answer result.
+    pub const VIDEO_PROBE: u32 = 13;
+    /// Driver has offered native VP9 streaming for this device generation.
+    pub const VIDEO_STREAM: u32 = 14;
+}
+/// This describes one hardware measurement, independent of stream-decoder support.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u64)]
+pub enum Vp9Probe {
+    #[default]
+    Unreported = 0,
+    Unconfirmed = 1,
+    Matched = 2,
+}
+impl TryFrom<u64> for Vp9Probe {
+    type Error = Error;
+    fn try_from(value: u64) -> Result<Self, Error> {
+        match value {
+            0 => Ok(Self::Unreported),
+            1 => Ok(Self::Unconfirmed),
+            2 => Ok(Self::Matched),
+            _ => Err(Error::Reserved),
+        }
+    }
 }
 pub mod status {
     pub const PENDING: u32 = 1;
@@ -86,7 +117,7 @@ impl Message {
             },
             length: u64at(208),
         };
-        if !(op::OPEN..=op::OFFER).contains(&m.operation) {
+        if !(op::OPEN..=op::VIDEO_STREAM).contains(&m.operation) {
             return Err(Error::Operation);
         }
         if m.length > crate::render::MAX_BYTES as u64 {
@@ -130,7 +161,7 @@ impl Message {
     pub fn request(self) -> Result<Self, Error> {
         let (args, handle, seq, payload) = match self.operation {
             op::OPEN | op::RESIZE => (2, false, false, false),
-            op::IDENTITY | op::TAKE | op::CLOSE | op::OFFER => (0, false, false, false),
+            op::IDENTITY | op::TAKE | op::CLOSE | op::OFFER | op::VIDEO_PROBE | op::VIDEO_STREAM => (0, false, false, false),
             op::REGISTER => (3, false, false, false),
             op::RELEASE | op::MAP => (0, true, false, false),
             op::SUBMIT => (0, false, true, true),
@@ -146,7 +177,7 @@ impl Message {
             || (seq && self.sequence == 0)
             || (!payload && self.length != 0)
             || (payload && self.length == 0)
-            || (matches!(self.operation, op::OPEN | op::IDENTITY | op::OFFER)
+            || (matches!(self.operation, op::OPEN | op::IDENTITY | op::OFFER | op::VIDEO_PROBE | op::VIDEO_STREAM)
                 && (self.session != 0 || self.generation != 0))
         {
             return Err(Error::Reserved);

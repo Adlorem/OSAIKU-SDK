@@ -184,6 +184,7 @@ impl<T: Transport> Platform<T> {
                 self.failed = true;
                 Err(-5)
             }
+            Err(wire::ALLOC_NO_SPACE) if operation == op::ALLOCATE => Err(wire::ALLOC_NO_SPACE),
             Err(e) => {
                 self.failed = true;
                 Err(e)
@@ -237,10 +238,16 @@ impl<T: Transport> Platform<T> {
         Ok(())
     }
     pub fn allocate(&mut self, pages: u64, writable: bool) -> Result<Allocation, isize> {
+        self.allocate_for(pages, writable, false)
+    }
+    /// `display` marks memory for the attested display owner (compositord).
+    /// The kernel funds it from the frames it held for that owner at handoff.
+    pub fn allocate_for(&mut self, pages: u64, writable: bool, display: bool) -> Result<Allocation, isize> {
         if !self.ready {
             return Err(-8);
         }
-        let r = self.exchange(op::ALLOCATE, &[pages, u64::from(writable)], 4)?;
+        let flags = if writable { wire::ALLOC_WRITABLE } else { 0 } | if display { wire::ALLOC_DISPLAY } else { 0 };
+        let r = self.exchange(op::ALLOCATE, &[pages, flags], 4)?;
         let a = r.args;
         let bytes = pages * wire::PAGE;
         if a[0] == 0
@@ -271,6 +278,17 @@ impl<T: Transport> Platform<T> {
             return Err(-8);
         }
         self.exchange(op::SYNC, &[a.handle], 0).map(|_| ())
+    }
+    pub fn sync_range(&mut self, a: &Allocation, offset: u64, bytes: u64) -> Result<(), isize> {
+        if a.scope != self.scope { return Err(-8); }
+        if offset.checked_add(bytes).is_none_or(|end| end > a.bytes) { return Err(-1); }
+        if bytes == 0 { return Ok(()); }
+        self.exchange(op::SYNC, &[a.handle, offset, bytes], 0).map(|_| ())
+    }
+    /// Only for allocations whose sole CPU writer is the granted peer.
+    pub fn sync_peer_writes(&mut self, a: &Allocation) -> Result<(), isize> {
+        if a.scope != self.scope { return Err(-8); }
+        self.exchange(op::SYNC, &[a.handle, 0, 0, wire::SYNC_PEER_WRITES], 0).map(|_| ())
     }
     pub fn revoke_grant(&mut self, a: &Allocation) -> Result<(), isize> {
         if a.scope != self.scope {
@@ -383,6 +401,16 @@ impl<T: Transport> Platform<T> {
         bytes: u64,
         fence: u64,
     ) -> Result<Publication, isize> {
+        unsafe { self.publish_window(peer, opaque, bytes, fence, false) }
+    }
+    /// # Safety
+    /// Pending publications must retain their backing, reject further writers
+    /// and retire all writable aliases before serving a data import. The
+    /// kernel allows fence lookup immediately but gates data on real completion.
+    pub unsafe fn publish_window(
+        &mut self, peer: crate::protocol::backend::Peer, opaque: u64, bytes: u64,
+        fence: u64, pending: bool,
+    ) -> Result<Publication, isize> {
         if !self.ready
             || !peer.valid()
             || peer.device != self.scope.device
@@ -400,6 +428,7 @@ impl<T: Transport> Platform<T> {
                 peer.generation,
                 bytes,
                 fence,
+                u64::from(pending),
             ],
             2,
         )?;
@@ -440,7 +469,7 @@ impl<T: Transport> Platform<T> {
             device: self.scope.device,
             connection: self.scope.connection,
         };
-        if a[..3].contains(&0) || a[1] % 4096 != 0 || !matches!(a[3], 1 | 2) || !origin.valid() {
+        if a[..3].contains(&0) || a[1] % 4096 != 0 || !matches!(a[3], 1..=3) || !origin.valid() {
             self.failed = true;
             return Err(-5);
         }

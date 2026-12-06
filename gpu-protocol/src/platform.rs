@@ -4,6 +4,24 @@ pub const SYSCALL: u64 = 411;
 pub const BYTES: usize = 256;
 pub const PAGE: u64 = 4096;
 pub const MAX_PAGES: u64 = 32;
+/// ALLOCATE only: resource admission refused before any CPU or DMA mapping.
+pub const ALLOC_NO_SPACE: isize = -28;
+/// ALLOCATE args[1] flags. DISPLAY marks memory for the attested display owner
+/// (compositord); the kernel funds it from the frames held at handoff.
+pub const ALLOC_WRITABLE: u64 = 1;
+pub const ALLOC_DISPLAY: u64 = 2;
+/// GPU platform protocol (id 11) feature bit: the kernel accepts ALLOC_DISPLAY
+/// and funds it from a display-owner grant. A backend that sends the flag must
+/// require this bit in its manifest, so an older kernel refuses the package at
+/// compatibility check instead of failing its first display allocation.
+pub const FEATURE_DISPLAY_GRANT: u64 = 1;
+/// A pending window exports only a fence until its real RCS receipt.
+pub const FEATURE_PENDING_WINDOW: u64 = 2;
+/// SYNC accepts a byte interval, or a request to publish the sole peer writer.
+pub const FEATURE_RANGE_SYNC: u64 = 4;
+/// RECEIVE_WAIT can distinguish a latched device interrupt from its timeout.
+pub const FEATURE_IRQ_NOTICE: u64 = 8;
+pub const SYNC_PEER_WRITES: u64 = 1;
 pub const HANDOFF_VERSION: u64 = 1;
 /// Backend attests retirement of firmware GT work and coherent WB RAM access.
 /// This is consumed only from the exclusively bound, signed backend instance.
@@ -221,10 +239,10 @@ impl Message {
                 8
             }
             op::PUBLISH => {
-                if self.args[..7].contains(&0) || self.args[5] % PAGE != 0 {
+                if self.args[..7].contains(&0) || self.args[5] % PAGE != 0 || self.args[7] > 1 {
                     return Err(super::Error::Identity);
                 }
-                7
+                8
             }
             op::PUBLICATION_LOOKUP | op::PUBLICATION_DROP => {
                 if self.args[..5].contains(&0) {
@@ -257,12 +275,23 @@ impl Message {
                 2
             }
             op::ALLOCATE => {
-                if !(1..=MAX_PAGES).contains(&self.args[0]) || self.args[1] > 1 {
+                if !(1..=MAX_PAGES).contains(&self.args[0])
+                    || self.args[1] & !(ALLOC_WRITABLE | ALLOC_DISPLAY) != 0
+                {
                     return Err(super::Error::Budget);
                 }
                 2
             }
-            op::RELEASE | op::SYNC | op::REVOKE_GRANT => {
+            op::SYNC => {
+                let [handle, offset, bytes, mode, ..] = self.args;
+                if handle == 0 { return Err(super::Error::Identity); }
+                if mode > SYNC_PEER_WRITES || (mode != 0 && (offset != 0 || bytes != 0))
+                    || (bytes == 0 && offset != 0) || offset.checked_add(bytes).is_none() {
+                    return Err(super::Error::AddressSpace);
+                }
+                4
+            }
+            op::RELEASE | op::REVOKE_GRANT => {
                 if self.args[0] == 0 {
                     return Err(super::Error::Identity);
                 }
@@ -336,4 +365,23 @@ pub fn contains(start: u64, bytes: u64) -> bool {
                 .iter()
                 .any(|&(base, len)| start >= base && end <= base + len)
         })
+}
+#[cfg(test)]
+mod allocate_flag_tests {
+    use super::*;
+    #[test]
+    fn allocate_accepts_writable_and_display_flags_only() {
+        let scope = Scope { attempt: 1, selection: 1, device: 1, connection: 1, digest: [1; 32] };
+        let mut m = Message::new(op::ALLOCATE, scope);
+        m.args[0] = MAX_PAGES;
+        for flags in [0, ALLOC_WRITABLE, ALLOC_DISPLAY, ALLOC_WRITABLE | ALLOC_DISPLAY] {
+            m.args[1] = flags;
+            assert!(m.request().is_ok(), "flags {flags}");
+        }
+        m.args[1] = 4;
+        assert!(m.request().is_err());
+        m.args[1] = ALLOC_WRITABLE;
+        m.args[0] = MAX_PAGES + 1;
+        assert!(m.request().is_err());
+    }
 }
