@@ -593,6 +593,120 @@ fn disk_catalog_binds_ordinary_packages_and_rejects_bad_ranges_without_panicking
     }
 }
 #[test]
+fn publisher_index_reads_only_required_blocks_and_rejects_bad_media_and_proofs() {
+    use system::catalog::{Catalog, ImageBlockCache, IMAGE_BLOCK_BYTES as BLOCK};
+    let mut payload = app()[HEADER_BYTES..].to_vec();
+    let elf_at = 848 - HEADER_BYTES;
+    payload.resize(elf_at + 2 * BLOCK + 17, 0x53);
+    payload[elf_at + BLOCK] = 0xa2;
+    let elf_hash = digest(&payload[elf_at..]);
+    put64(&mut payload, 560, (2 * BLOCK + 17) as u64);
+    payload[568..600].copy_from_slice(&elf_hash);
+    let content = signed(Domain::Application, &payload, 2);
+    let metadata = &content[..HEADER_BYTES + elf_at];
+    let elf = &content[metadata.len()..];
+    let leaves: Vec<_> = elf.chunks(BLOCK).flat_map(digest).collect();
+    let domain = b"OSAIKU/application-image-index/v1\0".as_slice();
+    let binding = digest(
+        &[
+            domain,
+            &digest(&content),
+            &digest(metadata),
+            &digest(&leaves),
+        ]
+        .concat(),
+    );
+    let sig = key().sign(&[domain, &binding].concat()).to_bytes();
+    let mut bytes = vec![0; 128];
+    bytes[..8].copy_from_slice(b"OSACAT01");
+    put32(&mut bytes, 8, 1);
+    put32(&mut bytes, 12, 1);
+    put64(&mut bytes, 16, content.len() as u64);
+    bytes[32..64].copy_from_slice(&digest(&content));
+    put64(&mut bytes, 72, content.len() as u64);
+    bytes[80..112].copy_from_slice(&digest(&content));
+    put32(&mut bytes, 112, 128);
+    put32(&mut bytes, 116, metadata.len() as u32);
+    put32(&mut bytes, 120, (128 + metadata.len()) as u32);
+    put32(&mut bytes, 124, (64 + leaves.len()) as u32);
+    bytes.extend(metadata);
+    bytes.extend(sig);
+    bytes.extend(leaves);
+    let n = bytes.len() as u64;
+    put64(&mut bytes, 24, n);
+    let catalog = Catalog::parse(&bytes).unwrap();
+    let entry = catalog.entries().next().unwrap();
+    let keys = [trust(Domain::Application)];
+    let policy = policy(&keys);
+    entry.verify_indexed_body(&content, &policy).unwrap();
+    let (_, index) = entry.authenticate_image(&policy).unwrap().unwrap();
+    let mut cache = ImageBlockCache::new();
+    let mut reads = Vec::new();
+    let mut get = |at: u64, buf: &mut [u8]| {
+        reads.push((at, buf.len()));
+        buf.copy_from_slice(&elf[at as usize..at as usize + buf.len()]);
+        Ok(())
+    };
+    let mut out = [0; 16];
+    cache
+        .read(index, (BLOCK - 5) as u64, &mut out, &mut get)
+        .unwrap();
+    assert_eq!(&out, &elf[BLOCK - 5..BLOCK + 11]);
+    cache
+        .read(index, (BLOCK + 127) as u64, &mut out, &mut get)
+        .unwrap();
+    assert_eq!(reads, [(0, BLOCK), (BLOCK as u64, BLOCK)]);
+    let tail = (2 * BLOCK) as u64;
+    assert_eq!(
+        cache.read(index, tail, &mut out, |_, b| {
+            b.fill(0);
+            Ok(())
+        }),
+        Err(Error::Digest)
+    );
+    assert_eq!(
+        cache.read(index, tail, &mut out, |_, _| Err(Error::Incomplete)),
+        Err(Error::Incomplete)
+    );
+    cache
+        .read(index, tail, &mut out, |at, b| {
+            assert_eq!((at, b.len()), (tail, 17));
+            b.copy_from_slice(&elf[2 * BLOCK..]);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(out.as_slice(), &elf[2 * BLOCK..2 * BLOCK + 16]);
+    assert_eq!(
+        cache.read(index, u64::MAX, &mut out, |_, _| panic!()),
+        Err(Error::Length)
+    );
+    for pos in [80, 128 + metadata.len(), bytes.len() - 1] {
+        let mut bad = bytes.clone();
+        bad[pos] ^= 16;
+        let c = Catalog::parse(&bad).unwrap();
+        assert!(c
+            .entries()
+            .next()
+            .unwrap()
+            .authenticate_image(&policy)
+            .is_err());
+    }
+    let mut bad = bytes.clone();
+    put32(&mut bad, 120, u32::MAX);
+    assert!(Catalog::parse(&bad).is_err());
+    let revoked = [TrustedKey {
+        revoked: true,
+        ..keys[0]
+    }];
+    assert!(entry
+        .authenticate_image(&TrustPolicy {
+            epoch: 2,
+            keys: &revoked
+        })
+        .is_err());
+}
+
+#[test]
 fn arbitrary_input_and_near_overflow_lengths_do_not_panic() {
     let mut state = 0x1234_5678u32;
     for length in 0..2048 {

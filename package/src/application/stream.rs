@@ -147,6 +147,49 @@ pub struct VerifiedManifest {
     digest: [u8; 32],
 }
 impl VerifiedManifest {
+    /// An independent publisher signature binds the original package digest,
+    /// its exact metadata and its executable block hashes. Only the ordinary
+    /// application domain can authorize this alternative to a local full scan.
+    pub(crate) fn from_image_index(
+        metadata: &[u8],
+        total: u64,
+        whole: [u8; 32],
+        index: &[u8],
+        policy: &TrustPolicy<'_>,
+    ) -> Result<Self, Error> {
+        const DOMAIN: &[u8] = b"OSAIKU/application-image-index/v1\0";
+        let env = Envelope::parse(&metadata[..HEADER_BYTES], total, Domain::Application)?;
+        env.authenticate(policy)?;
+        let (signature, hashes) = index.split_at_checked(64).ok_or(Error::Length)?;
+        let mut binding = Sha256::new();
+        binding.update(DOMAIN);
+        binding.update(whole);
+        binding.update(digest(metadata));
+        binding.update(digest(hashes));
+        let mut message = [0; DOMAIN.len() + 32];
+        message[..DOMAIN.len()].copy_from_slice(DOMAIN);
+        message[DOMAIN.len()..].copy_from_slice(&binding.finalize());
+        policy
+            .key(&env.key_id(), Domain::Application, env.epoch())?
+            .verify_strict(
+                &message,
+                &Signature::from_bytes(signature.try_into().unwrap()),
+            )
+            .map_err(|_| Error::Signature)?;
+        let manifest = &metadata[HEADER_BYTES..];
+        Manifest::parse(manifest, total)?;
+        let mut owned = [0; MAX_METADATA_BYTES];
+        owned[..manifest.len()].copy_from_slice(manifest);
+        Ok(Self {
+            domain: Domain::Application,
+            metadata: owned,
+            metadata_len: manifest.len(),
+            total,
+            publisher: env.key_id(),
+            digest: whole,
+        })
+    }
+
     pub fn manifest(&self) -> Manifest<'_> {
         Manifest::parse_for(&self.metadata[..self.metadata_len], self.total, self.domain)
             .expect("verified manifest")

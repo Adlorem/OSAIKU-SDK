@@ -42,6 +42,7 @@ pub mod private_data;
 pub mod process;
 #[cfg(target_arch = "x86_64")]
 pub mod raw;
+pub mod remote_work;
 pub mod report;
 pub mod session;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
