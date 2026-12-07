@@ -67,6 +67,9 @@ fn main() {
     assert_eq!(digest(&bodies), catalog.bundle_digest());
     for entry in catalog.entries() {
         let data = &bodies[entry.offset() as usize..(entry.offset() + entry.length()) as usize];
+        entry
+            .verify_indexed_body(data, &policy)
+            .expect("publisher block index");
         let package = Package::parse(data).expect("ordinary package");
         let verified = package.verify(&policy).expect("application authentication");
         assert_eq!(verified.sha256(), entry.digest());
