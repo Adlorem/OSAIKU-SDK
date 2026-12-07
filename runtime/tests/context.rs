@@ -42,6 +42,30 @@ fn info() -> Info {
         reserved: 0,
     }
 }
+#[test]
+fn shared_window_context_requires_user_grant_and_exact_recipient() {
+    let mut pool = Pool::new();
+    let mut selected = info();
+    selected.flags = CLIENT_CONTENT | HOST_OVERLAYS_EXCLUDED | USER_AUTHORIZED;
+    assert_eq!(
+        pool.insert(OWNER, selected, 64, ()).unwrap_err().0,
+        Refusal::Permission
+    );
+    assert_eq!(
+        pool.insert_user_granted(OWNER, selected, 64, ())
+            .unwrap_err()
+            .0,
+        Refusal::Permission
+    );
+    let lease = pool.insert_user_granted(AGENT, selected, 64, ()).unwrap();
+    assert!(matches!(
+        pool.get(AGENT + 1, lease.token),
+        Err(Refusal::Permission)
+    ));
+    assert!(pool.take(AGENT, lease.token).is_ok());
+    assert!(matches!(pool.get(AGENT, lease.token), Err(Refusal::Stale)));
+}
+
 fn source() -> (osaiku_ui::Document, Publication) {
     let view=compile(r#"<main id="root"><p id="a">Visible data</p><p id="b">Other data</p><p id="hidden" hidden="true">Secret</p></main>"#,
         "main { padding:0px; gap:0px; } p { height:24px; }").unwrap();

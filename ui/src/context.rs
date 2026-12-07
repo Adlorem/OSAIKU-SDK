@@ -11,6 +11,8 @@ pub const REDACTED: u32 = 2;
 pub const CLIENT_CONTENT: u32 = 1;
 pub const HOST_OVERLAYS_EXCLUDED: u32 = 2;
 pub const OWNER_AUTHORIZED: u32 = 4;
+/// The user selected this exact ordinary window in the protected Assistant.
+pub const USER_AUTHORIZED: u32 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,7 +47,8 @@ impl Info {
             || self.source_hash == 0
             || self.app_id == 0
             || self.reserved != 0
-            || self.flags != CLIENT_CONTENT | HOST_OVERLAYS_EXCLUDED | OWNER_AUTHORIZED
+            || !(self.flags == CLIENT_CONTENT | HOST_OVERLAYS_EXCLUDED | OWNER_AUTHORIZED
+                || self.flags == CLIENT_CONTENT | HOST_OVERLAYS_EXCLUDED | USER_AUTHORIZED)
         {
             return Err(Refusal::Identity);
         }

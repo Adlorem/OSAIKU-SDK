@@ -31,13 +31,29 @@ impl<T> Pool<T> {
     pub fn insert(
         &mut self,
         caller: u64,
-        mut info: Info,
+        info: Info,
         charged: u64,
         backing: T,
     ) -> Result<Info, (Refusal, T)> {
-        if caller != info.handle.target.owner {
+        if caller != info.handle.target.owner || info.flags & OWNER_AUTHORIZED == 0 {
             return Err((Refusal::Permission, backing));
         }
+        self.store(info, charged, backing)
+    }
+    /// Only the platform can validate the local user's separate window grant.
+    pub fn insert_user_granted(
+        &mut self,
+        recipient: u64,
+        info: Info,
+        charged: u64,
+        backing: T,
+    ) -> Result<Info, (Refusal, T)> {
+        if recipient != info.recipient || info.flags & USER_AUTHORIZED == 0 {
+            return Err((Refusal::Permission, backing));
+        }
+        self.store(info, charged, backing)
+    }
+    fn store(&mut self, mut info: Info, charged: u64, backing: T) -> Result<Info, (Refusal, T)> {
         // Set the token before validating the complete descriptor; never wrap.
         let Some(serial) = self.serial.checked_add(1) else {
             return Err((Refusal::Exhausted, backing));
@@ -50,7 +66,7 @@ impl<T> Pool<T> {
             .slots
             .iter()
             .flatten()
-            .filter(|l| l.info.handle.target.owner == caller)
+            .filter(|l| l.info.handle.target.owner == info.handle.target.owner)
             .count();
         let recipient = self
             .slots

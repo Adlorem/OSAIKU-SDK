@@ -3,6 +3,8 @@
 pub const SYSCALL: u64 = 408;
 pub const BYTES: usize = 1152;
 pub const PAYLOAD: usize = 1024;
+/// A physically enabled Assistant may answer solicited datagrams on this LAN port.
+pub const REMOTE_WORK_PORT: u16 = 47622;
 pub const MAGIC: u64 = 0x3154454e4941534f;
 /// Out-of-line TCP SEND/RECEIVE limit. The fixed message stays BYTES long;
 /// the bulk form of SYSCALL passes `[0, message, BYTES, buffer, capacity]`
@@ -51,6 +53,8 @@ pub mod kind {
     pub const UDP: u64 = 1;
     pub const TCP: u64 = 2;
     pub const DNS: u64 = 3;
+    /// Minted only by the protected Assistant's physical share action.
+    pub const REMOTE_WORK: u64 = 4;
 }
 pub mod mode {
     pub const OFFLINE: u64 = 0;
