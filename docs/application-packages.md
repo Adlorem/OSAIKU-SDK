@@ -81,13 +81,30 @@ the normal verified installation transaction. Document stays optional. Default
 provisioning runs only during fresh installation, before boot publication;
 normal boot/update never recreates a default package the user uninstalled.
 
-Declare one `[[resources]]` entry with `kind = "icon"`, its logical `name`, and
-the relative `path` of an RGBA resource as specified below. The desktop uses
-existing named shell artwork for known icons and a bounded 8×8 thumbnail for
-other package icons, with a fallback when the package has no visible icon.
-Known names are `abi::shell_ui::APP_ICONS`; the release packages carry the
-same artwork as their `icon.rgba` (`tools/icons/package-icons.py`), so a
-package and the desktop show one picture.
+Ship a UTF-8 SVG alongside the manifest. The packer includes the exact source
+bytes as a signed component. An application can supply its own artwork at
+installation time with this declaration.
+
+```toml
+[[resources]]
+name = "icon.svg"
+path = "icon.svg"
+kind = "icon"
+```
+
+The desktop uses this artwork in Start, the installed package list, pinned and
+running taskbar buttons, and the window title bar. The maximum source size is
+64 KiB. Use a self-contained static SVG with a viewBox, convert text to paths
+and embed colours in the SVG. Paths, transforms, gradients and transparency
+are supported. External files, fonts, scripts and embedded bitmaps are unused.
+
+New artwork is rasterized in an isolated userspace process when first preparing
+the installed catalog. The resulting straight-alpha atlas is saved beside the
+installed executable as `icon-v1.argb` and reused after reboot. The shell
+identifies artwork by the signed SVG's full SHA-256 digest. A package upgrade
+can replace the artwork under the same filename. The read-only boot catalog can
+draw matching boot rasters before an installed volume becomes available. Missing or unreadable artwork uses
+the desktop fallback.
 
 The shell caches the complete installed discovery metadata within the native
 store's existing 32-application bound. Catalog mutations refresh this snapshot
@@ -198,15 +215,15 @@ Permission bits 0–3 are selected-file read, selected-file write, desktop
 appearance write, and system-metrics read. Unknown bits are refused; none grants
 raw-disk access, arbitrary process control or a privileged role.
 
-Component offsets: `0:u16 kind` (1 ELF, 2 resource, 3 icon), `2..8` zero,
-`8:u64 absolute offset`, `16:u64 length`, `24:[u8;32] SHA-256`,
-`56:[u8;56] logical name`. First entry is `executable`, kind 1. Remaining names
-use the ID grammar and are strictly sorted/unique, never destination paths.
-At most one icon is allowed: `RGBA`, u16 width, u16 height, straight RGBA8 pixels;
-dimensions 1–256, exact length `8 + width*height*4` (max 262,152 bytes).
-This avoids image decompression in package verification. The ELF identity check
-requires LE ELF64 ET_EXEC x86-64; segment/BSS/W^X validation remains in the
-existing process loader, which must run before execution.
+Each component record stores its kind at offset 0 (u16), six zero bytes, the
+absolute offset at 8 (u64), the length at 16 (u64), the SHA-256 at 24 and a
+56-byte logical name at 56. The first entry is `executable`, kind 1.
+Remaining names use the ID grammar and are strictly sorted and unique. Kind 2
+contains an ordinary resource. Applications may include one icon. Kind 6 holds
+the raw SVG data (1–65,536 bytes). Kind 3 holds the older `RGBA` representation
+with 16-bit width and height in 1–256 and straight RGBA8 pixels.
+ELF verification requires little-endian ELF64 ET_EXEC x86-64. The process
+loader validates segments, BSS and page permissions before execution.
 
 Compatibility has a 32-byte header: u16 record version, architecture, process
 ABI major, minimum minor; u64 CPU mask; u16 count; 14 zero bytes. Each 16-byte
@@ -471,12 +488,10 @@ reported in the panel; unrelated application windows are preserved. The broker
 retains a successful process result until initd acknowledges `OPENED` or
 `OPEN_FAILED`. A restarted initd preserves an already created window.
 
-The launcher shows the signed display name and a monochrome 8×8 thumbnail,
-scaled to 32×32. RGBA components up to 256×256 are sampled in at most eight
-bounded row reads; eight digest-keyed thumbnails are cached. Missing icons use
-a fixed fallback. Catalog mutation notifications coalesce refreshes of a visible
-panel; a hidden panel does not poll the catalog. Existing retained rendering
-handles window damage; icon decode never runs during painting.
+The launcher shows the signed display name and shares the package artwork with
+the rest of the desktop. Legacy RGBA components use a bounded thumbnail.
+Catalog mutation notifications coalesce refreshes of a visible panel. A hidden
+panel does not poll the catalog. Painting reads ready pixels in memory.
 
 Themes' **Choose image** asks for a read-only selected-file scope. In Files,
 choose **Select file for application**, browse the native disk or USB, open the

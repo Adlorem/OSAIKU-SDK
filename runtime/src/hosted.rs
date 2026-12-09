@@ -7,8 +7,8 @@ mod raster;
 #[cfg(target_os = "none")]
 mod shared;
 mod surface;
-pub use raster::{HostedRaster, RasterError};
 pub use gpu::gpu_window_frames;
+pub use raster::{HostedRaster, RasterError};
 
 pub use crate::compat::{
     DocumentEditorCommand as WindowCommand, DocumentEditorReply as WindowReply,
@@ -61,6 +61,9 @@ pub trait WindowApplication: Sized {
     /// Events already match the owner and one of the two retained submissions.
     /// Interpret dynamic rows against the event's original revision, not new data.
     fn event(&mut self, event: &osaiku_ui::input::Event) -> bool;
+    /// Called before rendering in a different system language. Drop any cached
+    /// translated text here. The initial language is available inside launched.
+    fn language_changed(&mut self, _language: u64) {}
     fn render(&mut self, bytes: &mut [u8]) -> Result<usize, osaiku_ui::Error>;
     /// Lay out virtual content for the exact content viewport of this frame.
     /// WindowState describes the outer window and can also predate a resize.
@@ -114,11 +117,22 @@ pub trait WindowApplication: Sized {
 }
 
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+fn sync_window_language(app: &mut impl WindowApplication, previous: &mut u64) {
+    let tag = crate::language::refresh();
+    if tag != *previous {
+        *previous = tag;
+        app.language_changed(tag);
+    }
+}
+
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 fn render_offered(
     app: &mut impl WindowApplication,
     offer: &crate::surface::FrameOffer,
+    previous_language: &mut u64,
     bytes: &mut [u8],
 ) -> Result<usize, osaiku_ui::Error> {
+    sync_window_language(app, previous_language);
     app.render_for_viewport(
         offer.geometry.content.width,
         offer.geometry.content.height,

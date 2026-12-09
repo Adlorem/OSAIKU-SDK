@@ -911,6 +911,74 @@ fn streaming_checks_resource_padding_hash_and_icon_shape_across_chunks() {
 }
 
 #[test]
+fn signed_svg_round_trips_and_conflicting_icons_are_rejected() {
+    fn package(parts: &[(u16, &str, &[u8])]) -> Vec<u8> {
+        let original = app();
+        let elf = &original[848..];
+        let count = 1 + parts.len();
+        let table_end = 544 + 112 * count;
+        let mut p = original[192..848].to_vec();
+        p.resize(table_end, 0);
+        put32(&mut p, 12, table_end as u32);
+        put16(&mut p, 62, count as u16);
+        put64(&mut p, 552, (192 + table_end) as u64);
+        p.extend(elf);
+        for (i, &(kind, name, bytes)) in parts.iter().enumerate() {
+            p.resize(p.len().next_multiple_of(8), 0);
+            let at = 656 + i * 112;
+            let source = 192 + p.len();
+            put16(&mut p, at, kind);
+            put64(&mut p, at + 8, source as u64);
+            put64(&mut p, at + 16, bytes.len() as u64);
+            p[at + 24..at + 56].copy_from_slice(&digest(bytes));
+            string(&mut p, at + 56, name);
+            p.extend(bytes);
+        }
+        signed(Domain::Application, &p, 2)
+    }
+    let svg =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle r="7"/></svg>"#;
+    let keys = [trust(Domain::Application)];
+    let b = package(&[(SVG_ICON, "icon.svg", svg)]);
+    let verified = Package::parse(&b).unwrap();
+    assert_eq!(verified.manifest().icon().unwrap().sha256(), digest(svg));
+    let end = 192 + 768;
+    let mut stream =
+        application::stream::Verifier::new(&b[..192], &b[192..end], b.len() as u64, &policy(&keys))
+            .unwrap();
+    for piece in b[end..].chunks(7) {
+        stream.push(piece).unwrap();
+    }
+    assert_eq!(
+        stream
+            .finish_verified()
+            .unwrap()
+            .manifest()
+            .icon()
+            .unwrap()
+            .sha256(),
+        digest(svg)
+    );
+    let rgba = b"RGBA\x01\0\x01\0\xff\xff\xff\xff";
+    assert!(Package::parse(&package(&[
+        (3, "a.rgba", rgba),
+        (SVG_ICON, "icon.svg", svg)
+    ]))
+    .is_err());
+    assert!(Package::parse(&package(&[
+        (SVG_ICON, "a.svg", svg),
+        (SVG_ICON, "b.svg", svg)
+    ]))
+    .is_err());
+    assert!(Package::parse(&package(&[(
+        SVG_ICON,
+        "icon.svg",
+        &vec![b' '; MAX_SVG_BYTES + 1]
+    )]))
+    .is_err());
+}
+
+#[test]
 fn driver_repository_and_application_repository_have_distinct_signatures_and_candidates() {
     use osaiku_package::repository::sources::*;
     fn source(domain: Domain) -> Source {

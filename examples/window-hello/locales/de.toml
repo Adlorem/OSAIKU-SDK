@@ -1,0 +1,11 @@
+[locale]
+language = "de"
+domain = "dev.sdk-examples.counter"
+
+[translations]
+"app.name" = "SDK-Zähler"
+"title" = "Hallo, OSAIKU SDK!"
+"description" = "Ein Zähler mit dem öffentlichen SDK."
+"msg.count" = "Zähler: {0}"
+"increment" = "Eins hinzufügen"
+"reset" = "Zurücksetzen"

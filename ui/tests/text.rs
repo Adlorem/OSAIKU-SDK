@@ -45,7 +45,10 @@ fn every_admitted_size_carries_every_character_inside_its_line_box() {
         assert_eq!(ui_text_run("abc", size).count(), 0);
     }
     // Absent characters are drawn as '?', in its own box.
-    assert_eq!(ui_text_glyph('€', 16), ui_text_glyph('?', 16));
+    assert_eq!(ui_text_glyph('\u{10ffff}', 16), ui_text_glyph('?', 16));
+    for character in "äÖßñéœčȘț€ήЖґ".chars() {
+        assert_ne!(ui_text_glyph(character, 16), ui_text_glyph('?', 16));
+    }
 }
 
 #[test]

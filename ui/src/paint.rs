@@ -7,6 +7,10 @@ use crate::{
 };
 
 pub trait Painter {
+    /// Resolve authenticated package artwork at one exact size in desktop memory.
+    fn package_icon(&mut self, _digest: [u8; 32], _at: Rect, _clip: Rect) -> bool {
+        false
+    }
     /// Coarse rejection before expanding a node into glyphs/chart segments.
     /// Painters still clip individual primitives to their exact coverage.
     fn visible(&self, _bounds: Rect) -> bool {
@@ -616,7 +620,7 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                                 );
                             }
                         }
-                    } else {
+                    } else if !paint_package_icon(painter, self.text_of(i), r, p.clip) {
                         fill_box(
                             painter,
                             Rect {
@@ -1315,4 +1319,20 @@ impl SecondsAgo {
     fn width(&self) -> u32 {
         self.len as u32 * 12
     }
+}
+
+fn paint_package_icon(painter: &mut impl Painter, name: &str, bounds: Rect, clip: Rect) -> bool {
+    let Some(key) = crate::package_icon::digest(name) else {
+        return false;
+    };
+    let Some(side) = crate::package_icon::fit(bounds.width, bounds.height).map(u32::from) else {
+        return false;
+    };
+    let at = Rect {
+        x: bounds.x + ((bounds.width - side) / 2) as i32,
+        y: bounds.y + ((bounds.height - side) / 2) as i32,
+        width: side,
+        height: side,
+    };
+    painter.package_icon(key, at, clip)
 }

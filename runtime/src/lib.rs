@@ -27,6 +27,7 @@ pub mod gpu_timing;
 pub mod graphics;
 pub mod hosted;
 pub mod ipc;
+pub mod language;
 pub mod launch;
 pub mod lifecycle;
 pub mod metrics;
