@@ -73,6 +73,20 @@ in the process image, avoiding Document-sized temporaries on the 16 KiB native
 stack. Do not submit its output after an error. This decodes a compiled binary,
 not markup, during view updates; markup compilation runs only at build time.
 
+## Following the system language
+
+A native window built with this SDK follows the taskbar language on OSAIKU generation 2026120810 and later. The hosted loop reads the selection before calling `WindowApplication::launched` and before preparing each requested frame. `osaiku_runtime::language::current()` reads the cached tag. `WindowApplication::language_changed(tag)` runs before drawing when the selection differs from the preceding window language. Applications that cache translated strings can rebuild them there. A custom event loop calls `osaiku_runtime::language::refresh()` before preparing its own frame. Idle windows need no timer for language changes.
+
+Use the application's full package ID as its translation domain. Place English messages in `locales/en.toml` and optional Polish translations in `locales/pl.toml`. Register these as `data` resources named `locale.en` and `locale.pl` in `package.toml`. In `build.rs`, compile the same sources with `osaiku_ui::compiler::language::compile(package_id, english_text, polish_text)`, where `polish_text` is an `Option<&str>`. Write the returned `rust` field to the build output and include it in the application's message module. Missing Polish entries use the corresponding English text. The compiler checks the package domain, binding keys and positional placeholders.
+
+In a template, use `bind:text="l10n.<package-id>.<key>"` for a label and pass `messages::DOMAIN.localized(&model)` to the view encoder. For a formatted message such as `msg.count`, use the generated `messages::COUNT.write(...)` with its arguments. Actions, focus, application data and user-entered text keep their normal bindings. On OSAIKU generation 2026120810 the shell displays the signed manifest's `package.name` in third-party launcher entries and window titles. [Counter example](../examples/window-hello)
+
+Register each additional translation as a signed data resource named `locale.<tag>`. Give it the same package domain and keys as `locale.en`. See the [German SDK Counter catalog](../examples/window-hello/locales/de.toml) and its [package manifest](../examples/window-hello/package.toml). The desktop activates the resources with the installed package revision. The hosted loop, or `refresh()` in a custom loop, follows the selected system language from the first view and when it changes.
+
+A signed entry takes precedence inside the publisher's process. Missing entries use the installed system pack and then English. In Polish, compiled Polish is the fallback. The runtime keeps labels in memory. Treat `current()` as an opaque revision handle, including in Polish. Use `is_polish(current())` for Polish-specific formatting. Binaries built with a runtime predating disk language support need a rebuild.
+
+Bundling one application translation leaves the list of desktop languages intact. When the Assistant prepares a system pack, it requests only keys missing from the bundled translation. Replacing an application also replaces its bundled catalogs for subsequent launches. An already running instance retains its signed revision until it exits.
+
 ## Available operations
 
 On the freestanding x86_64 target:
@@ -842,6 +856,11 @@ reserved system roles. Selected-file read/write apply only to the object already
 bound by the broker to the application's exact live window and version; they do
 not allow names, directory enumeration or arbitrary object IDs. Private package
 data and creation of new picker grants depend on the OS package owner/picker.
+
+The desktop appearance capability (1.1) supports wire version 4, which carries the picture fitting mode in PRESET, BEGIN and QUERY.
+On an installed system, a successful PRESET or COMMIT saves the applied theme and
+any new wallpaper pixels. To refit an applied bitmap, upload new rows from the
+original image. QUERY returns the last applied selection after boot.
 
 `appearance::exchange` checks request shape, bounded rows and correlated replies;
 DesktopAppearanceWrite authorizes the settings service, not the legacy USB image

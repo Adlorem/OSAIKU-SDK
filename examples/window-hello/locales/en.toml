@@ -1,0 +1,27 @@
+[locale]
+source = "en"
+domain = "dev.sdk-examples.counter"
+
+[messages."app.name"]
+text = "SDK Counter"
+role = "label"
+
+[messages."title"]
+text = "Hello, OSAIKU SDK!"
+role = "heading"
+
+[messages."description"]
+text = "A counter built with the public SDK."
+role = "label"
+
+[messages."msg.count"]
+text = "Count: {0}"
+role = "status"
+
+[messages."increment"]
+text = "Add one"
+role = "button"
+
+[messages."reset"]
+text = "Reset"
+role = "button"

@@ -32,6 +32,7 @@ impl WindowApplication for App {
 fn offered_viewport_excludes_title_and_tracks_each_frame_resize() {
     let mut app = App::new();
     let mut bytes = [0; 16];
+    let mut language = crate::language::EN;
     for (w, h, title) in [(640, 480, 32), (1000, 700, 40), (800, 600, 0)] {
         let mut offer = crate::surface::FrameOffer::default();
         offer.geometry.window_width = w;
@@ -42,7 +43,10 @@ fn offered_viewport_excludes_title_and_tracks_each_frame_resize() {
             width: w,
             height: h - title,
         };
-        assert_eq!(render_offered(&mut app, &offer, &mut bytes), Ok(9));
+        assert_eq!(
+            render_offered(&mut app, &offer, &mut language, &mut bytes),
+            Ok(9)
+        );
         assert_eq!(app.size, (w, h - title));
     }
 }
@@ -70,8 +74,61 @@ fn existing_apps_can_keep_their_recipe_rendering() {
         render_offered(
             &mut app,
             &crate::surface::FrameOffer::default(),
+            &mut crate::language::current(),
             &mut [0; 16]
         ),
         Ok(7)
     );
+}
+
+#[test]
+fn language_notification_precedes_render_and_runs_once_per_change() {
+    use crate::language::{current, EN, PL};
+    use osaiku_ui::language::select;
+
+    struct Cached {
+        label: &'static str,
+        changes: usize,
+    }
+    impl WindowApplication for Cached {
+        fn new() -> Self {
+            Self {
+                label: if current() == PL { "Otwórz" } else { "Open" },
+                changes: 0,
+            }
+        }
+        fn language_changed(&mut self, tag: u64) {
+            assert_eq!(current(), tag);
+            self.changes += 1;
+            self.label = if tag == PL { "Otwórz" } else { "Open" };
+        }
+        fn render(&mut self, out: &mut [u8]) -> Result<usize, osaiku_ui::Error> {
+            let bytes = self.label.as_bytes();
+            out[..bytes.len()].copy_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn event(&mut self, _: &osaiku_ui::input::Event) -> bool {
+            false
+        }
+        fn prepare_shutdown(&mut self) -> bool {
+            true
+        }
+    }
+    select(PL);
+    let mut tag = crate::language::refresh();
+    let mut app = Cached::new();
+    let frame = crate::surface::FrameOffer::default();
+    let mut out = [0; 16];
+    for (language, expected, changes) in [
+        (PL, "Otwórz", 0),
+        (EN, "Open", 1),
+        (EN, "Open", 1),
+        (PL, "Otwórz", 2),
+    ] {
+        select(language);
+        let len = render_offered(&mut app, &frame, &mut tag, &mut out).unwrap();
+        assert_eq!(&out[..len], expected.as_bytes());
+        assert_eq!(app.changes, changes);
+    }
+    select(EN);
 }

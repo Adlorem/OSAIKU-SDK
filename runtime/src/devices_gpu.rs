@@ -6,22 +6,45 @@ pub const GPU: u64 = 4;
 pub const GOP: u64 = 8;
 /// The explicit CPU boot profile prevents activation of a selected package.
 pub const BOOT_CPU: u64 = 16;
+/// A language-independent GPU administration result. Window hosts choose its wording.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Reason {
+    None,
+    InterruptedRestart,
+    TimeoutRestart,
+    ProtectionRestart,
+    ProcessRestart,
+    TrustChanged,
+    AdmissionRestart,
+    InterruptedDisabled,
+    TimeoutDisabled,
+    ProtectionDisabled,
+    ProcessDisabled,
+    AdmissionDisabled,
+    Conflict,
+    Active,
+    Trial,
+    CpuProfile,
+    Pending,
+    Unselected,
+    NoPackage,
+}
 /// A persisted failure is not itself a request to reboot. The caller supplies
 /// whether a current instance or a pending selection still requires restart.
-pub fn failure_reason(failure: u64, restart: bool) -> &'static str {
+pub fn failure_reason(failure: u64, restart: bool) -> Reason {
     match (failure, restart) {
-        (1, true) => "Przerwana próba startu; wymagany restart",
-        (2, true) => "Przekroczono czas odpowiedzi; wymagany restart",
-        (3 | 4, true) => "Błąd ochrony DMA lub IRQ; wymagany restart",
-        (5 | 6, true) => "Zakończył się proces GPU; wymagany restart",
-        (7, _) => "Zmiana polityki zaufania; wymagana ponowna weryfikacja",
-        (8 | 9, true) => "Nieudane dopuszczenie GPU; wymagany restart",
-        (1, false) => "Poprzednia próba GPU przerwana; sterownik wyłączony",
-        (2, false) => "Poprzednia próba GPU: brak odpowiedzi; sterownik wyłączony",
-        (3 | 4, false) => "Poprzednia próba GPU: błąd ochrony DMA lub IRQ; sterownik wyłączony",
-        (5 | 6, false) => "Poprzednia próba: proces GPU zakończył pracę; sterownik wyłączony",
-        (8 | 9, false) => "Poprzednia próba GPU: nieudane dopuszczenie; sterownik wyłączony",
-        _ => "",
+        (1, true) => Reason::InterruptedRestart,
+        (2, true) => Reason::TimeoutRestart,
+        (3 | 4, true) => Reason::ProtectionRestart,
+        (5 | 6, true) => Reason::ProcessRestart,
+        (7, _) => Reason::TrustChanged,
+        (8 | 9, true) => Reason::AdmissionRestart,
+        (1, false) => Reason::InterruptedDisabled,
+        (2, false) => Reason::TimeoutDisabled,
+        (3 | 4, false) => Reason::ProtectionDisabled,
+        (5 | 6, false) => Reason::ProcessDisabled,
+        (8 | 9, false) => Reason::AdmissionDisabled,
+        _ => Reason::None,
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,23 +100,21 @@ impl Facts {
         selected_digest: [0; 32],
         active_digest: [0; 32],
     };
-    pub fn reason(&self) -> &'static str {
+    pub fn reason(&self) -> Reason {
         if self.flags & CONFLICT != 0 {
-            return "Konflikt wybranych sterowników";
+            return Reason::Conflict;
         }
         let failure = failure_reason(self.failure, self.flags & RESTART != 0);
-        if !failure.is_empty() {
+        if failure != Reason::None {
             return failure;
         }
         match () {
-            _ if self.flags & GPU != 0 => "GPU",
-            _ if self.trial != 0 => "Trwa próba GPU",
-            _ if self.selected != 0 && self.flags & BOOT_CPU != 0 => {
-                "CPU/GOP · sterownik wybrany; profil CPU blokuje uruchomienie"
-            }
-            _ if self.selected != 0 => "CPU/GOP · wybrana wersja oczekuje na restart",
-            _ if self.installed != 0 => "CPU/GOP · brak wybranej wersji",
-            _ => "CPU/GOP · brak zgodnego pakietu",
+            _ if self.flags & GPU != 0 => Reason::Active,
+            _ if self.trial != 0 => Reason::Trial,
+            _ if self.selected != 0 && self.flags & BOOT_CPU != 0 => Reason::CpuProfile,
+            _ if self.selected != 0 => Reason::Pending,
+            _ if self.installed != 0 => Reason::Unselected,
+            _ => Reason::NoPackage,
         }
     }
 }

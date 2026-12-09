@@ -161,6 +161,18 @@ impl PrivateBytes {
         self.0.as_mut().unwrap().bytes_mut()
     }
 }
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+impl PrivateBytes {
+    /// Transfer the unique mapping to immutable process-lifetime catalog storage.
+    pub(crate) fn freeze(mut self) -> &'static [u8] {
+        let buffer = self.0.take().unwrap();
+        // Consuming the only handle leaves reclamation to process teardown.
+        unsafe { core::slice::from_raw_parts(buffer.address as *const u8, buffer.bytes) }
+    }
+    pub(crate) fn compositor_catalog(bytes: usize) -> Result<Self, isize> {
+        Buffer::create(bytes).map(|b| Self(Some(b)))
+    }
+}
 impl Drop for PrivateBytes {
     fn drop(&mut self) {
         if let Some(b) = self.0.take() {

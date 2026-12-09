@@ -1,5 +1,7 @@
 //! One bounded compiler for packaged views and dynamic user-space hosts.
 use crate::*;
+pub mod language;
+
 use alloc::{
     format,
     string::{String, ToString},

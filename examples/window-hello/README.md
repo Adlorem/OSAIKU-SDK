@@ -18,9 +18,9 @@ No OS checkout is needed to compile it.
 
 Package the ELF using [package.toml](package.toml) and the public
 [package tools](../../docs/application-packages.md). Approve the publisher key,
-install the `.osapp` from disk/USB and choose **Files → Applications → Launch**.
-The kernel issues a dynamic identity for `dev.sdk-examples.counter`; initd opens
-its ordinary SDK window without replacing any boot image or restarting the OS.
+install the `.APP` from disk or USB and open **SDK Counter**. Its signed English,
+Polish and German resources follow the taskbar selection. The German labels in
+`locales/de.toml` come entirely from the installed package.
 
 The OS repository can verify the independent build with:
 

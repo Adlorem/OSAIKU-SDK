@@ -1,7 +1,7 @@
 <main id="hello">
-  <h1 id="title">Witaj, OSAIKU SDK!</h1>
-  <p id="description">Widok i przyciski z publicznego SDK.</p>
-  <p id="count" bind:text="count">Licznik: 0</p>
-  <button id="increment" action="increment">Dodaj jeden</button>
-  <button id="reset" action="reset" bind:disabled="empty">Wyzeruj</button>
+  <h1 id="title" bind:text="l10n.dev.sdk-examples.counter.title">Hello, OSAIKU SDK!</h1>
+  <p id="description" bind:text="l10n.dev.sdk-examples.counter.description">A counter built with the public SDK.</p>
+  <p id="count" bind:text="count">Count: 0</p>
+  <button id="increment" action="increment" bind:text="l10n.dev.sdk-examples.counter.increment">Add one</button>
+  <button id="reset" action="reset" bind:text="l10n.dev.sdk-examples.counter.reset" bind:disabled="empty">Reset</button>
 </main>

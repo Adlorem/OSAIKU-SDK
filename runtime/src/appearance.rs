@@ -2,7 +2,7 @@
 //! the SDK's background presets, optionally with a picture over it, and how
 //! much of it shows through the taskbar; and the base theme (Dark or Light)
 //! and accent colour of the shell, the window frames and the applications. A process granted DesktopAppearanceWrite
-//! may change them, and the setting lasts until restart.
+//! may apply them. The installed system volume saves the last applied choice.
 //!
 //! A picture travels as straight ARGB rows of exactly the screen's size, the
 //! caller having decoded and fitted it: BEGIN reserves them, ROWS
@@ -12,7 +12,17 @@
 //! `SYSCALL`: RDI the [`Request`], RSI the [`Reply`], and for ROWS RDX the
 //! rows and R8 their byte count (at most [`CHUNK`]).
 pub const SYSCALL: u64 = 391;
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
+/// Picture fitting preference shared with the Themes application.
+pub mod fit {
+    pub const COVER: u32 = 0;
+    pub const STRETCH: u32 = 1;
+    pub const CONTAIN: u32 = 2;
+    pub const CENTER: u32 = 3;
+    pub const fn valid(value: u32) -> bool {
+        value <= CENTER
+    }
+}
 /// Largest ROWS transfer.
 pub const CHUNK: usize = 64 * 1024;
 /// Largest screen a picture is kept for, per side.
@@ -86,8 +96,8 @@ pub struct Request {
     pub base: u32,
     /// `osaiku_ui::appearance::ACCENTS` index.
     pub accent: u32,
-    /// Zero; keeps the layout free of padding.
-    pub reserved: u32,
+    /// Picture fitting preference, one of the values in `fit`.
+    pub fit: u32,
 }
 const _: () = assert!(core::mem::size_of::<Request>() == 48);
 impl Request {
@@ -102,7 +112,7 @@ impl Request {
         shelf: 0,
         base: 0,
         accent: 0,
-        reserved: 0,
+        fit: 0,
     };
     pub fn canonical(&self) -> bool {
         let look = |s: &Self| {
@@ -112,11 +122,16 @@ impl Request {
                 && accent_valid(u64::from(s.accent))
         };
         let no_look = |s: &Self| {
-            s.preset == 0 && s.shelf == 0 && s.keep_picture == 0 && s.base == 0 && s.accent == 0
+            s.preset == 0
+                && s.shelf == 0
+                && s.keep_picture == 0
+                && s.base == 0
+                && s.accent == 0
+                && s.fit == 0
         };
         let no_rows = |s: &Self| s.first_row == 0 && s.rows == 0;
         self.version == VERSION
-            && self.reserved == 0
+            && fit::valid(self.fit)
             && self.sequence != 0
             && match self.operation {
                 operation::QUERY | operation::COMMIT | operation::CANCEL => {
@@ -154,8 +169,8 @@ pub struct Reply {
     pub base: u32,
     /// The accent: `osaiku_ui::appearance::ACCENTS` index.
     pub accent: u32,
-    /// Zero; keeps the layout free of padding.
-    pub reserved: u32,
+    /// Picture fitting preference, one of the values in `fit`.
+    pub fit: u32,
 }
 const _: () = assert!(core::mem::size_of::<Reply>() == 48);
 impl Reply {
@@ -170,7 +185,7 @@ impl Reply {
         shelf: 0,
         base: 0,
         accent: 0,
-        reserved: 0,
+        fit: 0,
     };
 }
 
@@ -194,7 +209,7 @@ pub fn exchange_with(
         return Err(code);
     }
     if reply.version != VERSION
-        || reply.reserved != 0
+        || !fit::valid(reply.fit)
         || reply.sequence != request.sequence
         || reply.status > status::BUSY
         || (reply.status == status::OK

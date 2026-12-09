@@ -168,7 +168,18 @@ def pack(config, base, key, driver=False):
     for resource in sorted(resources, key=lambda r: r["name"]):
         fields(resource, ("name", "path", "kind"), ("name", "path"))
         kind = {"data": 2, "icon": 3}[resource.get("kind", "data")]
-        data = read(base / resource["path"], 16 * 1024 * 1024 if kind == 2 else 262152)
+        path = base / resource["path"]
+        if kind == 3 and path.suffix.lower() == ".svg":
+            kind = 6
+        data = read(path, {2: 16 * 1024 * 1024, 3: 262152, 6: 64 * 1024}[kind])
+        if kind == 6:
+            from xml.etree import ElementTree
+            try:
+                root = ElementTree.fromstring(data.decode("utf-8-sig"))
+            except (UnicodeError, ElementTree.ParseError) as error:
+                raise ValueError(f"{path}: invalid SVG document") from error
+            if root.tag != "{http://www.w3.org/2000/svg}svg":
+                raise ValueError(f"{path}: expected an SVG root with the SVG namespace")
         content_bytes += len(data)
         if content_bytes > PACKAGE_LIMIT:
             raise ValueError("package exceeds limit")

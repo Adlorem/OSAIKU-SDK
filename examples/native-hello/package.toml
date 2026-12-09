@@ -2,8 +2,8 @@
 category = "development"
 id = "dev.sdk-examples.native-hello"
 name = "Native Hello"
-version = "0.1.0"
-release = 1
+version = "0.1.1"
+release = 2
 epoch = 1
 executable = "osaiku-native-hello"
 memory_bytes = 1048576
@@ -19,6 +19,6 @@ abi_minor = 0
 protocols = [{ id = 1, major = 1 }]
 
 [[resources]]
-name = "app-sdk-hello"
-path = "icon.rgba"
+name = "icon.svg"
+path = "icon.svg"
 kind = "icon"

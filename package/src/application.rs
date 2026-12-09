@@ -8,6 +8,9 @@ pub const MAX_METADATA_BYTES: usize = 16 * 1024;
 pub const MAX_RESOURCES: usize = 128;
 pub const MAX_ELF_BYTES: u64 = 192 * 1024 * 1024;
 pub const MAX_RESOURCE_BYTES: u64 = 16 * 1024 * 1024;
+/// Signed, static SVG source. Rendering belongs to the desktop's user-mode worker.
+pub const SVG_ICON: u16 = 6;
+pub const MAX_SVG_BYTES: usize = 64 * 1024;
 pub const MAX_ICON_BYTES: u64 = 8 + 256 * 256 * 4;
 /// Aggregate process charge, including mappings created after loading the ELF.
 /// The image loader enforces its separate image-frame representation limit.
@@ -209,9 +212,13 @@ impl<'a> Manifest<'a> {
                         MAX_RESOURCE_BYTES
                     }
                 }
-                3 if i > 0 && !icon && domain == Domain::Application => {
+                3 | SVG_ICON if i > 0 && !icon && domain == Domain::Application => {
                     icon = true;
-                    MAX_ICON_BYTES
+                    if c.kind() == SVG_ICON {
+                        MAX_SVG_BYTES as u64
+                    } else {
+                        MAX_ICON_BYTES
+                    }
                 }
                 _ => return Err(Error::Manifest),
             };
@@ -292,6 +299,9 @@ impl<'a> Manifest<'a> {
         } else {
             requirements
         }
+    }
+    pub fn icon(&self) -> Option<Component<'_>> {
+        self.components().find(|c| matches!(c.kind(), 3 | SVG_ICON))
     }
     pub fn components(&self) -> impl ExactSizeIterator<Item = Component<'a>> + '_ {
         self.descriptors

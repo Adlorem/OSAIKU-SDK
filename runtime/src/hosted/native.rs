@@ -17,6 +17,7 @@ const INITD: ProcessId = ProcessId(1);
 struct State<A> {
     window: WindowSession,
     app: A,
+    language: u64,
     current: Identity,
     previous: Identity,
     dirty: bool,
@@ -125,7 +126,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                 .poll_interval_us()
                 .into_iter()
                 .chain(tooltip_interval)
-                .chain(state.dirty.then_some(50_000))
+                .chain((state.visible && state.dirty).then_some(50_000))
                 .min()
             {
                 mode = ReceiveMode::Timed {
@@ -206,8 +207,14 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                     decline_code.set(2000);
                 }
                 let len = if let Some(offer) = offer.as_ref() {
-                    Some(super::render_offered(&mut state.app, offer, wire))
+                    Some(super::render_offered(
+                        &mut state.app,
+                        offer,
+                        &mut state.language,
+                        wire,
+                    ))
                 } else if !SURFACES {
+                    super::sync_window_language(&mut state.app, &mut state.language);
                     Some(state.app.render(wire))
                 } else {
                     None
@@ -439,8 +446,10 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                                 )
                             } else {
                                 let response = window.opened_reply(&command);
+                                let language = crate::language::refresh();
                                 let value = State {
                                     window,
+                                    language,
                                     app: A::launched(&context),
                                     current: osaiku_ui::Action::EMPTY.target,
                                     previous: osaiku_ui::Action::EMPTY.target,
@@ -477,6 +486,11 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                             // Exact reads confirm the observed snapshot. Collect input and
                             // advance it only on a wildcard refresh, never on confirmation.
                             let refresh = command.expected_editor_generation == 0;
+                            if refresh && !state.visible {
+                                // The host also refreshes on restore. Recheck before
+                                // the next receive, even after a very short hide.
+                                state.next_observation = 0;
+                            }
                             let mut changed = refresh && state.model_changed;
                             for _ in 0..if refresh {
                                 osaiku_ui::input::CAPACITY
