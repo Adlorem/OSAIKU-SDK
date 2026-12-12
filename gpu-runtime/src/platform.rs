@@ -32,6 +32,7 @@ pub struct PublishedSource {
     pub bytes: u64,
     pub fence: u64,
     pub kind: u64,
+    pub scene_target_us: u64,
     pub peer: crate::protocol::backend::Peer,
 }
 #[derive(Debug)]
@@ -242,11 +243,17 @@ impl<T: Transport> Platform<T> {
     }
     /// `display` marks memory for the attested display owner (compositord).
     /// The kernel funds it from the frames it held for that owner at handoff.
-    pub fn allocate_for(&mut self, pages: u64, writable: bool, display: bool) -> Result<Allocation, isize> {
+    pub fn allocate_for(
+        &mut self,
+        pages: u64,
+        writable: bool,
+        display: bool,
+    ) -> Result<Allocation, isize> {
         if !self.ready {
             return Err(-8);
         }
-        let flags = if writable { wire::ALLOC_WRITABLE } else { 0 } | if display { wire::ALLOC_DISPLAY } else { 0 };
+        let flags = if writable { wire::ALLOC_WRITABLE } else { 0 }
+            | if display { wire::ALLOC_DISPLAY } else { 0 };
         let r = self.exchange(op::ALLOCATE, &[pages, flags], 4)?;
         let a = r.args;
         let bytes = pages * wire::PAGE;
@@ -280,15 +287,25 @@ impl<T: Transport> Platform<T> {
         self.exchange(op::SYNC, &[a.handle], 0).map(|_| ())
     }
     pub fn sync_range(&mut self, a: &Allocation, offset: u64, bytes: u64) -> Result<(), isize> {
-        if a.scope != self.scope { return Err(-8); }
-        if offset.checked_add(bytes).is_none_or(|end| end > a.bytes) { return Err(-1); }
-        if bytes == 0 { return Ok(()); }
-        self.exchange(op::SYNC, &[a.handle, offset, bytes], 0).map(|_| ())
+        if a.scope != self.scope {
+            return Err(-8);
+        }
+        if offset.checked_add(bytes).is_none_or(|end| end > a.bytes) {
+            return Err(-1);
+        }
+        if bytes == 0 {
+            return Ok(());
+        }
+        self.exchange(op::SYNC, &[a.handle, offset, bytes], 0)
+            .map(|_| ())
     }
     /// Only for allocations whose sole CPU writer is the granted peer.
     pub fn sync_peer_writes(&mut self, a: &Allocation) -> Result<(), isize> {
-        if a.scope != self.scope { return Err(-8); }
-        self.exchange(op::SYNC, &[a.handle, 0, 0, wire::SYNC_PEER_WRITES], 0).map(|_| ())
+        if a.scope != self.scope {
+            return Err(-8);
+        }
+        self.exchange(op::SYNC, &[a.handle, 0, 0, wire::SYNC_PEER_WRITES], 0)
+            .map(|_| ())
     }
     pub fn revoke_grant(&mut self, a: &Allocation) -> Result<(), isize> {
         if a.scope != self.scope {
@@ -408,8 +425,12 @@ impl<T: Transport> Platform<T> {
     /// and retire all writable aliases before serving a data import. The
     /// kernel allows fence lookup immediately but gates data on real completion.
     pub unsafe fn publish_window(
-        &mut self, peer: crate::protocol::backend::Peer, opaque: u64, bytes: u64,
-        fence: u64, pending: bool,
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+        opaque: u64,
+        bytes: u64,
+        fence: u64,
+        pending: bool,
     ) -> Result<Publication, isize> {
         if !self.ready
             || !peer.valid()
@@ -446,6 +467,14 @@ impl<T: Transport> Platform<T> {
         peer: crate::protocol::backend::Peer,
         token: u64,
     ) -> Result<PublishedSource, isize> {
+        self.publication_source_for_scene(peer, token, false)
+    }
+    pub fn publication_source_for_scene(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+        token: u64,
+        display: bool,
+    ) -> Result<PublishedSource, isize> {
         if !self.ready || !peer.valid() || token >> 63 != 1 {
             return Err(-8);
         }
@@ -457,8 +486,9 @@ impl<T: Transport> Platform<T> {
                 peer.renderer,
                 peer.session,
                 peer.generation,
+                u64::from(display),
             ],
-            8,
+            if display { 9 } else { 8 },
         )?;
         let a = r.args;
         let origin = crate::protocol::backend::Peer {
@@ -478,6 +508,7 @@ impl<T: Transport> Platform<T> {
             bytes: a[1],
             fence: a[2],
             kind: a[3],
+            scene_target_us: a[8],
             peer: origin,
         })
     }

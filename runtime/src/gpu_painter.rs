@@ -188,7 +188,7 @@ pub fn encode_batch_with_scratch(
 }
 /// One app-owned video layer underneath the premultiplied page. The source
 /// pointer identifies only a process-local SDK image and is never serialized.
-#[derive(Clone,Copy)]
+#[derive(Clone, Copy)]
 pub struct VideoLayer {
     pub picture: u32,
     pub bounds: Rect,
@@ -201,13 +201,14 @@ pub type VideoLayers = [Option<VideoLayer>; VIDEO_LAYER_CAPACITY];
 pub type VideoProvider = fn() -> Option<VideoLayer>;
 pub type VideoLayersProvider = fn() -> VideoLayers;
 pub type SoftwareVideo = fn() -> Result<Option<&'static [osaiku_ui::image::ImageSet]>, isize>;
-static SOFTWARE_VIDEO:core::sync::atomic::AtomicUsize=core::sync::atomic::AtomicUsize::new(0);
+static SOFTWARE_VIDEO: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static VIDEO_PROVIDER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-static VIDEO_LAYERS_PROVIDER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static VIDEO_LAYERS_PROVIDER: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 pub fn install_video_provider(provider: VideoProvider, software: SoftwareVideo) {
     VIDEO_LAYERS_PROVIDER.store(0, Ordering::Release);
-    SOFTWARE_VIDEO.store(software as usize,Ordering::Release);
-    VIDEO_PROVIDER.store(provider as usize,Ordering::Release);
+    SOFTWARE_VIDEO.store(software as usize, Ordering::Release);
+    VIDEO_PROVIDER.store(provider as usize, Ordering::Release);
 }
 /// The layers belong to one page revision and are ordered back to front.
 pub fn install_video_layers_provider(provider: VideoLayersProvider, software: SoftwareVideo) {
@@ -228,10 +229,12 @@ pub(crate) fn video_layers() -> VideoLayers {
     }
     layers
 }
-pub(crate) fn software_video() -> Result<Option<&'static [osaiku_ui::image::ImageSet]>,isize> {
-    let addr=SOFTWARE_VIDEO.load(Ordering::Acquire);
-    if addr==0{return Ok(None);}
-    let fallback:SoftwareVideo=unsafe{core::mem::transmute(addr)};
+pub(crate) fn software_video() -> Result<Option<&'static [osaiku_ui::image::ImageSet]>, isize> {
+    let addr = SOFTWARE_VIDEO.load(Ordering::Acquire);
+    if addr == 0 {
+        return Ok(None);
+    }
+    let fallback: SoftwareVideo = unsafe { core::mem::transmute(addr) };
     fallback()
 }
 pub struct GpuPainter<'a, F: FnMut(&mut Command) -> Result<(), u32>> {
@@ -255,10 +258,19 @@ impl<'a, F: FnMut(&mut Command) -> Result<(), u32>> GpuPainter<'a, F> {
             count: 0,
         }
     }
-    pub(crate) fn page_with_video(&mut self, pixels: usize) { self.video_page=pixels; }
+    pub(crate) fn page_with_video(&mut self, pixels: usize) {
+        self.video_page = pixels;
+    }
     pub(crate) fn video(&mut self, layer: VideoLayer, reuse: bool) {
-        self.emit(Command { op:11, rect:rect(layer.bounds),
-            params:[255,layer.picture,u32::from(reuse),0,0,0,0,0], ..Command::EMPTY },layer.clip);
+        self.emit(
+            Command {
+                op: 11,
+                rect: rect(layer.bounds),
+                params: [255, layer.picture, u32::from(reuse), 0, 0, 0, 0, 0],
+                ..Command::EMPTY
+            },
+            layer.clip,
+        );
     }
     pub fn finish(mut self) -> Result<(), u32> {
         self.flush();
@@ -413,7 +425,8 @@ impl<F: FnMut(&mut Command) -> Result<(), u32>> Painter for GpuPainter<'_, F> {
         if width == 0 || height == 0 {
             return;
         }
-        if at.width != u32::from(image.width) || at.height != u32::from(image.height)
+        if at.width != u32::from(image.width)
+            || at.height != u32::from(image.height)
             || image.pixels.len() != width * height
         {
             self.error = Some(22);
@@ -437,7 +450,16 @@ impl<F: FnMut(&mut Command) -> Result<(), u32>> Painter for GpuPainter<'_, F> {
                     rect: rect(band),
                     data: pixels.as_ptr().cast(),
                     len: core::mem::size_of_val(pixels),
-                    params: [255, band.width, band.height, u32::from(image.pixels.as_ptr() as usize == self.video_page), 0, 0, 0, 0],
+                    params: [
+                        255,
+                        band.width,
+                        band.height,
+                        u32::from(image.pixels.as_ptr() as usize == self.video_page),
+                        0,
+                        0,
+                        0,
+                        0,
+                    ],
                     ..Command::EMPTY
                 },
                 visible,

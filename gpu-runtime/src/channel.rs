@@ -15,7 +15,9 @@ pub fn vp9_probe(transport: &mut impl Transport) -> Result<wire::Vp9Probe, isize
     let value = reply.args[0];
     let mut expected = request;
     expected.args[0] = value;
-    if reply != expected { return Err(-5); }
+    if reply != expected {
+        return Err(-5);
+    }
     wire::Vp9Probe::try_from(value).map_err(|_| -5)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +156,13 @@ impl<T: Transport> Channel<T> {
         Ok(identity)
     }
     pub fn from_identity(transport: T, identity: Identity) -> Self {
-        Self { transport, identity, failed: false, next: 1, pending: None }
+        Self {
+            transport,
+            identity,
+            failed: false,
+            next: 1,
+            pending: None,
+        }
     }
     pub fn connect(mut transport: T) -> Result<Self, isize> {
         let identity = Identity::parse(transport.exchange(Message::new(op::IDENTITY), &mut [])?)?;

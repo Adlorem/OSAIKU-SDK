@@ -11,7 +11,7 @@ pub struct Verifier {
     position: u64,
     component: usize,
     hash: Sha256,
-    prefix: [u8; 64],
+    prefix: [u8; crate::native_library::HEADER],
     prefix_len: usize,
     content: ContentVerifier,
     failed: bool,
@@ -54,7 +54,7 @@ impl Verifier {
             position: (HEADER_BYTES + metadata.len()) as u64,
             component: 0,
             hash: Sha256::new(),
-            prefix: [0; 64],
+            prefix: [0; crate::native_library::HEADER],
             prefix_len: 0,
             content,
             failed: false,
@@ -101,6 +101,9 @@ impl Verifier {
                 }
                 match c.kind() {
                     1 | 4 | 5 => elf_header(&self.prefix[..self.prefix_len])?,
+                    crate::native_library::KIND => {
+                        crate::native_library::layout(&self.prefix[..self.prefix_len], c.length())?;
+                    }
                     3 => icon_prefix(&self.prefix[..self.prefix_len], c.length())?,
                     _ => {}
                 }

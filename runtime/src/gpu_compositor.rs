@@ -1,5 +1,8 @@
 //! Process-local composition input. Pointer fields are copied/sealed by the
 //! client and are absent from the public renderer wire representation.
+pub use osaiku_gpu_protocol::compositor::{
+    ENABLE_NV12_LAYERS, NV12_LAYER_CAPABILITY, REPUBLISH_WINDOW,
+};
 #[derive(Clone, Copy)]
 #[repr(C)]
 /// For local upload operations 2..=5, result is [sealed bytes, attempted tiles,

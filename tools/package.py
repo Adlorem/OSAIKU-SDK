@@ -167,11 +167,11 @@ def pack(config, base, key, driver=False):
     content_bytes = sum(len(c[2]) for c in components)
     for resource in sorted(resources, key=lambda r: r["name"]):
         fields(resource, ("name", "path", "kind"), ("name", "path"))
-        kind = {"data": 2, "icon": 3}[resource.get("kind", "data")]
+        kind = {"data": 2, "icon": 3, "library": 7}[resource.get("kind", "data")]
         path = base / resource["path"]
         if kind == 3 and path.suffix.lower() == ".svg":
             kind = 6
-        data = read(path, {2: 16 * 1024 * 1024, 3: 262152, 6: 64 * 1024}[kind])
+        data = read(path, {2: 16 * 1024 * 1024, 3: 262152, 6: 64 * 1024, 7: 16 * 1024 * 1024}[kind])
         if kind == 6:
             from xml.etree import ElementTree
             try:

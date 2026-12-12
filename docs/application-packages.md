@@ -222,8 +222,12 @@ Remaining names use the ID grammar and are strictly sorted and unique. Kind 2
 contains an ordinary resource. Applications may include one icon. Kind 6 holds
 the raw SVG data (1–65,536 bytes). Kind 3 holds the older `RGBA` representation
 with 16-bit width and height in 1–256 and straight RGBA8 pixels.
-ELF verification requires little-endian ELF64 ET_EXEC x86-64. The process
-loader validates segments, BSS and page permissions before execution.
+The main executable uses little-endian ELF64 ET_EXEC x86-64. The process
+loader validates segments, BSS and page permissions before execution. Kind 7
+holds a separately loadable ELF64 ET_DYN library. The streaming verifier checks
+its sole RX segment and dispatch entry and authenticates its full content. The
+application opens an exact logical name through native-library protocol 14.
+[Package-local libraries](native-runtime.md#package-local-native-libraries).
 
 Compatibility has a 32-byte header: u16 record version, architecture, process
 ABI major, minimum minor; u64 CPU mask; u16 count; 14 zero bytes. Each 16-byte

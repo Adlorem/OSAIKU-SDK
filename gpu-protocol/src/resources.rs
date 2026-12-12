@@ -62,7 +62,10 @@ mod guarantee_tests {
     #[test]
     fn guarantee_is_the_working_set_inside_the_compositor_quota() {
         for (w, h) in [(1366, 768), (1920, 1080), (2560, 1440), (3840, 2160)] {
-            let (quota, guarantee) = (compositor_pages(w, h, w * 4), compositor_guarantee_pages(w, h, w * 4));
+            let (quota, guarantee) = (
+                compositor_pages(w, h, w * 4),
+                compositor_guarantee_pages(w, h, w * 4),
+            );
             match quota {
                 Some(quota) => assert!(guarantee.unwrap() < quota),
                 None => assert!(guarantee.is_none()),

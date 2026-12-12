@@ -347,13 +347,28 @@ fn painter_clips_large_browser_surfaces_before_upload_and_reuses_unchanged_strip
     use osaiku_ui::{image::Image, layout::Rect, paint::Painter};
     let (mut client, state) = client();
     let (width, height) = (1280u16, 1024u16);
-    let bounds = Rect { x: 0, y: 0, width: u32::from(width), height: u32::from(height) };
-    let clip = Rect { y: 126, height: 42, ..bounds };
-    let first: Vec<_> = (0..usize::from(width) * usize::from(height)).map(|n| n as u32).collect();
+    let bounds = Rect {
+        x: 0,
+        y: 0,
+        width: u32::from(width),
+        height: u32::from(height),
+    };
+    let clip = Rect {
+        y: 126,
+        height: 42,
+        ..bounds
+    };
+    let first: Vec<_> = (0..usize::from(width) * usize::from(height))
+        .map(|n| n as u32)
+        .collect();
     let mut second = first.clone();
     second[usize::from(width) * 128] ^= 0x00ffffff;
     for pixels in [first, second] {
-        let image = Box::leak(Box::new(Image { width, height, pixels: pixels.leak() }));
+        let image = Box::leak(Box::new(Image {
+            width,
+            height,
+            pixels: pixels.leak(),
+        }));
         begin(&mut client, i32::from(width), i32::from(height));
         let mut commands = [Command::EMPTY; COMMAND_CAPACITY];
         let mut painter = GpuPainter::new(bounds, &mut commands, |c| {
@@ -373,7 +388,10 @@ fn painter_clips_large_browser_surfaces_before_upload_and_reuses_unchanged_strip
     assert_eq!(images[0].clip, [0, 126, 1280, 24]);
     assert_eq!(images[1].clip, [0, 150, 1280, 18]);
     assert_ne!(images[0].asset, images[2].asset);
-    assert_eq!((images[1].asset, images[1].offset), (images[3].asset, images[3].offset));
+    assert_eq!(
+        (images[1].asset, images[1].offset),
+        (images[3].asset, images[3].offset)
+    );
 }
 #[test]
 fn bad_last_command_is_rejected_before_upload_or_first_draw() {
@@ -389,9 +407,16 @@ fn bad_last_command_is_rejected_before_upload_or_first_draw() {
 #[test]
 fn discarded_frame_keeps_the_same_channel_for_the_next_begin() {
     let (mut client, state) = client();
-    let mut command = Command { op: 1, rect: [0, 0, 1920, 969], ..Command::EMPTY };
+    let mut command = Command {
+        op: 1,
+        rect: [0, 0, 1920, 969],
+        ..Command::EMPTY
+    };
     state.borrow_mut().frame_pressure = true;
-    assert_eq!(unsafe { client.dispatch(&mut command) }, Err(osaiku_gpu_protocol::channel::NO_SPACE));
+    assert_eq!(
+        unsafe { client.dispatch(&mut command) },
+        Err(osaiku_gpu_protocol::channel::NO_SPACE)
+    );
     assert!(client.healthy());
     begin(&mut client, 1920, 969);
     assert_eq!(state.borrow().seq, 3);
@@ -401,9 +426,18 @@ fn static_maximized_page_reuses_every_sealed_strip() {
     use osaiku_runtime::gpu_painter::{GpuPainter, COMMAND_CAPACITY};
     use osaiku_ui::{image::Image, layout::Rect, paint::Painter};
     let (mut client, state) = client();
-    let bounds = Rect { x: 0, y: 0, width: 1920, height: 969 };
+    let bounds = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 969,
+    };
     let pixels = (0..1920 * 969).map(|p| p as u32).collect::<Vec<_>>().leak();
-    let image = Box::leak(Box::new(Image { width: 1920, height: 969, pixels }));
+    let image = Box::leak(Box::new(Image {
+        width: 1920,
+        height: 969,
+        pixels,
+    }));
     let mut seals = 0;
     for frame in 0..2 {
         begin(&mut client, 1920, 969);
@@ -414,9 +448,15 @@ fn static_maximized_page_reuses_every_sealed_strip() {
         painter.image(bounds, image, bounds);
         painter.finish().unwrap();
         let state = state.borrow();
-        if frame == 0 { seals = state.seals.len(); assert!(seals > 4); }
+        if frame == 0 {
+            seals = state.seals.len();
+            assert!(seals > 4);
+        }
         assert_eq!(state.seals.len(), seals);
-        assert_eq!(state.draws.iter().filter(|d| d.operation == 6).count(), 57 * (frame + 1));
+        assert_eq!(
+            state.draws.iter().filter(|d| d.operation == 6).count(),
+            57 * (frame + 1)
+        );
     }
 }
 #[test]
@@ -687,14 +727,31 @@ fn refused_shared_window_releases_its_lease_and_allows_a_fresh_upload() {
     use osaiku_runtime::{gpu_compositor::Command as C, window_buffer::TAG};
     let (mut client, state) = client();
     state.borrow_mut().owner = (2 << 32) | 8;
-    unsafe { client.compose(&mut C { op: 1, width: 64, height: 64, ..C::EMPTY }) }.unwrap();
+    unsafe {
+        client.compose(&mut C {
+            op: 1,
+            width: 64,
+            height: 64,
+            ..C::EMPTY
+        })
+    }
+    .unwrap();
     let id = TAG | 43;
     state.borrow_mut().seals.push(id);
     state.borrow_mut().data.insert(id, vec![0; 16384]);
-    let command = C { op: 23, width: 64, height: 64, rect: [0,0,64,64],
-        args: [id, 1, 1, 16384], ..C::EMPTY };
+    let command = C {
+        op: 23,
+        width: 64,
+        height: 64,
+        rect: [0, 0, 64, 64],
+        args: [id, 1, 1, 16384],
+        ..C::EMPTY
+    };
     state.borrow_mut().frame_pressure = true;
-    assert_eq!(unsafe { client.compose(&mut command.clone()) }, Err(osaiku_gpu_protocol::channel::NO_SPACE));
+    assert_eq!(
+        unsafe { client.compose(&mut command.clone()) },
+        Err(osaiku_gpu_protocol::channel::NO_SPACE)
+    );
     assert!(client.healthy() && state.borrow().handles.is_empty());
     assert_eq!(unsafe { client.compose(&mut command.clone()) }, Ok(()));
     assert!(state.borrow().handles.is_empty());
@@ -817,29 +874,46 @@ fn shared_window_wire_rejects_partial_creation_and_invalid_extents() {
 
 #[test]
 fn busy_open_register_and_poll_preserve_the_channel_and_release_unregistered_packs() {
-    let (mut client,state) = client();
+    let (mut client, state) = client();
     state.borrow_mut().busy_once = Some(op::OPEN);
-    let mut start = Command { op:1, rect:[0,0,64,64], ..Command::EMPTY };
-    assert_eq!(unsafe { client.dispatch(&mut start) }, Err(osaiku_gpu_protocol::channel::BUSY));
+    let mut start = Command {
+        op: 1,
+        rect: [0, 0, 64, 64],
+        ..Command::EMPTY
+    };
+    assert_eq!(
+        unsafe { client.dispatch(&mut start) },
+        Err(osaiku_gpu_protocol::channel::BUSY)
+    );
     state.borrow_mut().busy_once = Some(op::POLL);
-    begin(&mut client,64,64);
+    begin(&mut client, 64, 64);
     state.borrow_mut().busy_once = Some(op::REGISTER);
-    assert_eq!(draw(&mut client,&[glyph(&[42;32])]),Err(osaiku_gpu_protocol::channel::BUSY));
+    assert_eq!(
+        draw(&mut client, &[glyph(&[42; 32])]),
+        Err(osaiku_gpu_protocol::channel::BUSY)
+    );
     assert!(client.healthy());
     assert!(state.borrow().handles.is_empty());
     assert!(state.borrow().pages.is_empty());
-    draw(&mut client,&[glyph(&[42;32])]).unwrap();
+    draw(&mut client, &[glyph(&[42; 32])]).unwrap();
 }
 
 #[test]
 fn a_discarded_busy_job_advances_the_sequence_once() {
-    let (mut client,state) = client();
+    let (mut client, state) = client();
     state.borrow_mut().frame_busy = true;
-    let mut start = Command { op:1, rect:[0,0,64,64], ..Command::EMPTY };
-    assert_eq!(unsafe { client.dispatch(&mut start) },Err(osaiku_gpu_protocol::channel::FRAME_DEFERRED));
+    let mut start = Command {
+        op: 1,
+        rect: [0, 0, 64, 64],
+        ..Command::EMPTY
+    };
+    assert_eq!(
+        unsafe { client.dispatch(&mut start) },
+        Err(osaiku_gpu_protocol::channel::FRAME_DEFERRED)
+    );
     assert!(client.healthy());
-    begin(&mut client,64,64);
-    assert_eq!(state.borrow().seq,3);
+    begin(&mut client, 64, 64);
+    assert_eq!(state.borrow().seq, 3);
 }
 
 #[test]
