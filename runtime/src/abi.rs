@@ -49,6 +49,10 @@ pub mod number {
     pub const UI_CONTENT_SUBMIT: u64 = 363;
     pub const UI_SURFACE: u64 = 368;
     pub const UI_VIEW_INVALIDATE: u64 = 375;
+    /// The caller showed a newer picture on the video stream of a layer in its
+    /// presented GPU window. Supported by kernels from generation 2026121005.
+    pub const UI_VIDEO_REFRESH: u64 = 427;
+    pub const UI_FULLSCREEN: u64 = 428;
     pub const UI_CONTEXT: u64 = 376;
     pub const SYSTEM_CONTEXT: u64 = 379;
     pub const FILE_OPERATION: u64 = 347;

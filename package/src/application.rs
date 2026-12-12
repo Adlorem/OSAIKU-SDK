@@ -212,6 +212,9 @@ impl<'a> Manifest<'a> {
                         MAX_RESOURCE_BYTES
                     }
                 }
+                crate::native_library::KIND if i > 0 && domain == Domain::Application => {
+                    crate::native_library::MAX_BYTES
+                }
                 3 | SVG_ICON if i > 0 && !icon && domain == Domain::Application => {
                     icon = true;
                     if c.kind() == SVG_ICON {
@@ -375,6 +378,9 @@ impl<'a> Package<'a> {
             }
             match component.kind() {
                 1 | 4 | 5 => elf_header(content)?,
+                crate::native_library::KIND => {
+                    crate::native_library::layout(content, component.length())?;
+                }
                 3 => icon(content)?,
                 _ => {}
             }

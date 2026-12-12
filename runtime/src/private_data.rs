@@ -5,6 +5,8 @@ pub const VERSION: u64 = 1;
 pub const CAPACITY: usize = 4096;
 pub const READ: u64 = 1;
 pub const REPLACE: u64 = 2;
+/// NATIVE_LIBRARY v1, open a signed ordinary package component by its exact name.
+pub const OPEN_LIBRARY: u64 = 3;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Request {
@@ -46,6 +48,9 @@ impl Request {
                 READ => {
                     self.length != 0 && self.offset <= 65536 && self.bytes.iter().all(|b| *b == 0)
                 }
+                OPEN_LIBRARY => {
+                    self.length == 16 && self.offset == 0 && self.bytes.iter().all(|b| *b == 0)
+                }
                 REPLACE => {
                     self.offset == 0 && self.bytes[self.length as usize..].iter().all(|b| *b == 0)
                 }
@@ -79,7 +84,9 @@ impl Reply {
             && self.status <= crate::packages::status::FAILED
             && self.length <= request.length
             && (self.status == crate::packages::status::OK || self.length == 0)
-            && (request.operation == READ || self.length == 0)
+            && (request.operation == READ
+                || self.length == 0
+                || (request.operation == OPEN_LIBRARY && self.length == 16))
             && self.bytes[self.length as usize..].iter().all(|b| *b == 0)
     }
 }

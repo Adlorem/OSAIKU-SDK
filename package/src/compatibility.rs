@@ -28,6 +28,7 @@ pub mod protocol {
     pub const GPU_PLATFORM: u32 = 11;
     pub const GPU_RENDERER: u32 = 12;
     pub const GPU_CLIENT: u32 = 13;
+    pub const NATIVE_LIBRARY: u32 = 14;
 }
 
 /// Additional features beyond the native x86-64 baseline. The host advertises

@@ -51,3 +51,64 @@ impl Create {
                 .is_some_and(|end| end < (1 << 47))
     }
 }
+
+/// Owned stack and TLS backing admitted by ThreadCreate. The ProcessMapping ABI
+/// charges this RW/NX mapping to the calling process and pins it until join.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub struct WorkerStorage {
+    base: u64,
+    stack: u64,
+    mapped: u64,
+}
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+impl WorkerStorage {
+    const PROCESS_MAPPING: u64 = 418;
+    const ALLOCATE: u64 = 1;
+    const UNMAP: u64 = 3;
+
+    pub fn new(stack: u64) -> Result<Self, isize> {
+        if !(8192..=MAX_STACK_BYTES).contains(&stack) || stack % 16 != 0 {
+            return Err(crate::abi::SYSCALL_ERR_INVALID_BUFFER);
+        }
+        let mapped = (stack + TLS_BYTES as u64).next_multiple_of(4096);
+        let base = unsafe {
+            crate::raw::syscall(Self::PROCESS_MAPPING, [Self::ALLOCATE, 0, mapped, 0, 0])
+        };
+        if (base as isize) < 0 {
+            return Err(base as isize);
+        }
+        if base < 1 << 39
+            || base % 4096 != 0
+            || base.checked_add(mapped).is_none_or(|end| end > 1 << 47)
+        {
+            return Err(crate::abi::SYSCALL_ERR_INVALID_STATE);
+        }
+        Ok(Self {
+            base,
+            stack,
+            mapped,
+        })
+    }
+    pub fn request(&self, entry: extern "C" fn(u64) -> !, argument: u64) -> Create {
+        Create {
+            version: VERSION,
+            entry: entry as *const () as u64,
+            argument,
+            stack_base: self.base,
+            stack_bytes: self.stack,
+            tls: self.base + self.stack,
+        }
+    }
+}
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+impl Drop for WorkerStorage {
+    fn drop(&mut self) {
+        // A live kernel thread pin refuses unmapping, even if a caller drops early.
+        unsafe {
+            crate::raw::syscall(
+                Self::PROCESS_MAPPING,
+                [Self::UNMAP, self.base, self.mapped, 0, 0],
+            );
+        }
+    }
+}

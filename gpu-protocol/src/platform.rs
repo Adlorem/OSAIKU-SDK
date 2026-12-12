@@ -60,6 +60,8 @@ pub mod op {
     /// Backend-only immutable publication metadata; these operations grant no
     /// CPU mapping, IOVA, display or family-register authority.
     pub const PUBLISH: u64 = 15;
+    /// args[5] = 1 asks for the active display scene's cutoff (µs) in
+    /// reply[8]. A zero cutoff means no scheduled movie in this scene.
     pub const PUBLICATION_LOOKUP: u64 = 16;
     pub const PUBLICATION_DROP: u64 = 17;
     pub const PUBLICATION_ALIVE: u64 = 18;
@@ -248,7 +250,11 @@ impl Message {
                 if self.args[..5].contains(&0) {
                     return Err(super::Error::Identity);
                 }
-                5
+                if self.operation == op::PUBLICATION_LOOKUP && self.args[5] == 1 {
+                    6
+                } else {
+                    5
+                }
             }
             op::PUBLICATION_ALIVE => {
                 if self.args[0] == 0 {
@@ -284,9 +290,14 @@ impl Message {
             }
             op::SYNC => {
                 let [handle, offset, bytes, mode, ..] = self.args;
-                if handle == 0 { return Err(super::Error::Identity); }
-                if mode > SYNC_PEER_WRITES || (mode != 0 && (offset != 0 || bytes != 0))
-                    || (bytes == 0 && offset != 0) || offset.checked_add(bytes).is_none() {
+                if handle == 0 {
+                    return Err(super::Error::Identity);
+                }
+                if mode > SYNC_PEER_WRITES
+                    || (mode != 0 && (offset != 0 || bytes != 0))
+                    || (bytes == 0 && offset != 0)
+                    || offset.checked_add(bytes).is_none()
+                {
                     return Err(super::Error::AddressSpace);
                 }
                 4
@@ -371,10 +382,21 @@ mod allocate_flag_tests {
     use super::*;
     #[test]
     fn allocate_accepts_writable_and_display_flags_only() {
-        let scope = Scope { attempt: 1, selection: 1, device: 1, connection: 1, digest: [1; 32] };
+        let scope = Scope {
+            attempt: 1,
+            selection: 1,
+            device: 1,
+            connection: 1,
+            digest: [1; 32],
+        };
         let mut m = Message::new(op::ALLOCATE, scope);
         m.args[0] = MAX_PAGES;
-        for flags in [0, ALLOC_WRITABLE, ALLOC_DISPLAY, ALLOC_WRITABLE | ALLOC_DISPLAY] {
+        for flags in [
+            0,
+            ALLOC_WRITABLE,
+            ALLOC_DISPLAY,
+            ALLOC_WRITABLE | ALLOC_DISPLAY,
+        ] {
             m.args[1] = flags;
             assert!(m.request().is_ok(), "flags {flags}");
         }

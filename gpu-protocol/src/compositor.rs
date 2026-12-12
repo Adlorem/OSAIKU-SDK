@@ -5,6 +5,14 @@ use crate::{
     buffer::{kind, Handle},
     render::{Error, Scope, DRAW_BYTES, HEADER_BYTES, MAX_BYTES, MAX_DRAWS, NO_ASSET},
 };
+/// Returned in result[3] of a successful initialization by a renderer supporting
+/// retained NV12. Only a compositor that handles REPUBLISH_WINDOW may opt in.
+pub const NV12_LAYER_CAPABILITY: u64 = 0x4e56_3132;
+pub const ENABLE_NV12_LAYERS: u32 = 25;
+/// Op 14 consumed the request but could not materialize this layered publication.
+/// No new revision was imported. Ask the same producer for a fresh window.
+pub const REPUBLISH_WINDOW: [u64; 4] = [0, 0, u64::MAX, 0];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Command {
     pub op: u32,
@@ -85,6 +93,12 @@ impl Command {
                     && (self.width, self.height) == viewport
                     && zero
                     && self.args == [0; 4]
+            }
+            ENABLE_NV12_LAYERS => {
+                self == (Self {
+                    op: ENABLE_NV12_LAYERS,
+                    ..Self::EMPTY
+                })
             }
             6 => rectangle(self.rect) && self.args[0] <= 1 && self.args[1..] == [0; 3],
             7 => {

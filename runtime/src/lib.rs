@@ -9,6 +9,8 @@ pub mod agent;
 pub mod appearance;
 pub mod application;
 pub mod assistant;
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+pub mod audio;
 pub mod bcs;
 pub mod compat;
 pub mod context;
@@ -32,6 +34,7 @@ pub mod launch;
 pub mod lifecycle;
 pub mod metrics;
 pub mod model_manager;
+pub mod native_library;
 pub mod network;
 pub mod packages;
 pub mod reply_slot;

@@ -190,6 +190,28 @@ Editor/file/save exchanges that require scheduler-only yielding keep it: a
 direct host handoff would wait for host activation and could block the next
 input. The host protocol must choose the appropriate scheduling operation.
 
+## Package-local native libraries
+
+A window application can keep optional code in a signed component with `kind = "library"`.
+List the component by name in `[[resources]]` and require compatibility protocol 14,
+major 1. The installer verifies the component along with the main executable.
+Opening the installed window maps its main executable. The application chooses when
+to open an individual library, for example after reading the signature of a media file.
+
+Keep a `native_library::Loader` in process-owned scratch storage outside the bounded
+thread stack. Call `open("wave.so")` from the main thread. `Ok(None)` means the storage
+operation is pending. Yield to the event loop and retry that name. On `Ok(Some(library))`,
+retain the handle. `mapped_bytes` is the page-rounded code and constant data charged to
+this process. `entry()` has the dispatch signature shared by the library and its owner.
+Casting it to that exact function type is an unsafe operation.
+
+The first version accepts a self-contained position-independent x86-64 ELF with one
+read/execute load segment at file and virtual offset zero, aligned to 4096 bytes.
+The SysV entry offset identifies one function. Pass writable state and output buffers
+from the caller. The kernel reads only a named component of the caller's authenticated
+package revision, checks its digest, and maps its verified pages for that process.
+Mappings live until process exit. Different running processes have separate mappings.
+
 ## Session memory
 
 `session` owns the existing ABI v1 `ProcessSessionMemoryRequest` (96 bytes) and

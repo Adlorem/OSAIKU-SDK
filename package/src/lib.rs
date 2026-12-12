@@ -7,6 +7,7 @@
 pub mod application;
 pub mod compatibility;
 pub mod driver;
+pub mod native_library;
 pub mod policy;
 pub mod repository;
 pub mod system;

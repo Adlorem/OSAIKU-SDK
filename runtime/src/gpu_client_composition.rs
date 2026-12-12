@@ -24,7 +24,10 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
                 .and_then(|(s, e)| e.checked_sub(s))
                 .unwrap_or(u64::MAX);
         }
-        if result.is_err() && !(matches!(c.op,14|23) && result == Err(osaiku_gpu_protocol::channel::NO_SPACE)) {
+        if result.is_err()
+            && !(matches!(c.op, 2..=5 | 14 | 23 | 24)
+                && result == Err(osaiku_gpu_protocol::channel::NO_SPACE))
+        {
             self.failed = true;
         }
         result
@@ -128,7 +131,11 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
             let result = self.send_composition(&[command]);
             if matches!(result, Ok(_) | Err(osaiku_gpu_protocol::channel::NO_SPACE)) {
                 // The worker has retired the input even when it refused the texture.
-                self.channel.as_mut().unwrap().release(handle).map_err(|_| -5isize)?;
+                self.channel
+                    .as_mut()
+                    .unwrap()
+                    .release(handle)
+                    .map_err(|_| -5isize)?;
             }
             result?;
             c.result[..3].copy_from_slice(&[0, 0, 1]); // no copied tiles, one renderer job
@@ -176,9 +183,16 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
             )?;
             tile.length = c.len as u64;
             c.result[..3].copy_from_slice(&[c.len as u64, 1, 1]);
-            self.send_composition(&[tile])?;
-            self.channel.as_mut().unwrap().release(tile.asset)?;
-            self.upload.release(storage).map_err(|(e, _)| e)?;
+            let ack = self.send_composition(&[tile]);
+            if matches!(ack, Ok(_) | Err(osaiku_gpu_protocol::channel::NO_SPACE)) {
+                self.channel
+                    .as_mut()
+                    .unwrap()
+                    .release(tile.asset)
+                    .map_err(|_| -5isize)?;
+                self.upload.release(storage).map_err(|_| -5isize)?;
+            }
+            ack?;
             return Ok(());
         }
         if (2..=5).contains(&c.op) {
@@ -256,9 +270,17 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
                 // kernel owners; teardown, not a timeout, retires the aliases.
                 c.result[1] += 1;
                 c.result[2] += 1;
-                self.send_composition(&[tile])?;
-                self.channel.as_mut().unwrap().release(handle)?;
-                self.upload.release(storage).map_err(|(e, _)| e)?;
+                let ack = self.send_composition(&[tile]);
+                // A definite refusal has retired the sealed input as well.
+                if matches!(ack, Ok(_) | Err(osaiku_gpu_protocol::channel::NO_SPACE)) {
+                    self.channel
+                        .as_mut()
+                        .unwrap()
+                        .release(handle)
+                        .map_err(|_| -5isize)?;
+                    self.upload.release(storage).map_err(|_| -5isize)?;
+                }
+                ack?;
                 y += count;
             }
             if c.op != 5 {

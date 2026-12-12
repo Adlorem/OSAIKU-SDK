@@ -211,6 +211,43 @@ pub unsafe fn session_memory_transition(
     unsafe { raw::session_memory_transition(request, receipt) }
 }
 
+/// Recompose the exact presented window with its streams' newest shown
+/// pictures, without a new document. Zero on success; BUSY or another error
+/// asks the caller to repaint the window normally.
+pub fn ui_video_refresh(target: &osaiku_ui::Identity) -> isize {
+    ui_video_refresh_at(target, 0)
+}
+
+/// Recompose the window just in time for its movie picture queued in the GPU
+/// driver for `due_us` (microseconds of the system clock). Neither repaints
+/// nor waits. Any error asks the caller to repaint the window normally.
+pub fn ui_video_refresh_at(target: &osaiku_ui::Identity, due_us: u64) -> isize {
+    unsafe {
+        raw::syscall(
+            number::UI_VIDEO_REFRESH,
+            [target as *const _ as u64, due_us, 0, 0, 0],
+        ) as isize
+    }
+}
+
+/// Forget the display times of this window's queued movie pictures.
+pub fn ui_video_cancel(target: &osaiku_ui::Identity) -> isize {
+    ui_video_refresh_at(target, u64::MAX)
+}
+
+/// Give this process's focused window the whole display, taskbar included, or
+/// put it back where it was. Zero when the request was taken; the window then
+/// renders for its new size. The person can always leave with Escape, so an
+/// application learns the outcome from its viewport.
+pub fn ui_fullscreen(target: &osaiku_ui::Identity, enter: bool) -> isize {
+    unsafe {
+        raw::syscall(
+            number::UI_FULLSCREEN,
+            [target as *const _ as u64, u64::from(enter), 0, 0, 0],
+        ) as isize
+    }
+}
+
 /// Coalesced repaint request for this process's exact current window identity.
 pub fn ui_view_invalidate(target: &osaiku_ui::Identity) -> isize {
     unsafe {

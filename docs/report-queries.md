@@ -40,8 +40,10 @@ for displaying unavailability.
 Use `WindowApplication::poll()` to collect results and return whether the view
 changed; use `poll_interval_us()` while work is active. The hosted loop requests
 UiViewInvalidate (375) for its last accepted identity and retains dirty state
-until successful publication. The kernel only admits the caller's exact current
-presented identity; retries cover a submission that has not yet been presented.
+until successful publication. The kernel admits the caller's presented identity
+or its last accepted one, and dispatches the request while at most one accepted
+frame still awaits presentation. An accepted frame answers every request made
+before it; retries cover a refused publication or a window not yet presented.
 The ordinary host still queries and publishes the view. No model, injected input
 or cross-window access is involved.
 

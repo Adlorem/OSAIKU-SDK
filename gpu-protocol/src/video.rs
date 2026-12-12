@@ -7,6 +7,14 @@ pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 pub const STREAMS: usize = 2;
 pub const MAX_WIDTH: u32 = 1920;
 pub const MAX_HEIGHT: u32 = 1088;
+/// OPEN selects one of these driver-owned pipelines. AVC WRITE carries one
+/// Annex B access unit, including its SPS and PPS on the first IDR after RESET.
+/// A successful START returns a retired NV12 picture in decode order.
+pub mod codec {
+    pub const VP9: u32 = 0;
+    pub const AVC: u32 = 1;
+    pub const NV12: u32 = 2;
+}
 pub mod op {
     pub const OPEN: u32 = 1;
     pub const WRITE: u32 = 2;
@@ -24,7 +32,25 @@ pub mod op {
     pub const RELEASE_PICTURE: u32 = 10;
     /// Explicit pixel access for software painting and canvas capture.
     pub const READ_PICTURE: u32 = 11;
+    /// Make one retired picture of this stream its currently shown picture.
+    /// A desktop compositor importing a window layer from this stream uses the
+    /// newest shown picture, so a player can replace the movie frame without
+    /// republishing its window. Backends without the operation refuse it.
+    pub const SHOW_PICTURE: u32 = 12;
+    /// Queue one retired picture of this stream for the display time in
+    /// args[1..3] (low and high half, milliseconds of the system clock). A
+    /// compositor importing a window layer of this stream uses the newest
+    /// queued picture due by the target refresh of the scene. When a repaint
+    /// has no target, only elapsed display times qualify. Queue in display order.
+    pub const QUEUE_PICTURE: u32 = 13;
+    /// Forget queued pictures: later imports use the window's own picture.
+    pub const FLUSH_PICTURES: u32 = 14;
 }
+/// The compositor begins a movie scene this long before the display refresh
+/// that shows it.
+pub const QUEUE_LEAD_MS: u64 = 28;
+/// Pictures of one stream waiting for their display time.
+pub const QUEUE_PICTURES: usize = 4;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,9 +126,16 @@ impl Record {
                 if (1..=MAX_WIDTH).contains(&a)
                     && (1..=MAX_HEIGHT).contains(&n)
                     && m.args[2] <= 1
-                    && (m.args[3] == 0 || (m.args[2] == 1 && matches!(m.args[3], 1 | 2 | 5))) =>
+                    && (m.args[3] == 0 || (m.args[2] == 1 && matches!(m.args[3], 1 | 2 | 5)))
+                    && match m.args[4] {
+                        codec::VP9 => m.args[5] == 0,
+                        codec::AVC | codec::NV12 => {
+                            m.args[2] == 1 && a % 2 == 0 && n % 2 == 0 && m.args[5] <= 1
+                        }
+                        _ => false,
+                    } =>
             {
-                4
+                6
             }
             op::WRITE
                 if b.len() > HEADER
@@ -113,8 +146,15 @@ impl Record {
             {
                 2
             }
-            op::DECODE | op::RESET | op::CLOSE | op::OUTPUT | op::START | op::POLL => 0,
-            op::RELEASE_PICTURE if a != 0 => 1,
+            op::DECODE
+            | op::RESET
+            | op::CLOSE
+            | op::OUTPUT
+            | op::START
+            | op::POLL
+            | op::FLUSH_PICTURES => 0,
+            op::RELEASE_PICTURE | op::SHOW_PICTURE if a != 0 => 1,
+            op::QUEUE_PICTURE if a != 0 && (n, m.args[2]) != (0, 0) => 3,
             op::READ_PICTURE if a != 0 && m.args[2] != 0 && m.args[2] as usize <= CHUNK => 3,
             op::READ if n != 0 && n as usize <= CHUNK => 2,
             _ => return None,
@@ -137,9 +177,29 @@ mod surface_tests {
         };
         for (r, valid) in [
             (accepts(op::OPEN, 0, [640, 360, 1, 2, 0, 0]), true),
+            (accepts(op::OPEN, 0, [640, 360, 1, 1, codec::AVC, 1]), true),
+            (accepts(op::OPEN, 0, [640, 360, 1, 2, codec::NV12, 0]), true),
+            (accepts(op::OPEN, 0, [639, 360, 1, 1, codec::AVC, 1]), false),
+            (
+                accepts(op::OPEN, 0, [640, 360, 0, 0, codec::NV12, 0]),
+                false,
+            ),
+            (accepts(op::OPEN, 0, [640, 360, 1, 1, 8, 0]), false),
+            (accepts(op::OPEN, 0, [640, 360, 1, 1, 0, 1]), false),
             (accepts(op::OPEN, 0, [640, 360, 1, 9, 0, 0]), false),
             (accepts(op::OPEN, 0, [640, 360, 0, 2, 0, 0]), false),
             (accepts(op::RELEASE_PICTURE, 3, [1, 0, 0, 0, 0, 0]), true),
+            (accepts(op::SHOW_PICTURE, 3, [1, 0, 0, 0, 0, 0]), true),
+            (accepts(op::SHOW_PICTURE, 3, [0, 0, 0, 0, 0, 0]), false),
+            (accepts(op::SHOW_PICTURE, 3, [1, 1, 0, 0, 0, 0]), false),
+            (accepts(op::QUEUE_PICTURE, 3, [1, 41708, 0, 0, 0, 0]), true),
+            (accepts(op::QUEUE_PICTURE, 3, [1, 0, 1, 0, 0, 0]), true),
+            (accepts(op::QUEUE_PICTURE, 3, [1, 0, 0, 0, 0, 0]), false),
+            (accepts(op::QUEUE_PICTURE, 3, [0, 41708, 0, 0, 0, 0]), false),
+            (accepts(op::QUEUE_PICTURE, 3, [1, 41708, 0, 1, 0, 0]), false),
+            (accepts(op::QUEUE_PICTURE, 0, [1, 41708, 0, 0, 0, 0]), false),
+            (accepts(op::FLUSH_PICTURES, 3, [0; 6]), true),
+            (accepts(op::FLUSH_PICTURES, 3, [1, 0, 0, 0, 0, 0]), false),
             (
                 accepts(op::READ_PICTURE, 3, [1, 0, CHUNK as u32, 0, 0, 0]),
                 true,
