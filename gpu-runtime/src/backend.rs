@@ -28,7 +28,8 @@ fn exchange(
     }
     let result = t.exchange(packet).and_then(|_| get(packet));
     if result.as_ref().is_err_and(|&e| {
-        e != BUSY && !(e == wire::DEVICE_EVENT && operation == op::RECEIVE_WAIT)
+        e != BUSY
+            && !(e == wire::DEVICE_EVENT && operation == op::RECEIVE_WAIT)
             && !(e == wire::STAGING_LIMIT && matches!(operation, op::CALL | op::SEND))
     }) {
         *failed = true;
@@ -42,9 +43,16 @@ pub struct Client<T> {
     failed: bool,
 }
 impl<T: Transport> Client<T> {
-    pub fn video(transport:T, peer:Peer)->Result<Self,isize>{
-        if !peer.media(){return Err(-8);}
-        Ok(Self{transport,peer,pending:None,failed:false})
+    pub fn video(transport: T, peer: Peer) -> Result<Self, isize> {
+        if !peer.media() {
+            return Err(-8);
+        }
+        Ok(Self {
+            transport,
+            peer,
+            pending: None,
+            failed: false,
+        })
     }
     pub fn new(transport: T, identity: crate::channel::Identity) -> Result<Self, isize> {
         let peer = Peer {
@@ -198,7 +206,12 @@ impl<T: Transport> Server<T> {
         };
         m.request().map_err(|_| -8isize)?;
         let mut packet = m.encode();
-        let r = exchange(&mut self.transport, &mut self.failed, &mut packet, op::PROBE)?;
+        let r = exchange(
+            &mut self.transport,
+            &mut self.failed,
+            &mut packet,
+            op::PROBE,
+        )?;
         let live = r.state == state::DONE;
         if !matches!(r.state, state::DONE | state::CLOSED)
             || r.serial > 1
@@ -235,8 +248,14 @@ impl<T: Transport> Server<T> {
         self.receive_timed(packet, op::RECEIVE_WAIT, millis, 0)
     }
     /// Like receive_wait_for, with a distinct DEVICE_EVENT wake for MSI.
-    pub fn receive_device_wait(&mut self, packet: &mut [u8], millis: u64) -> Result<(Ticket, usize), isize> {
-        if !(1..=10).contains(&millis) { return Err(-1); }
+    pub fn receive_device_wait(
+        &mut self,
+        packet: &mut [u8],
+        millis: u64,
+    ) -> Result<(Ticket, usize), isize> {
+        if !(1..=10).contains(&millis) {
+            return Err(-1);
+        }
         self.receive_timed(packet, op::RECEIVE_WAIT, millis, wire::REPORT_DEVICE_EVENT)
     }
     fn receive_op(&mut self, packet: &mut [u8], operation: u64) -> Result<(Ticket, usize), isize> {

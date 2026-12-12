@@ -45,7 +45,10 @@ fn scope_is_bound_once_and_changed_reply_poisoning_prevents_retries() {
     client.heartbeat().unwrap();
     client.report_vp9_probe(true).unwrap();
     let report = *calls.borrow().last().unwrap();
-    assert_eq!((report.operation, report.value, report.sequence), (op::VIDEO_PROBE, 2, 0));
+    assert_eq!(
+        (report.operation, report.value, report.sequence),
+        (op::VIDEO_PROBE, 2, 0)
+    );
     client.fence(3).unwrap();
     client.presented(5, 3).unwrap();
     for c in calls.borrow().iter().skip(1) {

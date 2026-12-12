@@ -161,7 +161,12 @@ impl Message {
     pub fn request(self) -> Result<Self, Error> {
         let (args, handle, seq, payload) = match self.operation {
             op::OPEN | op::RESIZE => (2, false, false, false),
-            op::IDENTITY | op::TAKE | op::CLOSE | op::OFFER | op::VIDEO_PROBE | op::VIDEO_STREAM => (0, false, false, false),
+            op::IDENTITY
+            | op::TAKE
+            | op::CLOSE
+            | op::OFFER
+            | op::VIDEO_PROBE
+            | op::VIDEO_STREAM => (0, false, false, false),
             op::REGISTER => (3, false, false, false),
             op::RELEASE | op::MAP => (0, true, false, false),
             op::SUBMIT => (0, false, true, true),
@@ -177,8 +182,10 @@ impl Message {
             || (seq && self.sequence == 0)
             || (!payload && self.length != 0)
             || (payload && self.length == 0)
-            || (matches!(self.operation, op::OPEN | op::IDENTITY | op::OFFER | op::VIDEO_PROBE | op::VIDEO_STREAM)
-                && (self.session != 0 || self.generation != 0))
+            || (matches!(
+                self.operation,
+                op::OPEN | op::IDENTITY | op::OFFER | op::VIDEO_PROBE | op::VIDEO_STREAM
+            ) && (self.session != 0 || self.generation != 0))
         {
             return Err(Error::Reserved);
         }

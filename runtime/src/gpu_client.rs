@@ -114,7 +114,8 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
     }
     fn connect(&mut self, width: u32, height: u32) -> Result<(), isize> {
         if self.channel.is_none() {
-            let id = Channel::open_identity(self.transport.as_mut().ok_or(-5isize)?, width, height)?;
+            let id =
+                Channel::open_identity(self.transport.as_mut().ok_or(-5isize)?, width, height)?;
             self.channel = Some(Channel::from_identity(self.transport.take().unwrap(), id));
         }
         let began = self.wait.now_ms()?;
@@ -128,7 +129,9 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
         // RESIZE may have succeeded before an eviction returned BUSY.
         let keep = osaiku_gpu_protocol::resources::painter_packs(width, height);
         for slot in keep..PACKS {
-            if self.packs[slot].is_some() { self.evict(slot)?; }
+            if self.packs[slot].is_some() {
+                self.evict(slot)?;
+            }
         }
         Ok(())
     }
@@ -178,7 +181,13 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
             return Err(-5);
         }
         let result = unsafe { self.dispatch_inner(c) };
-        if result.as_ref().is_err_and(|e| !matches!(*e, BUSY | osaiku_gpu_protocol::channel::FRAME_DEFERRED | osaiku_gpu_protocol::channel::NO_SPACE)) {
+        if result.as_ref().is_err_and(|e| {
+            !matches!(
+                *e,
+                BUSY | osaiku_gpu_protocol::channel::FRAME_DEFERRED
+                    | osaiku_gpu_protocol::channel::NO_SPACE
+            )
+        }) {
             self.failed = true;
         }
         result
@@ -313,7 +322,8 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
     }
     unsafe fn draws(&mut self, length: usize) -> Result<(), isize> {
         let identity = self.channel.as_ref().unwrap().identity();
-        let pack_limit = osaiku_gpu_protocol::resources::painter_packs(identity.width, identity.height);
+        let pack_limit =
+            osaiku_gpu_protocol::resources::painter_packs(identity.width, identity.height);
         // A pack boundary may split a batch. Inspect each source once, even
         // when the same draw has to be retried at the head of the next pack.
         let mut hashes = [None; 32];
@@ -384,7 +394,9 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
                 self.evict(slot)?;
                 let storage = self.upload.seal(&self.stage[..total])?;
                 let handle = match self.channel.as_mut().unwrap().register(
-                    storage.id(), storage.generation(), storage.bytes(),
+                    storage.id(),
+                    storage.generation(),
+                    storage.bytes(),
                 ) {
                     Ok(handle) => handle,
                     Err(error) => {
@@ -483,7 +495,9 @@ mod native {
         LOCK.store(false, Ordering::Release);
         result.err().map_or(0, |e| match e {
             BUSY | osaiku_gpu_protocol::channel::FRAME_DEFERRED => 16,
-            osaiku_gpu_protocol::channel::NO_SPACE => osaiku_gpu_protocol::channel::FRAME_NO_SPACE[0] as i32,
+            osaiku_gpu_protocol::channel::NO_SPACE => {
+                osaiku_gpu_protocol::channel::FRAME_NO_SPACE[0] as i32
+            }
             -1 => 22,
             -8 => 13,
             _ => 5,
@@ -498,7 +512,10 @@ mod native {
         if let Ok(context) = crate::launch::current() {
             // The label in the legacy painter log is 32-bit. Authorization
             // uses the authenticated context even for a larger application ID.
-            install_if_granted(u32::try_from(context.application).unwrap_or(0), Some(context));
+            install_if_granted(
+                u32::try_from(context.application).unwrap_or(0),
+                Some(context),
+            );
         }
     }
 
@@ -540,30 +557,46 @@ pub use native::{install, install_current};
 pub use osaiku_gpu_protocol::channel::Vp9Probe;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub mod video {
-    pub use osaiku_gpu_protocol::{backend as rpc,video::*};
+    pub use osaiku_gpu_protocol::{backend as rpc, video::*};
     pub use osaiku_gpu_runtime::video_output::Reader;
-    use osaiku_gpu_runtime::{backend::Client,channel::Channel,native::Native};
-    pub fn available()->bool{
-        use osaiku_gpu_protocol::channel::{op,Message};
+    use osaiku_gpu_runtime::{backend::Client, channel::Channel, native::Native};
+    pub fn available() -> bool {
+        use osaiku_gpu_protocol::channel::{op, Message};
         use osaiku_gpu_runtime::channel::Transport;
-        let request=Message::new(op::VIDEO_STREAM);
-        let mut expected=request;expected.args[0]=1;
+        let request = Message::new(op::VIDEO_STREAM);
+        let mut expected = request;
+        expected.args[0] = 1;
         let mut reply = Native.exchange(request, &mut []);
         for _ in 0..3 {
-            if reply != Err(osaiku_gpu_protocol::channel::BUSY) { break; }
+            if reply != Err(osaiku_gpu_protocol::channel::BUSY) {
+                break;
+            }
             crate::desktop::thread_sleep(1000);
             reply = Native.exchange(request, &mut []);
         }
         reply == Ok(expected)
     }
-    pub fn route()->Result<[u64;5],isize>{
-        let id=Channel::connect(Native)?.identity();
-        Ok([id.client,id.session,id.generation,id.device,id.connection])
+    pub fn route() -> Result<[u64; 5], isize> {
+        let id = Channel::connect(Native)?.identity();
+        Ok([
+            id.client,
+            id.session,
+            id.generation,
+            id.device,
+            id.connection,
+        ])
     }
-    pub fn call(route:[u64;5],packet:&mut [u8],bytes:usize)->Result<usize,isize>{
-        let [client,session,generation,device,connection]=route;
-        let peer=rpc::Peer{client,renderer:client,session,generation,device,connection};
-        Client::video(Native,peer)?.call(packet,bytes)
+    pub fn call(route: [u64; 5], packet: &mut [u8], bytes: usize) -> Result<usize, isize> {
+        let [client, session, generation, device, connection] = route;
+        let peer = rpc::Peer {
+            client,
+            renderer: client,
+            session,
+            generation,
+            device,
+            connection,
+        };
+        Client::video(Native, peer)?.call(packet, bytes)
     }
 }
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]

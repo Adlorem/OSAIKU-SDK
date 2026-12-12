@@ -40,10 +40,17 @@ impl Peer {
     /// An application can only submit the public video envelope to itself.
     /// Its painter always has a distinct authenticated renderer endpoint.
     pub fn media(self) -> bool {
-        self.client == self.renderer && self.client as u32 != 0 && self.client >> 32 != 0
-            && self.session != 0 && self.generation != 0 && self.device != 0 && self.connection != 0
+        self.client == self.renderer
+            && self.client as u32 != 0
+            && self.client >> 32 != 0
+            && self.session != 0
+            && self.generation != 0
+            && self.device != 0
+            && self.connection != 0
     }
-    pub fn routed(self) -> bool { self.valid() || self.media() }
+    pub fn routed(self) -> bool {
+        self.valid() || self.media()
+    }
     pub fn valid(self) -> bool {
         self.client as u32 != 0
             && self.client >> 32 != 0
@@ -121,7 +128,11 @@ impl Message {
         self.operation == op::RECEIVE_WAIT && self.state == REPORT_DEVICE_EVENT
     }
     pub fn wake_status(self, event: bool) -> isize {
-        if event && self.wants_device_event() { DEVICE_EVENT } else { crate::channel::BUSY }
+        if event && self.wants_device_event() {
+            DEVICE_EVENT
+        } else {
+            crate::channel::BUSY
+        }
     }
     pub fn request(self) -> Result<Self, ()> {
         if (self.state != 0 && !self.wants_device_event()) || self.length > MAX_PAYLOAD as u64 {

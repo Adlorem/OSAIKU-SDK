@@ -141,19 +141,34 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
     };
     let layers = gpu::video_layers();
     let page = layers.iter().flatten().next().copied();
-    let extent=(u64::from(viewport.width)<<32)|u64::from(viewport.height);
-    let fingerprint=if page.is_some(){osaiku_ui::wire_hash(wire)}else{0};
-    let mut reuse=page.is_some_and(|v|v.page_revision!=0 && v.page_revision==VIDEO_PAGE.load(Ordering::Acquire)
-        && previous==selected.device && generation==selected.generation
-        && VIDEO_SIZE.load(Ordering::Relaxed)==extent && VIDEO_THEME.load(Ordering::Relaxed)==offer.geometry.theme as u64
-        && VIDEO_WIRE.load(Ordering::Relaxed)==fingerprint);
-    VIDEO_PAGE.store(0,Ordering::Release);
-    let mut render = |reuse:bool| {
+    let extent = (u64::from(viewport.width) << 32) | u64::from(viewport.height);
+    let fingerprint = if page.is_some() {
+        osaiku_ui::wire_hash(wire)
+    } else {
+        0
+    };
+    let mut reuse = page.is_some_and(|v| {
+        v.page_revision != 0
+            && v.page_revision == VIDEO_PAGE.load(Ordering::Acquire)
+            && previous == selected.device
+            && generation == selected.generation
+            && VIDEO_SIZE.load(Ordering::Relaxed) == extent
+            && VIDEO_THEME.load(Ordering::Relaxed) == offer.geometry.theme as u64
+            && VIDEO_WIRE.load(Ordering::Relaxed) == fingerprint
+    });
+    VIDEO_PAGE.store(0, Ordering::Release);
+    let mut render = |reuse: bool| {
         gpu::call(&mut begin)?;
         let mut painter = GpuPainter::new(viewport, commands, gpu::call);
-        if let Some(v) = page { painter.page_with_video(v.page); }
-        if !reuse {scene.paint(&mut painter);}
-        for &layer in layers.iter().flatten() { painter.video(layer, reuse); }
+        if let Some(v) = page {
+            painter.page_with_video(v.page);
+        }
+        if !reuse {
+            scene.paint(&mut painter);
+        }
+        for &layer in layers.iter().flatten() {
+            painter.video(layer, reuse);
+        }
         painter.finish()?;
         let mut done = Command {
             op: 2,
@@ -177,7 +192,7 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         })
         .is_ok()
         {
-            reuse=false;
+            reuse = false;
             rendered = render(reuse);
         }
     }
@@ -208,8 +223,10 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         }
     };
     if let Some(v) = page {
-        VIDEO_WIRE.store(fingerprint,Ordering::Relaxed);VIDEO_SIZE.store(extent,Ordering::Relaxed);
-        VIDEO_THEME.store(offer.geometry.theme as u64,Ordering::Relaxed);VIDEO_PAGE.store(v.page_revision,Ordering::Release);
+        VIDEO_WIRE.store(fingerprint, Ordering::Relaxed);
+        VIDEO_SIZE.store(extent, Ordering::Relaxed);
+        VIDEO_THEME.store(offer.geometry.theme as u64, Ordering::Relaxed);
+        VIDEO_PAGE.store(v.page_revision, Ordering::Release);
     }
     let mut gpu_offer = GpuOffer {
         frame: offer,
@@ -292,13 +309,20 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
     // A fully clipped video command is omitted by the painter.
     #[cfg(target_os = "none")]
     if matches!(publication, Ok(Some(_))) {
-        let count = layers.iter().flatten().filter(|v| {
-            let clip = v.clip.intersect(viewport);
-            clip.width != 0 && clip.height != 0
-        }).count() as u32;
+        let count = layers
+            .iter()
+            .flatten()
+            .filter(|v| {
+                let clip = v.clip.intersect(viewport);
+                clip.width != 0 && clip.height != 0
+            })
+            .count() as u32;
         if count > LOGGED_VIDEO_LAYERS.load(Ordering::Relaxed) {
-            let line = if count == 2 { "sdk-gpu-video:v1;format=NV12;window_sealed=1;layers=2\n" }
-                       else { "sdk-gpu-video:v1;format=NV12;window_sealed=1\n" };
+            let line = if count == 2 {
+                "sdk-gpu-video:v1;format=NV12;window_sealed=1;layers=2\n"
+            } else {
+                "sdk-gpu-video:v1;format=NV12;window_sealed=1\n"
+            };
             if crate::log_write(line) == SYSCALL_OK {
                 LOGGED_VIDEO_LAYERS.fetch_max(count, Ordering::Relaxed);
             }
