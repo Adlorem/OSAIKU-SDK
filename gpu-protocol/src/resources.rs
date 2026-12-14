@@ -1,6 +1,12 @@
 //! Bounded software resource policy, independent of PCI ID and panel model.
 //! These are admission ceilings, not preallocated physical backing.
-pub const GEM_PAGES: usize = 69_632; // 272 MiB (includes the third scanout) across all GEM owners
+// Allow two active renderers to coexist with scanout, compositor and video.
+// The display reservation and the kernel's physical admission still apply.
+pub const GEM_PAGES: usize = 98_304; // 384 MiB shared, charged on demand
+const _: () = assert!(DMA_PAGES * 4096 <= crate::platform::DMA_BYTES as usize);
+// Extra shared capacity does not qualify additional display modes or enlarge
+// the compositor's per-owner cap.
+const COMPOSITOR_LIMIT: usize = 69_632;
 pub const CLIENT_PAGES: usize = 8192; // baseline working set of an ordinary client
 pub const MAX_PAINTER_PACKS: usize = 12;
 
@@ -41,7 +47,7 @@ pub fn compositor_pages(width: u64, height: u64, stride: u64) -> Option<usize> {
     let scanout = (stride * height).div_ceil(4096) * 4096;
     let bytes = texture * 4 + scanout * 3 + CACHE_BYTES * 2 + MESA_BYTES;
     let pages = usize::try_from(bytes.div_ceil(4096)).ok()?;
-    (pages <= GEM_PAGES).then_some(pages)
+    (pages <= COMPOSITOR_LIMIT && pages <= GEM_PAGES).then_some(pages)
 }
 /// compositord's GPU window textures and their pristine chrome copies. It
 /// evicts by LRU to stay within compositor_job::MAX_BYTES (also 64 MiB).

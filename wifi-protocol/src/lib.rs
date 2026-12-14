@@ -5,6 +5,8 @@
 use zeroize::Zeroize;
 pub mod scan;
 pub const SYSCALL: u64 = 409;
+/// Maximum lifetime of a single retained hardware-manager pass.
+pub const SESSION_PASS_MS: u64 = 500;
 pub const BYTES: usize = 640;
 pub const PAYLOAD: usize = 512;
 pub const MAX_BSS: usize = 64;
@@ -74,6 +76,9 @@ pub mod op {
     /// Kernel-authenticated network panel attaches to the service-owned boot
     /// session without changing its epoch, owner or hardware binding.
     pub const BOOT_ATTACH: u64 = 38;
+    /// Retained backend only. Revalidate the exact session AND DirectDevice
+    /// SERVICE_CHECK in one exchange. Grants no new window or DMA access.
+    pub const BACKEND_ACCESS: u64 = 39;
 }
 pub mod boot {
     pub const BEGIN: u64 = 0;
@@ -211,7 +216,7 @@ impl Message {
             || n(14) != 0
             || n(15) != 0
             || n(12) > PAYLOAD as u64
-            || !(1..=14).contains(&n(2)) && !(20..=38).contains(&n(2))
+            || !(1..=14).contains(&n(2)) && !(20..=38).contains(&n(2)) && n(2) != op::BACKEND_ACCESS
             || b[128 + n(12) as usize..].iter().any(|b| *b != 0)
         {
             return Err(error::INVALID);

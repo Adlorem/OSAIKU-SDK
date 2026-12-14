@@ -184,4 +184,5 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
 }
 
 pub mod measurement;
+pub mod playback;
 pub mod video;

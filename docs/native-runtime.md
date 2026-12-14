@@ -69,8 +69,8 @@ second copy. New application authors normally use the hosted trait instead.
 Declare `static VIEW: packaged::PackagedView = PackagedView::new()` and compile
 HTML/CSS in `build.rs`. `encode` decodes that binary template, binds literal data,
 sets valid focus state and emits bounded wire bytes. Its guarded scratch lives
-in the process image, avoiding Document-sized temporaries on the 16 KiB native
-stack. Do not submit its output after an error. This decodes a compiled binary,
+in the process image, avoiding Document-sized temporaries on the default 16 KiB
+[initial stack](application-packages.md#initial-thread-stack). Do not submit its output after an error. This decodes a compiled binary,
 not markup, during view updates; markup compilation runs only at build time.
 
 ## Following the system language
@@ -590,7 +590,7 @@ Current surface operations are restricted to the main application thread.
 
 `osaiku_ui::paint::Scene::prepare` computes into an application-owned static
 `Layout::EMPTY` workspace and borrows it with the immutable document. This avoids
-returning a multi-kilobyte layout on the 16 KiB native thread stack. `raster::rows`
+returning a multi-kilobyte layout on the default 16 KiB stack. `raster::rows`
 paints complete BGRA row bands, each at most 64 KiB, using the existing Polish
 glyph repertoire. `surface::Publication::prepare` derives clipped actions and
 labels from that same scene; material regions are explicit arguments.
@@ -689,11 +689,71 @@ with re-arm/revocation is rejected by the following transport transition.
 Decode the frozen recipe and prepare a `Scene` at the offered content extent,
 then use `SurfacePublisher::from_frame` and service scheduling/cancellation
 between its bounded steps. Keep large document/layout/metadata/band storage
-outside the application's 16 KiB stack. Sealing still requires a future broker
+outside the application's default 16 KiB stack. Sealing still requires a future broker
 completion/presentation integration; it must not call the hosted `submitted`
 callback or enable input on its own.
 
 The request binding is retained atomically with the sealed pixels and metadata.
+
+### Background CPU work and responsive windows
+
+Keep the window thread available for input, network completions and lifecycle
+requests. Return the last accepted image while work is pending. A notification
+means the window should check synchronized result storage. Publish a new view
+only if the completed result still matches the document and geometry and
+something visible changed.
+
+A process can own a static `threads::TaskPool<N>`. No application gets a pool
+automatically. `N` caps additional workers. They start on demand, use a 64 KiB
+stack each, sleep on latched events and live until process exit. They share the
+signed thread and memory budgets with the rest of the application. The kernel
+chooses CPUs. Pool workers have native SDK TLS and cannot call library code
+that requires initialization of a foreign runtime.
+
+Use `try_submit` with a static, synchronized input and a function that publishes
+its own result before returning. Completion wakes the window mailbox. A busy
+pool or rejected worker leaves responsibility for the pending task with the
+caller. Retain the newest applicable request and retry later. The same input
+can be submitted more than once, so guard mutable state and stale completions.
+
+On a **background** worker, `for_each_range` and `for_each_chunk_mut` split
+large independent spans, process a share locally and join before returning.
+The native entry thread gets an error if it tries to join a batch. Small jobs
+or insufficient worker capacity use the calling worker. Range callbacks must
+be bounded and independent of window progress. `surface::compare_pixels`
+updates an application-owned comparison bitmap inside a paint hint and
+returns the exact bounding rectangle of changed pixels. `surface::fingerprint_rows`
+computes per-row change hints in parallel. Keep a valid base for both operations.
+All presentation and sealing stays on the owning thread.
+
+### Retained application images
+
+A hosted window that already paints a bitmap can return true from
+`WindowApplication::prefer_shared_surface`. The SDK keeps two reusable
+pixel buffers and the desktop compositor can keep its GPU texture. An active
+hardware video layer still selects the native GPU renderer. A decoder which
+needs a channel before the first GPU frame can use
+`gpu_client::video::available_for_surface(width, height)` for VP9.
+When a hardware renderer is offered and its probe is still unreported,
+the SDK opens the channel and creates the first context with BEGIN followed
+by DISCARD. This submits no pixels and publishes no window frame. A negative
+probe skips setup. The kernel must confirm a qualified stream bound to the
+client before hardware decoding is available. Use `try_available_for_surface`
+to distinguish a transport error from a negative availability result.
+While the painter owns the client, the SDK can repeat a successful VP9
+availability check using a read-only kernel query for the current binding.
+This path requires a completed setup, including any private target discard.
+It leaves the painter and its scratch buffer alone. A missing qualification,
+a change of binding or an unhealthy client requires a fresh check.
+
+Return false from `poll` when the pixels and all window state are unchanged.
+`image_damage` describes changes since the last accepted frame in content
+coordinates. Return `Some(Rect::default())` for unchanged pixels, a rectangle
+covering every edit for a localized paint, or `None` to scan the entire image.
+After refusal, retain all pending damage or request a full scan. A geometry or
+recipe change invalidates the clip. The SDK repairs each buffer before sealing
+and reports changed full-width rows in up to 16 runs. It merges excess runs
+and falls back to a complete surface when the base revision is unavailable.
 `frame_request_with(handle, exchange)` returns it to the owner or admitted server,
 including after the live channel changes. Unbound legacy/geometry-only surfaces,
 foreign windows and stale handles are refused. A retained binding is evidence of
@@ -807,12 +867,23 @@ mid-frame. Other processes can run at these checkpoints and timer preemption.
 This byte budget is not a calibrated 1 ms budget or a latency qualification.
 
 `HostedRaster` owns guarded static scratch (Document, Layout, metadata and a
-64 KiB band). Never put it on the native 16 KiB stack. `publish_with` exposes
+64 KiB band). Keep it off the default 16 KiB stack. `publish_with` exposes
 the same orchestration with explicit transport/checkpoint callbacks. Invalid
 views/offers allocate no candidate; failure after BEGIN attempts one CANCEL.
 Recursive/concurrent scratch use returns Busy without waiting. A cleanup refusal
 retains the exact handle in `RasterError::Publish(PublishError::Cleanup)`;
 receipt corruption or checkpoint failure requires caller recovery.
+
+With an accepted video surface, transient GPU channel pressure can produce
+`RasterError::Deferred`. The hosted loop declines that offer, keeps the
+accepted identity and requests a fresh frame while visible. Mailbox notices
+shorten the retry delay. A timer covers paused content and missed notices.
+The delay starts at 4 ms and doubles up to 64 ms. After six deferrals another
+busy response allows software composition. A renderer failure can select it
+immediately. A `SoftwareVideo` callback that schedules a background repaint
+returns `SYSCALL_ERR_BUSY` until a complete bitmap is ready. Keep the latest
+scene available for repeated calls and release superseded layers on replacement
+or close. A refused CANCEL or a malformed receipt remains a terminal error.
 
 After SEAL the native loop submits the same recipe to the existing host and
 requires the accepted owner/window/incarnation/revision to equal the sealed
@@ -890,3 +961,36 @@ gallery. `metrics::read` checks the canonical bounded view and requested sample/
 SystemMetricsRead authorizes observation, never process control. The OS ABI reexports
 these exact definitions. Hosts must advertise implemented protocol versions before
 launch; a library version is not a substitute for compatibility negotiation.
+
+### Media RPC admission and playback diagnostics
+
+The GPU protocol allows one START and one independent picture operation
+per stream at a time. RELEASE_PICTURE, READ_PICTURE, SHOW_PICTURE,
+QUEUE_PICTURE and FLUSH_PICTURES remain ordered with respect to each other.
+Stream writes, resets and closure remain exclusive. This does not change
+wire records, ownership checks, the two-stream limit or queue capacity.
+
+A media worker can opt into `osaiku_runtime::media::retry`. Use
+`CallError::transport` for the transport result and `CallError::Status`
+for a driver status. START retries only after refusal before admission.
+The budget includes time already spent in the call. It cannot interrupt
+a pending system call. Existing callers retain their own retry policy.
+
+Applications may call `media::report(Sample)` during playback. Supply a
+nonzero epoch, media position and contiguous buffer length in milliseconds,
+dimensions, readiness (0 to 4) and cumulative decoded, presented and dropped
+frame counts. Change epoch after a seek, pause or media replacement. No
+resource identifiers, handles or URLs are accepted. Diagnostics keeps up to
+64 recent numeric observations across clients, at most four per second per
+endpoint. In `media-sample-user:v1` the kernel stamps wall time and owner.
+A positive `dt_ms` makes the interval statistics valid. Divide
+`presented_fps_x100` by 100 for application presentation FPS. Divide
+`bsp_busy_bp` by 100 for CPU0 percent only when `cpu_valid=1`.
+These observations never establish hardware presentation or decoder access.
+
+The boot-wide `media-rpc:v1` row counts START requests and replies, including
+driver EBUSY, latency to reply and responses taking at least 100 ms.
+`media-rpc-wait:v1` separates conflicts on a stream from queue or stream
+capacity refusals. Release refusals are a subset of those counts.
+`overlap_releases` counts releases admitted while START is pending.
+`release_errors` counts unsuccessful or malformed release replies.

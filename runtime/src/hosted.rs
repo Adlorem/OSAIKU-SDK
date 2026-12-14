@@ -4,6 +4,8 @@
 use crate::{compat::*, lifecycle::*, window::*};
 mod gpu;
 mod raster;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod retry;
 #[cfg(target_os = "none")]
 mod shared;
 mod surface;
@@ -14,6 +16,8 @@ pub use crate::compat::{
     DocumentEditorCommand as WindowCommand, DocumentEditorReply as WindowReply,
 };
 
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub(crate) mod delivery;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 mod native;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -88,6 +92,12 @@ pub trait WindowApplication: Sized {
     /// Called after rendering, rasterization or content submission is refused.
     /// Discard staged application state; the prior accepted view stays current.
     fn submission_refused(&mut self) {}
+    /// Keep a pre-rasterized window in the shared pixel pool. The compositor
+    /// can update its GPU texture from changed rows. Hardware video layers
+    /// still use the native GPU path. Ordinary vector UI keeps its renderer.
+    fn prefer_shared_surface(&self) -> bool {
+        false
+    }
     /// Window-local bounds of all dynamic image changes since the last
     /// accepted frame. An empty rectangle means unchanged; None requests the
     /// usual full scan. Geometry and recipe changes are checked by the SDK.

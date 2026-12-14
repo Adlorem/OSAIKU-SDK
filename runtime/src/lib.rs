@@ -32,6 +32,7 @@ pub mod ipc;
 pub mod language;
 pub mod launch;
 pub mod lifecycle;
+pub mod media;
 pub mod metrics;
 pub mod model_manager;
 pub mod native_library;

@@ -59,6 +59,8 @@ pub mod number {
     pub const THREAD_CREATE: u64 = 370;
     pub const THREAD_JOIN: u64 = 371;
     pub const THREAD_EXIT: u64 = 372;
+    pub const THREAD_SELF: u64 = 373;
+    pub const APPLICATION_PROCESSOR_COUNT: u64 = 423;
     /// Bind the ordinary application's entry-thread FS base to its static ELF
     /// storage before starting workers. Arguments are base, byte length and TCB.
     pub const THREAD_BIND_ENTRY_TLS: u64 = 424;

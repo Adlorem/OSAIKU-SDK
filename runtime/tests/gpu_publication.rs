@@ -2,10 +2,11 @@ use osaiku_runtime::{
     abi::*,
     gpu_painter::{self, Command},
     graphics::*,
-    hosted::HostedRaster,
+    hosted::{HostedRaster, RasterError},
     surface::*,
 };
 use std::sync::atomic::{AtomicU32, Ordering::*};
+static BUSY_OP: AtomicU32 = AtomicU32::new(0);
 static FAIL: AtomicU32 = AtomicU32::new(0);
 static RESETS: AtomicU32 = AtomicU32::new(0);
 static DRAWS: AtomicU32 = AtomicU32::new(0);
@@ -32,6 +33,13 @@ fn dual_video() -> gpu_painter::VideoLayers {
 unsafe extern "C" fn dispatch(c: *mut Command) -> i32 {
     DRAWS.fetch_add(1, Relaxed);
     let c = unsafe { &mut *c };
+    if BUSY_OP.compare_exchange(c.op, 0, Relaxed, Relaxed).is_ok() {
+        return if c.op == 7 {
+            gpu_painter::CLIENT_CONTENDED as i32
+        } else {
+            gpu_painter::CHANNEL_BUSY as i32
+        };
+    }
     if c.op == 9 {
         let batch = unsafe {
             std::slice::from_raw_parts(
@@ -107,6 +115,7 @@ fn sdk_gpu_revision_atomicity_context_recreation_and_explicit_cpu_recovery() {
             });
         }
         if phase == 2 {
+            video_backpressure(&wire);
             gpu_painter::install_video_provider(|| None, || Ok(None));
             FAIL.store(1, Relaxed);
         }
@@ -195,4 +204,73 @@ fn sdk_gpu_revision_atomicity_context_recreation_and_explicit_cpu_recovery() {
             assert!(!operations.contains(&BEGIN_GPU));
         }
     }
+}
+
+// Run in the same process-wide renderer session after a successful video page.
+// No CPU callback, stale handle, reset or synchronous spin is allowed on busy.
+fn video_backpressure(wire: &[u8]) {
+    let raster = Box::new(HostedRaster::new());
+    let mut revision = 1;
+    let mut draw = |op, busy, permission| {
+        revision += 1;
+        let mut frame = offer();
+        frame.request.revision = revision;
+        frame.request.request_id = revision;
+        let mut operations = Vec::new();
+        BUSY_OP.store(op, Relaxed);
+        let result = raster.publish_with(
+            frame,
+            wire,
+            |req, data, receipt| {
+                operations.push(req.operation);
+                if req.operation == busy {
+                    return SYSCALL_ERR_BUSY;
+                }
+                receipt.handle = req.handle;
+                receipt.epoch = req.handle.target.epoch;
+                match req.operation {
+                    NEGOTIATE => {
+                        let query = data.as_mut_ptr().cast::<Negotiation>();
+                        let q = unsafe { query.read_unaligned() };
+                        let devices = [Device {
+                            id: 1,
+                            generation: if op == 8 { 2 } else { 1 },
+                            integrated: true,
+                            capabilities: capability::UI,
+                            presentation_device: 1,
+                        }];
+                        let selected = q.resolve(if permission { &devices } else { &[] }).unwrap();
+                        unsafe { query.write_unaligned(selected) };
+                        *receipt = Receipt::default();
+                    }
+                    BEGIN_GPU => receipt.handle.serial = 9,
+                    SEAL | CANCEL => assert_eq!(req.handle.revision, revision),
+                    _ => panic!("unexpected software upload"),
+                }
+                SYSCALL_OK
+            },
+            || panic!("busy video must leave the transaction"),
+        );
+        assert_eq!(BUSY_OP.load(Relaxed), 0);
+        if op != 0 || busy != 0 || !permission {
+            assert_eq!(result, Err(RasterError::Deferred));
+            assert_eq!(operations.contains(&CANCEL), busy == SEAL);
+            assert!(operations.iter().filter(|&&id| id == busy).count() <= 1);
+        } else {
+            assert_eq!(result.unwrap().revision, revision);
+            assert_eq!(operations, [NEGOTIATE, BEGIN_GPU, SEAL]);
+        }
+    };
+    draw(1, 0, true); // BEGIN
+    draw(7, 0, true); // prior DISCARD still pending
+    draw(9, 0, true); // command batch
+    draw(2, 0, true); // DONE
+    draw(8, 0, true); // contended reset must restore the previous generation
+    draw(0, NEGOTIATE, true);
+    draw(0, BEGIN_GPU, true);
+    draw(0, SEAL, true);
+    draw(0, 0, true);
+    gpu_painter::install_video_layers_provider(dual_video, || Err(SYSCALL_ERR_BUSY));
+    draw(0, 0, false); // asynchronous CPU repaint has no pixels to submit yet
+    VIDEO_DRAWS.lock().unwrap().clear();
 }

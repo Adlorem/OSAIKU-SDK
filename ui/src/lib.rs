@@ -228,7 +228,9 @@ pub mod state {
     pub const DISABLED: u8 = 2;
     pub const SELECTED: u8 = 4;
     pub const FOCUSED: u8 = 8;
-    pub const ALL: u8 = 15;
+    /// Opt in to passive pointer tracking on an actionable image.
+    pub const TRACK_POINTER: u8 = 16;
+    pub const ALL: u8 = 15 | TRACK_POINTER;
 }
 
 /// Percent widths are encoded as negative percentages; i16::MAX is auto.
@@ -543,6 +545,7 @@ impl Document {
                 || self.nodes[..i].iter().any(|p| p.id == n.id)
                 || !n.role.matches(n.kind)
                 || n.state & !state::ALL != 0
+                || (n.state & state::TRACK_POINTER != 0 && (n.kind != Kind::Icon || n.action == 0))
                 || !style_valid(&n.style)
                 || !style_valid(&n.narrow)
                 || n.breakpoint > 4096

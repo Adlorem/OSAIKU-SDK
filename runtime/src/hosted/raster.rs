@@ -24,12 +24,14 @@ struct Scratch {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RasterError {
+    /// No new surface. Keep the accepted frame and request a fresh offer later.
+    Deferred,
     View(Error),
     Publish(PublishError),
     Checkpoint(isize),
 }
 
-/// Declare as a static: the scratch does not fit the native 16 KiB stack.
+/// Declare as a static. The scratch exceeds the default 16 KiB stack.
 /// Guarded access spans decoding, layout and publication, including yields.
 /// References never escape; recursive/concurrent use refuses without waiting.
 pub struct HostedRaster {
@@ -119,7 +121,7 @@ impl HostedRaster {
         exchange: impl FnMut(&Request, &mut [u8], &mut Receipt) -> isize,
         checkpoint: impl FnMut() -> Result<(), isize>,
     ) -> Result<Handle, RasterError> {
-        self.publish_with_damage(offer, wire, images, None, exchange, checkpoint)
+        self.publish_with_damage(offer, wire, images, None, false, true, exchange, checkpoint)
     }
 
     pub(super) fn publish_with_damage(
@@ -128,6 +130,8 @@ impl HostedRaster {
         wire: &[u8],
         images: &'static [osaiku_ui::image::ImageSet],
         _damage: Option<Rect>,
+        prefer_shared: bool,
+        defer_video: bool,
         mut exchange: impl FnMut(&Request, &mut [u8], &mut Receipt) -> isize,
         mut checkpoint: impl FnMut() -> Result<(), isize>,
     ) -> Result<Handle, RasterError> {
@@ -171,6 +175,8 @@ impl HostedRaster {
             &scene,
             offer,
             wire,
+            prefer_shared,
+            defer_video,
             &mut scratch.metadata,
             &mut scratch.gpu_commands,
             &mut exchange,
@@ -180,9 +186,13 @@ impl HostedRaster {
             return Ok(handle);
         }
         // Materialize the exceptional software frame before the CPU painter reads its pixels.
-        let scene = match crate::gpu_painter::software_video().map_err(RasterError::Checkpoint)? {
-            Some(images) => scene.with_images(images),
-            None => scene,
+        // The application's image hint does not cover a picture composited
+        // after the hint was computed. Compare all rows on this transition.
+        let (scene, _damage) = match crate::gpu_painter::software_video() {
+            Ok(Some(images)) => (scene.with_images(images), None),
+            Ok(None) => (scene, _damage),
+            Err(SYSCALL_ERR_BUSY) => return Err(RasterError::Deferred),
+            Err(code) => return Err(RasterError::Checkpoint(code)),
         };
         #[cfg(target_os = "none")]
         return super::shared::publish(

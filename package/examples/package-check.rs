@@ -89,6 +89,12 @@ fn run() -> Result<(), String> {
                 }
             } else {
                 println!("category={}", package.manifest().category_name());
+                if let Some(bytes) = package.manifest().stack_bytes() {
+                    println!("stack_bytes={bytes}");
+                }
+                if let Some(bytes) = package.manifest().private_data_bytes() {
+                    println!("private_data_bytes={bytes}");
+                }
             }
             if command == "verify" || command == "verify-driver" {
                 let policy_bytes = read(arg(2)?, policy::MAX_BYTES as u64)?;

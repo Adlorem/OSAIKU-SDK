@@ -1,4 +1,4 @@
-//! Atomic small private files. The kernel resolves the caller's live package
+//! Atomic private files. The kernel resolves the caller's live package
 //! lease; no publisher, path, Context or capability supplied here grants access.
 pub const SYSCALL: u64 = 396;
 pub const VERSION: u64 = 1;
@@ -7,6 +7,13 @@ pub const READ: u64 = 1;
 pub const REPLACE: u64 = 2;
 /// NATIVE_LIBRARY v1, open a signed ordinary package component by its exact name.
 pub const OPEN_LIBRARY: u64 = 3;
+/// PRIVATE_DATA 1.1. Full blocks are unpublished until the final short or full
+/// block. A lease has one staging area, keyed by sequence and name.
+pub const STAGE: u64 = 4;
+pub const PUBLISH: u64 = 5;
+pub const DISCARD: u64 = 6;
+pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_FILES: usize = 64;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Request {
@@ -46,10 +53,26 @@ impl Request {
             && self.length <= CAPACITY as u64
             && match self.operation {
                 READ => {
-                    self.length != 0 && self.offset <= 65536 && self.bytes.iter().all(|b| *b == 0)
+                    self.length != 0
+                        && self.offset <= MAX_FILE_BYTES as u64
+                        && self.bytes.iter().all(|b| *b == 0)
                 }
                 OPEN_LIBRARY => {
                     self.length == 16 && self.offset == 0 && self.bytes.iter().all(|b| *b == 0)
+                }
+                STAGE | PUBLISH => {
+                    self.offset % CAPACITY as u64 == 0
+                        && self.offset <= (MAX_FILE_BYTES - CAPACITY) as u64
+                        && self.bytes[self.length as usize..].iter().all(|b| *b == 0)
+                        && if self.operation == STAGE {
+                            self.length == CAPACITY as u64
+                                && self.offset + self.length < MAX_FILE_BYTES as u64
+                        } else {
+                            self.offset != 0 && self.length != 0
+                        }
+                }
+                DISCARD => {
+                    self.offset == 0 && self.length == 0 && self.bytes.iter().all(|b| *b == 0)
                 }
                 REPLACE => {
                     self.offset == 0 && self.bytes[self.length as usize..].iter().all(|b| *b == 0)
@@ -90,6 +113,66 @@ impl Reply {
             && self.bytes[self.length as usize..].iter().all(|b| *b == 0)
     }
 }
+/// Serialize calls on the same application instance. A sequence identifies
+/// the whole replacement. Failed staging never publishes a file prefix.
+pub fn replace_with(
+    sequence: u64,
+    name: &[u8],
+    bytes: &[u8],
+    mut send: impl FnMut(&Request) -> Result<Reply, isize>,
+) -> Result<(), u64> {
+    use crate::packages::status;
+    if bytes.len() > MAX_FILE_BYTES || name.len() >= 64 {
+        return Err(status::FAILED);
+    }
+    let mut r = Request {
+        sequence,
+        operation: REPLACE,
+        ..Request::EMPTY
+    };
+    r.name[..name.len()].copy_from_slice(name);
+    if !r.canonical() {
+        return Err(status::FAILED);
+    }
+    for (i, chunk) in bytes.chunks(CAPACITY).enumerate() {
+        r.offset = (i * CAPACITY) as u64;
+        r.operation = if bytes.len() <= CAPACITY {
+            REPLACE
+        } else if (i + 1) * CAPACITY < bytes.len() {
+            STAGE
+        } else {
+            PUBLISH
+        };
+        r.length = chunk.len() as u64;
+        r.bytes[..chunk.len()].copy_from_slice(chunk);
+        r.bytes[chunk.len()..].fill(0);
+        let status = send(&r)
+            .ok()
+            .filter(|reply| reply.valid_for(&r))
+            .map_or(status::FAILED, |reply| reply.status);
+        if status != status::OK {
+            if bytes.len() > CAPACITY {
+                r.operation = DISCARD;
+                r.offset = 0;
+                r.length = 0;
+                r.bytes.fill(0);
+                let _ = send(&r);
+            }
+            return Err(status);
+        }
+    }
+    if bytes.is_empty() {
+        let reply = send(&r).map_err(|_| status::FAILED)?;
+        if !reply.valid_for(&r) {
+            return Err(status::FAILED);
+        }
+        if reply.status != status::OK {
+            return Err(reply.status);
+        }
+    }
+    Ok(())
+}
+
 pub fn exchange_with(
     request: &Request,
     mut exchange: impl FnMut(&Request, &mut Reply) -> isize,

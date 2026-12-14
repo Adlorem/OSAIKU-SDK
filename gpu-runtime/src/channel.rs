@@ -20,6 +20,20 @@ pub fn vp9_probe(transport: &mut impl Transport) -> Result<wire::Vp9Probe, isize
     }
     wire::Vp9Probe::try_from(value).map_err(|_| -5)
 }
+/// Only the kernel can confirm that this client has a bound, qualified stream.
+pub fn vp9_stream(transport: &mut impl Transport) -> Result<bool, isize> {
+    let request = Message::new(op::VIDEO_STREAM);
+    let reply = transport.exchange(request, &mut [])?;
+    let mut available = request;
+    available.args[0] = 1;
+    if reply == available {
+        Ok(true)
+    } else if reply == request {
+        Ok(false)
+    } else {
+        Err(-5)
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offer {
     pub device: u64,
@@ -179,6 +193,18 @@ impl<T: Transport> Channel<T> {
     }
     pub fn healthy(&self) -> bool {
         !self.failed
+    }
+    pub fn vp9_probe(&mut self) -> Result<wire::Vp9Probe, isize> {
+        if self.failed {
+            return Err(-5);
+        }
+        vp9_probe(&mut self.transport)
+    }
+    pub fn vp9_stream(&mut self) -> Result<bool, isize> {
+        if self.failed {
+            return Err(-5);
+        }
+        vp9_stream(&mut self.transport)
     }
     fn bad<R>(&mut self) -> Result<R, isize> {
         self.failed = true;

@@ -190,7 +190,7 @@ bytes, and the envelope additionally covers all padding.
 
 | Manifest offset | Field |
 | --- | --- |
-| 0 / 8 / 12 | `OSAMNF01`, u32 manifest version 1 or 2, u32 metadata size |
+| 0 / 8 / 12 | `OSAMNF01`, u32 manifest version 1 through 4, u32 metadata size |
 | 16 / 24 | u64 monotonic release / requested permission bits |
 | 32 / 40 | u64 memory budget / I/O budget |
 | 48 / 50 / 52 | u16 threads (1–63 for applications, 1–16 for drivers), instances (1–64), surfaces (0–16) |
@@ -198,17 +198,21 @@ bytes, and the envelope additionally covers all padding.
 | 60 / 62 | u16 compatibility length / component count |
 | 64 / 192 | 128-byte ID / 128-byte display name |
 | 320 / 384 | 64-byte version label / 64-byte SDK label |
-| 448 / 450–511 | v2: u16 category / zero; v1: all bytes 448–511 zero |
+| 448 | v2–v4 u16 category. In v1 bytes 448–511 are zero. |
+| 450–455 | v4 byte 450 is 1 for an explicit private data budget, 0 for the platform default. All remaining bytes and earlier versions use zeros. |
+| 456–463 | u64 private data budget for v3 or v4 with byte 450 set, otherwise zero. |
+| 464–511 | v4 u32 initial stack size in bytes at 464 followed by 44 zeros. Earlier versions use zeros throughout. |
 
-Manifest v2 category numbers are 0 Other, 1 System, 2 Utilities, 3 Office,
+Manifest v2–v4 category numbers are 0 Other, 1 System, 2 Utilities, 3 Office,
 4 Graphics, 5 Multimedia, 6 Internet, 7 Games, 8 Development, 9 Education.
 All other numbers, unknown manifest versions and nonzero reserved bytes are
-rejected. The packer emits v2 when the TOML explicitly declares a category;
-omitting it retains canonical v1 encoding and the existing known-answer vectors.
+rejected. The packer emits v4 for `stack_bytes`, v3 for `private_data_bytes`
+alone or with a category, v2 for a category alone and v1 when all are omitted.
+The v1–v3 encodings and existing known-answer vectors remain unchanged.
 The signed envelope and component format remain v1; a category change alters
 signed metadata and therefore the complete package digest.
 
-Memory requests are 4096 through 65,535 × 4096 bytes; I/O requests are 1 through
+Application memory requests are 4096 through 4,294,967,295 × 4096 bytes. I/O requests are 1 through
 16 MiB. Native entry has no surface or window dimensions; window entry requires
 at least one surface and dimensions 64–4096. Requests never override host policy.
 Permission bits 0–3 are selected-file read, selected-file write, desktop
@@ -316,16 +320,62 @@ Private data has a separate client described below. `OUTCOME` also recognizes `D
 separately approved data purge was committed; pinned running revisions can
 delay physical reclamation.
 
+## Initial thread stack
+
+The optional integer `stack_bytes` in `[package]` sets the initial application
+thread stack. For example, `stack_bytes = 262144` requests 256 KiB. Choose a
+multiple of 4096 from 16384 through 1048576. Omitting the field preserves the
+16 KiB default. Worker stacks, document handlers and driver packages retain
+their own policies. The kernel charges the stack within `memory_bytes` along
+with the image and other process allocations. Launch fails if the total exceeds
+the admitted budget.
+
+The packer adds mandatory PROCESS_CONTEXT 1.1 when missing. An existing
+`{ id = 1, major = 1 }` entry needs `minor = 1` or later in major 1.
+Install a compatible kernel before deploying v4 packages. The signed private
+storage declaration is independent of the stack. Omitting it preserves the
+4 MiB default even with a custom stack. An explicit zero requests zero bytes.
+
 ## Private application data (A5)
 
+Each installed application has **4 MiB (4,194,304 bytes)** by default.
+To request a different aggregate limit, set `private_data_bytes` in the
+`[package]` table of the application TOML. For example, Nautilus requests
+128 MiB with `private_data_bytes = 134217728`. The value is an integer from
+0 to 268435456 bytes (256 MiB). Only applications can declare it. The packer
+adds the mandatory PRIVATE_DATA protocol 7 version 1.1 if absent. An explicit
+protocol entry must be mandatory and compatible with 1.1 or later in major 1.
+Applications using larger files with the default quota should explicitly
+require `{ id = 7, major = 1, minor = 1 }` under `compatibility.protocols`.
+
+Instances share the publisher and application ID's private directory, up to 64
+names and 4 MiB per file. The signed limit counts file contents across the
+directory, separately from RAM and I/O budgets. Installation checks the
+reservation against the installed package store's 1 GiB budget. No empty
+disk space is written up front. Each running version keeps its signed write
+limit. Reducing the limit preserves files and allows them to be truncated.
+The highest reservation remains charged until data purge and collection of
+any pinned versions. A zero-byte budget allows no new payload bytes.
+
 `osaiku_runtime::private_data` uses syscall 396 and `exchange` on the native
-target (`exchange_with` for transports/tests). `READ` returns up to 4096 bytes
-at an offset; `REPLACE` atomically replaces a small file with up to 4096 bytes,
-including an empty file. It is not a streaming append interface. Names contain
-1–63 ASCII letters, digits, dots, underscores or hyphens; `.` and `..`, paths,
-drive names and nonzero padding are rejected. Initialize records with `EMPTY`.
-The compatibility requirement is `protocol::PRIVATE_DATA` (7), version 1.0.
-Request and reply records are exactly 4200 and 4128 bytes respectively.
+target (`exchange_with` for transports/tests). Version 1.0 supports `READ` of
+up to 4096 bytes at an offset and atomic `REPLACE` of up to 4096 bytes,
+including an empty file. Names contain 1–63 ASCII letters, digits, dots,
+underscores or hyphens. The kernel rejects `.`, `..`, paths, drive names and
+nonzero padding. Initialize records with `EMPTY`. Request and reply records
+remain exactly 4200 and 4128 bytes respectively.
+
+With protocol 1.1 use `private_data::replace_with(sequence, name, bytes,
+private_data::exchange)`. Serialize replacements per instance and use a new
+nonzero sequence for each file. For larger writes `STAGE` sends consecutive
+4096-byte blocks starting at zero. `PUBLISH` supplies the last 1–4096 bytes
+and atomically replaces the file. The lease, name, sequence and offsets must
+match throughout. `DISCARD`, a new initial block or lease retirement releases
+an unfinished write. After 30 seconds without an accepted block, the kernel
+can reclaim an unfinished write. A late continuation returns `STALE`. Restart
+the replacement at offset zero with a fresh sequence. Each live lease has
+space for its first block within the staging budget. Additional blocks use
+shared capacity and may return `BUSY`. A partial replacement is never readable.
 
 The request names neither a publisher nor a realm, endpoint or launch Context.
 The kernel resolves the actual calling process, its current policy authority

@@ -1,4 +1,4 @@
-//! Copied Ethernet frames in the two CPU-only Wi-Fi exchange pages.
+//! Copied Ethernet frames in the negotiated CPU-only Wi-Fi exchange pages.
 use crate::{
     direct::{Message, MAX_BATCH, PAGE},
     Error,
@@ -85,6 +85,9 @@ impl Batch {
         }
     }
     pub fn read_reply(m: &Message, kind: u64) -> Result<Self, Error> {
+        Self::read_reply_bounded(m, kind, PAGE as usize)
+    }
+    pub fn read_reply_bounded(m: &Message, kind: u64, rx_bytes: usize) -> Result<Self, Error> {
         let n = usize::from(m.data[0]);
         if !matches!(kind, RX | DONE)
             || n > MAX_BATCH
@@ -109,7 +112,7 @@ impl Batch {
             bytes += u64::from(f.length);
             batch.push(f)?;
         }
-        if kind == RX && bytes > PAGE {
+        if kind == RX && bytes > (rx_bytes as u64).min(crate::direct::BATCH_COPY_BYTES - PAGE) {
             return Err(Error::Size);
         }
         Ok(batch)

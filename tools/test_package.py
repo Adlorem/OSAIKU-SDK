@@ -82,6 +82,80 @@ url = "https://packages.example/hello.osapp"
         self.repository()
         self.assertEqual((self.root / "index.osaidx").read_bytes(), bytes.fromhex((VECTORS / "repository.hex").read_text()))
 
+    def test_signed_initial_stack(self):
+        for size in (16384, 20480, 1048576, 0, 12288, 16385, 1052672, True, 16384.0):
+            manifest = self.manifest.replace("[package]", f"[package]\nstack_bytes = {str(size).lower()}")
+            (self.root / "app.toml").write_text(manifest)
+            ok = type(size) is int and 16384 <= size <= 1048576 and size % 4096 == 0
+            name = f"stack-{size}.app"
+            self.run_tool("pack", "app.toml", "--key", "private", "--output", name, ok=ok)
+            if ok:
+                report = self.run_tool("inspect", name).stdout
+                self.assertIn(f"stack_bytes={size}", report)
+                self.assertNotIn("private_data_bytes=", report)
+        manifest = self.manifest.replace("[package]", "[package]\nstack_bytes = 262144")
+        for bad in (manifest.replace("1048576", "131072"),
+                    manifest + "protocols = [{id = 1, major = 1}]\n",
+                    manifest + "protocols = [{id = 1, major = 1, minor = 1, optional = true}]\n"):
+            (self.root / "app.toml").write_text(bad)
+            self.run_tool("pack", "app.toml", "--key", "private", "--output", "invalid.app", ok=False)
+        (self.root / "app.toml").write_text(manifest.replace("[package]", "[package]\nprivate_data_bytes = 0"))
+        self.pack()
+        self.approve()
+        report = self.run_tool("verify", "app.osapp", "--policy", "policy").stdout
+        self.assertIn("stack_bytes=262144", report)
+        self.assertIn("private_data_bytes=0", report)
+        original = (self.root / "app.osapp").read_bytes()
+        for offset, value in ((450, 2), (451, 1), (464, 1), (466, 0), (466, 17), (468, 1),
+                              (511, 1), (512 + 32 + 6, 0), (512 + 32 + 16 + 6, 0), (466, 8)):
+            data = bytearray(original)
+            data[192 + offset] = value
+            data[64:96] = hashlib.sha256(data[192:]).digest()
+            tampered = offset == 466 and value == 8
+            if not tampered:
+                data[128:192] = self.key.sign(b"OSAIKU/application-package/v1\\0" + data[:128])
+            (self.root / "bad.app").write_bytes(data)
+            if tampered:
+                self.run_tool("verify", "bad.app", "--policy", "policy", ok=False)
+            else:
+                self.run_tool("inspect", "bad.app", ok=False)
+
+    def test_signed_private_budget_and_protocol(self):
+        for budget in (0, 12345, 268435456, -1, 268435457, True, 2.5):
+            manifest = self.manifest.replace("[package]", f"[package]\nprivate_data_bytes = {str(budget).lower()}")
+            (self.root / "app.toml").write_text(manifest)
+            ok = type(budget) is int and 0 <= budget <= 268435456
+            name = f"budget-{budget}.app"
+            self.run_tool("pack", "app.toml", "--key", "private", "--output", name, ok=ok)
+            if ok:
+                self.assertIn(f"private_data_bytes={budget}", self.run_tool("inspect", name).stdout)
+        for protocol in ("major = 1", "major = 1, minor = 1, optional = true"):
+            manifest = self.manifest.replace("[package]", "[package]\nprivate_data_bytes = 10000")
+            (self.root / "app.toml").write_text(manifest + f"protocols = [{{id = 7, {protocol}}}]\n")
+            self.run_tool("pack", "app.toml", "--key", "private", "--output", "bad.app", ok=False)
+
+    def test_budget_is_authenticated_and_v3_padding_is_reserved(self):
+        manifest = self.manifest.replace("[package]", "[package]\ncategory = \"internet\"\nprivate_data_bytes = 8388608")
+        (self.root / "app.toml").write_text(manifest)
+        self.pack()
+        self.approve()
+        report = self.run_tool("verify", "app.osapp", "--policy", "policy").stdout
+        self.assertIn("private_data_bytes=8388608", report)
+        self.assertIn("category=internet", report)
+        original = (self.root / "app.osapp").read_bytes()
+        for offset in (450, 455, 456, 464, 511):
+            data = bytearray(original)
+            data[192 + offset] ^= 1
+            data[64:96] = hashlib.sha256(data[192:]).digest()
+            if offset == 456:
+                # The altered limit is legal but no longer covered by the signature.
+                (self.root / "bad.app").write_bytes(data)
+                self.run_tool("verify", "bad.app", "--policy", "policy", ok=False)
+            else:
+                data[128:192] = self.key.sign(b"OSAIKU/application-package/v1\0" + data[:128])
+                (self.root / "bad.app").write_bytes(data)
+                self.run_tool("inspect", "bad.app", ok=False)
+
     def test_signed_category_and_unknown_category_refusal(self):
         manifest = self.manifest.replace('[package]', '[package]\ncategory = "office"')
         (self.root / "app.toml").write_text(manifest)

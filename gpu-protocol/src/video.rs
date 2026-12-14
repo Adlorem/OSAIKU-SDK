@@ -5,6 +5,8 @@ pub const HEADER: usize = 64;
 pub const CHUNK: usize = super::backend::MAX_PAYLOAD - HEADER;
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 pub const STREAMS: usize = 2;
+/// Maximum live picture leases on a backend, including closed streams.
+pub const PICTURE_LEASES: usize = 64;
 pub const MAX_WIDTH: u32 = 1920;
 pub const MAX_HEIGHT: u32 = 1088;
 /// OPEN selects one of these driver-owned pipelines. AVC WRITE carries one
@@ -46,6 +48,22 @@ pub mod op {
     /// Forget queued pictures: later imports use the window's own picture.
     pub const FLUSH_PICTURES: u32 = 14;
 }
+/// A START may wait for a free destination. Access to an already returned
+/// picture must be able to finish in the meantime. Only one such request
+/// may accompany a START. All stream mutations (including RESET and CLOSE)
+/// remain exclusive, and picture operations stay ordered with each other.
+/// Callers still have to validate the full Record and authenticate its owner.
+pub const fn may_overlap(a: u32, b: u32) -> bool {
+    use op::*;
+    const fn picture(op: u32) -> bool {
+        matches!(
+            op,
+            RELEASE_PICTURE | READ_PICTURE | SHOW_PICTURE | QUEUE_PICTURE | FLUSH_PICTURES
+        )
+    }
+    (a == START && picture(b)) || (b == START && picture(a))
+}
+
 /// The compositor begins a movie scene this long before the display refresh
 /// that shows it.
 pub const QUEUE_LEAD_MS: u64 = 28;

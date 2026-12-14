@@ -92,3 +92,68 @@ fn replies_reject_cross_sequence_oversize_error_payload_and_nonzero_tail() {
     };
     assert!(!reply.valid_for(&replacement));
 }
+
+#[test]
+fn segmented_replacement_checks_boundaries_and_discards_failed_prefix() {
+    for size in [0, 1, CAPACITY, CAPACITY + 1, 2 * CAPACITY, MAX_FILE_BYTES] {
+        let bytes = vec![87; size];
+        let mut received = Vec::new();
+        replace_with(42, b"cache", &bytes, |r| {
+            assert!(r.canonical());
+            assert_eq!(r.offset as usize, received.len());
+            assert_eq!(r.sequence, 42);
+            received.extend_from_slice(&r.bytes[..r.length as usize]);
+            assert_eq!(
+                r.operation,
+                if size <= CAPACITY {
+                    REPLACE
+                } else if received.len() == size {
+                    PUBLISH
+                } else {
+                    STAGE
+                }
+            );
+            Ok(Reply {
+                sequence: r.sequence,
+                status: status::OK,
+                ..Reply::EMPTY
+            })
+        })
+        .unwrap();
+        assert_eq!(received, bytes);
+    }
+    let mut ops = Vec::new();
+    assert_eq!(
+        replace_with(45, b"cache", &[1; CAPACITY + 2], |r| {
+            assert!(r.canonical());
+            ops.push(r.operation);
+            Ok(Reply {
+                sequence: r.sequence,
+                status: if r.operation == PUBLISH {
+                    status::DENIED
+                } else {
+                    status::OK
+                },
+                ..Reply::EMPTY
+            })
+        }),
+        Err(status::DENIED)
+    );
+    assert_eq!(ops, [STAGE, PUBLISH, DISCARD]);
+    assert!(replace_with(
+        1,
+        b"cache",
+        &vec![0; MAX_FILE_BYTES + 1],
+        |_| unreachable!()
+    )
+    .is_err());
+    let mut r = read();
+    r.operation = STAGE;
+    r.length = CAPACITY as u64;
+    r.offset = MAX_FILE_BYTES as u64 - r.length;
+    assert!(!r.canonical());
+    r.operation = PUBLISH;
+    assert!(r.canonical());
+    r.offset -= 1;
+    assert!(!r.canonical());
+}

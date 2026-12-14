@@ -144,14 +144,40 @@ def gpu_contract(g):
     return out
 
 
+def require_1_1(requirements, ident, field, name):
+    protocols = requirements.get("protocols", [])
+    matches = [record for record in protocols if record["id"] == ident]
+    if not matches:
+        return dict(requirements, protocols=[*protocols, {"id": ident, "major": 1, "minor": 1}])
+    if (len(matches) != 1 or matches[0]["major"] != 1 or matches[0].get("minor", 0) < 1
+            or matches[0].get("optional", False)):
+        raise ValueError(f"{field} requires mandatory {name} 1.1 or later in major 1")
+    return requirements
+
+
 def pack(config, base, key, driver=False):
     fields(config, ("package", "compatibility", "resources", "driver", "matches", "dependencies", "gpu") if driver else ("package", "compatibility", "resources"), ("package", "compatibility", "driver", "matches") if driver else ("package", "compatibility"))
     gpu = config.get("gpu") if driver else None
     p = config["package"]
     fields(p, ("id", "name", "version", "sdk", "release", "epoch", "executable", "permissions",
-               "memory_bytes", "io_bytes", "threads", "instances", "surfaces", "entry", "width", "height", "category"),
+               "memory_bytes", "io_bytes", "private_data_bytes", "stack_bytes", "threads", "instances", "surfaces", "entry", "width", "height", "category"),
            ("id", "name", "version", "release", "epoch", "memory_bytes") + (() if gpu is not None else ("executable",)))
-    compat = compatibility(config["compatibility"])
+    requirements = config["compatibility"]
+    version = 2 if "category" in p else 1
+    if "private_data_bytes" in p:
+        budget = p["private_data_bytes"]
+        if driver or type(budget) is not int or not 0 <= budget <= 256 * 1024 * 1024:
+            raise ValueError("private_data_bytes must be an application budget from 0 to 268435456")
+        version = 3
+        requirements = require_1_1(requirements, 7, "private_data_bytes", "PRIVATE_DATA")
+    if "stack_bytes" in p:
+        stack = p["stack_bytes"]
+        if (driver or type(stack) is not int or not 16384 <= stack <= 1048576
+                or stack % 4096 or stack > p["memory_bytes"]):
+            raise ValueError("stack_bytes must fit application RAM and be 16 KiB to 1 MiB in 4096-byte pages")
+        version = 4
+        requirements = require_1_1(requirements, 1, "stack_bytes", "PROCESS_CONTEXT")
+    compat = compatibility(requirements)
     resources = config.get("resources", [])
     if len(resources) > 128:
         raise ValueError("too many resources")
@@ -213,7 +239,7 @@ def pack(config, base, key, driver=False):
                   "internet", "games", "development", "education")
     category = categories.index(p.get("category", "other"))
     keyed = driver and config["driver"].get("include_public_key", False)
-    struct.pack_into("<8sIIQQQQHHHHHHHH", metadata, 0, b"OSADMF01" if driver else b"OSAMNF01", (3 if keyed else (2 if gpu is not None else 1)) if driver else (2 if "category" in p else 1), metadata_size,
+    struct.pack_into("<8sIIQQQQHHHHHHHH", metadata, 0, b"OSADMF01" if driver else b"OSAMNF01", (3 if keyed else (2 if gpu is not None else 1)) if driver else version, metadata_size,
                      p["release"], p.get("permissions", 0), p["memory_bytes"], p.get("io_bytes", 65536),
                      p.get("threads", 1), p.get("instances", 1), p.get("surfaces", 0), entry,
                      p.get("width", 0), p.get("height", 0), len(compat), len(components))
@@ -222,6 +248,11 @@ def pack(config, base, key, driver=False):
     metadata[320:384] = fixed(p["version"], 64)
     metadata[384:448] = fixed(p.get("sdk", "0.1.0"), 64)
     struct.pack_into("<H", metadata, 448, category)
+    if not driver and version == 4:
+        metadata[450] = int("private_data_bytes" in p)
+        struct.pack_into("<I", metadata, 464, p["stack_bytes"])
+    if "private_data_bytes" in p:
+        struct.pack_into("<Q", metadata, 456, p["private_data_bytes"])
     if driver:
         if entry != 1 or category != 0 or any(k == 3 for k, _, _ in components):
             raise ValueError("driver packages have no window or icon")

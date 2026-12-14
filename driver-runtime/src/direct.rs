@@ -15,6 +15,7 @@ pub struct DirectDevice {
     profile: Profile,
     event: u64,
     iova: u64,
+    copy_bytes: u64,
     mapped: bool,
     closed: bool,
 }
@@ -26,6 +27,7 @@ pub struct HardwareMapping {
     dma: u64,
     copy: u64,
     iova: u64,
+    copy_bytes: u64,
 }
 impl HardwareMapping {
     /// # Safety
@@ -41,6 +43,13 @@ impl HardwareMapping {
             return Err(Error::Range);
         }
         let profile = Profile::decode(&receipt.data)?;
+        let copy_bytes = if receipt.connection == 0 {
+            COPY_PAGES * PAGE
+        } else if receipt.endpoint != 0 && batch_copy(&profile, receipt.connection) {
+            BATCH_COPY_BYTES
+        } else {
+            return Err(Error::Reserved);
+        };
         let slot = (receipt.offset - MMIO_START) / 0x100000;
         if profile.service_dma && slot >= DMA_WINDOW_BYTES / SERVICE_SLOT_BYTES {
             return Err(Error::Range);
@@ -67,6 +76,7 @@ impl HardwareMapping {
             base: receipt.offset,
             dma: receipt.sequence,
             copy: receipt.endpoint,
+            copy_bytes,
             iova: receipt.length,
         })
     }
@@ -79,10 +89,10 @@ impl HardwareMapping {
     fn bytes(&self, dma: bool, offset: usize, bytes: usize) -> Result<u64, Error> {
         let base = if dma { self.dma } else { self.copy };
         let limit = if dma {
-            self.profile.dma_pages
+            self.profile.dma_pages * PAGE
         } else {
-            COPY_PAGES
-        } * PAGE;
+            self.copy_bytes
+        };
         if !self.profile.service_dma
             || base == 0
             || offset
@@ -139,13 +149,16 @@ impl HardwareMapping {
         }
         Ok(())
     }
+    pub fn copy_rx_bytes(&self) -> usize {
+        self.copy_bytes.saturating_sub(PAGE) as usize
+    }
     pub fn write_copy_rx(&mut self, data: &[u8]) -> Result<(), Error> {
         self.write_copy_rx_at(0, data)
     }
     pub fn write_copy_rx_at(&mut self, offset: usize, data: &[u8]) -> Result<(), Error> {
         if offset
             .checked_add(data.len())
-            .is_none_or(|end| end > PAGE as usize)
+            .is_none_or(|end| end > self.copy_rx_bytes())
         {
             return Err(Error::Range);
         }
@@ -229,13 +242,19 @@ impl DirectDevice {
         let profile = Profile::decode(&identity.data)?;
         let mut map = Message::new(op::MAP);
         map.handle = identity.handle;
+        let copy_bytes = if batch_copy(&profile, identity.length) {
+            map.length = BATCH_COPY_BYTES;
+            BATCH_COPY_BYTES
+        } else {
+            COPY_PAGES * PAGE
+        };
         let receipt = exchange(&map)?;
         if receipt.handle != identity.handle
             || receipt.offset != MMIO_START
             || receipt.value != DMA_START
             || receipt.length
                 != if profile.service_dma {
-                    COPY_PAGES * PAGE
+                    copy_bytes
                 } else {
                     profile.dma_pages * PAGE
                 }
@@ -262,6 +281,7 @@ impl DirectDevice {
             handle: identity.handle,
             profile,
             event: receipt.sequence,
+            copy_bytes,
             iova,
             mapped: true,
             closed: false,
@@ -469,10 +489,13 @@ impl DirectDevice {
     pub fn copy_frame_rx(&self, out: &mut [u8]) -> Result<(), Error> {
         self.copy_frame_rx_at(0, out)
     }
+    pub fn copy_rx_bytes(&self) -> usize {
+        self.copy_bytes.saturating_sub(PAGE) as usize
+    }
     pub fn copy_frame_rx_at(&self, offset: usize, out: &mut [u8]) -> Result<(), Error> {
         if offset
             .checked_add(out.len())
-            .is_none_or(|end| end > PAGE as usize)
+            .is_none_or(|end| end > self.copy_rx_bytes())
         {
             return Err(Error::Range);
         }

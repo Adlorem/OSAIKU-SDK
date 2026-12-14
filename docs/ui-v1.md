@@ -7,6 +7,17 @@ bounded parser for build scripts and future user-space report hosts.
 
 ## Authoring
 
+An actionable image may opt in to passive pointer tracking with the boolean
+attribute `track-pointer`, for example
+`<ui-icon id="drawing" src="bitmap" action="inspect" track-pointer></ui-icon>`.
+The focused window receives `IMAGE_ENTER` and `IMAGE_MOVE` positions relative to
+the image content through `Event::image_position`. `IMAGE_LEAVE` has no position.
+Only consecutive moves to the same target, element and revision coalesce.
+Tracking uses the presented hit regions and does not activate the element,
+capture the pointer or require repaint. Ordinary images keep the press and
+release contract. This optional state bit requires a host with image tracking
+support. Older hosts reject a document containing the new bit.
+
 Use [`ui-tooltip`](tooltips.md) for help icons with delayed hover explanations
 and keyboard access. Hosted applications opt in with `tooltips() -> true`.
 

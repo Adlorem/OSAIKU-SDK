@@ -28,6 +28,11 @@ pub const COMMAND: u32 = 11;
 /// A release completes a click on the same image, action and window incarnation.
 pub const IMAGE_PRESS: u32 = 12;
 pub const IMAGE_RELEASE: u32 = 13;
+/// Passive tracking on images with track-pointer. Enter and move carry
+/// content coordinates. Leave carries no position and never activates.
+pub const IMAGE_ENTER: u32 = 14;
+pub const IMAGE_MOVE: u32 = 15;
+pub const IMAGE_LEAVE: u32 = 16;
 
 /// Platform editing commands, by the action a control declares to take one:
 /// the keyboard sends `Key::Shortcut(symbol(COMMANDS[i]))`. A visible control
@@ -820,8 +825,10 @@ impl Event {
     pub fn image_position(self) -> Option<(u32, u32)> {
         let x = self.value as u32 & 0xffff;
         let y = self.value as u32 >> 16;
-        (matches!(self.kind, IMAGE_PRESS | IMAGE_RELEASE)
-            && x < crate::surface::MAX_EXTENT
+        (matches!(
+            self.kind,
+            IMAGE_PRESS | IMAGE_RELEASE | IMAGE_ENTER | IMAGE_MOVE
+        ) && x < crate::surface::MAX_EXTENT
             && y < crate::surface::MAX_EXTENT)
             .then_some((x, y))
     }
@@ -879,8 +886,10 @@ impl Event {
             .position(|n| n.id == self.element)
             .ok_or(Error::Stale)?;
         let node = &view.nodes[index];
-        let action = if matches!(self.kind, VALUE | IMAGE_PRESS | IMAGE_RELEASE)
-            || (self.kind == FOCUS && node.kind == crate::Kind::Tooltip)
+        let action = if matches!(
+            self.kind,
+            VALUE | IMAGE_PRESS | IMAGE_RELEASE | IMAGE_ENTER | IMAGE_MOVE | IMAGE_LEAVE
+        ) || (self.kind == FOCUS && node.kind == crate::Kind::Tooltip)
         {
             node.action
         } else {
@@ -899,6 +908,10 @@ impl Event {
             return Err(Error::Value);
         }
         match self.kind {
+            IMAGE_ENTER | IMAGE_MOVE
+                if node.state & crate::state::TRACK_POINTER != 0
+                    && self.image_position().is_some() => {}
+            IMAGE_LEAVE if node.state & crate::state::TRACK_POINTER != 0 && self.value == 0 => {}
             IMAGE_PRESS | IMAGE_RELEASE
                 if node.kind == crate::Kind::Icon
                     && node.action != 0
@@ -949,6 +962,72 @@ impl Event {
 }
 const _: () = assert!(core::mem::size_of::<Event>() == 56);
 
+/// Passive image tracking is separate from press capture and tooltip focus.
+/// Store the last *admitted* hit so a full queue cannot lose a transition.
+pub struct ImageHover(Option<Event>);
+impl ImageHover {
+    pub const EMPTY: Self = Self(None);
+    pub fn enabled(view: &Document) -> bool {
+        view.nodes[..view.len as usize]
+            .iter()
+            .any(|n| n.state & crate::state::TRACK_POINTER != 0)
+    }
+    pub fn leave(
+        &mut self,
+        view: &Document,
+        target: Identity,
+        queue: &mut Queue,
+    ) -> Result<(), Error> {
+        if let Some(old) = self.0 {
+            let event = Event {
+                target,
+                kind: IMAGE_LEAVE,
+                value: 0,
+                ..old
+            };
+            // A removed/disabled image or a new window cannot receive stale input.
+            if old.target.same_window(target) && event.validate(target, view).is_ok() {
+                queue.push_event(event, target, view)?;
+            }
+            self.0 = None;
+        }
+        Ok(())
+    }
+    pub fn motion(
+        &mut self,
+        view: &Document,
+        scene: &crate::paint::Scene<'_, impl AsRef<crate::layout::Layout>>,
+        target: Identity,
+        x: i32,
+        y: i32,
+        queue: &mut Queue,
+    ) -> Result<(), Error> {
+        let next = pointer_event(view, scene, target, x, y).filter(|e| {
+            e.kind == IMAGE_PRESS
+                && view.nodes[..view.len as usize]
+                    .iter()
+                    .any(|n| n.id == e.element && n.state & crate::state::TRACK_POINTER != 0)
+        });
+        let Some(mut event) = next else {
+            return self.leave(view, target, queue);
+        };
+        if let Some(old) = self.0.filter(|e| {
+            e.target.same_window(target) && e.element == event.element && e.action == event.action
+        }) {
+            if old.value == event.value {
+                return Ok(());
+            }
+            event.kind = IMAGE_MOVE;
+        } else {
+            self.leave(view, target, queue)?;
+            event.kind = IMAGE_ENTER;
+        }
+        queue.push_event(event, target, view)?;
+        self.0 = Some(event);
+        Ok(())
+    }
+}
+
 pub struct Queue {
     events: [Event; CAPACITY],
     start: usize,
@@ -973,7 +1052,7 @@ impl Queue {
         view: &Document,
     ) -> Result<(), Error> {
         event.validate(presented, view)?;
-        if self.len != 0 && matches!(event.kind, SCROLL | VALUE | HOVER | SELECT) {
+        if self.len != 0 && matches!(event.kind, SCROLL | VALUE | HOVER | SELECT | IMAGE_MOVE) {
             let last = &mut self.events[(self.start + self.len - 1) % CAPACITY];
             if last.kind == event.kind
                 && last.target == event.target

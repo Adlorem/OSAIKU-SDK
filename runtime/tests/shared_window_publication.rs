@@ -356,3 +356,86 @@ fn failed_seal_cancels_candidate_and_next_publication_has_no_stale_base() {
     assert!(cancelled);
     assert_eq!(tracker.base.unwrap().handle.revision, 2);
 }
+
+#[test]
+fn full_paint_reports_only_changed_rows_and_groups_adjacent_edits() {
+    use osaiku_ui::{
+        image::{Image, ImageSet},
+        layout::Layout,
+        paint::Scene,
+    };
+    window_buffer::STATE.with(|s| *s.borrow_mut() = Default::default());
+    let mut pool = shared::Pool::new();
+    let mut tracker = DirtyTracker::new();
+    let doc = osaiku_ui::compiler::compile_unstyled(
+        r#"<main id="root"><ui-icon id="page" src="page"></ui-icon></main>"#,
+        "main { padding: 0px; } #page { width: 64px; height: 129px; padding: 0px; }",
+    )
+    .unwrap();
+    let mut wire = vec![0; osaiku_ui::MAX_WIRE];
+    let len = doc.encode(&mut wire).unwrap();
+    let mut pixels = vec![0xff102030; 64 * 129];
+    let row = |y, height| Rect {
+        x: 0,
+        y,
+        width: 64,
+        height,
+    };
+    for revision in 1..=5 {
+        match revision {
+            2 => {
+                for y in [1, 2, 12, 31, 32, 128] {
+                    pixels[64 * y + 5] ^= 0x1234;
+                }
+            }
+            4 => {
+                for y in (0..100).step_by(2) {
+                    pixels[64 * y + 60] ^= 0x1111;
+                }
+            }
+            _ => {}
+        }
+        let images = Box::leak(Box::new([Image {
+            width: 64,
+            height: 129,
+            pixels: Box::leak(pixels.clone().into_boxed_slice()),
+        }]));
+        let sets = Box::leak(Box::new([ImageSet {
+            name: "page",
+            images,
+        }]));
+        let mut layout = Layout::EMPTY;
+        let scene = Scene::prepare(&doc, 64, 129, &mut layout)
+            .unwrap()
+            .with_images(sets);
+        let mut metadata = Publication::EMPTY;
+        shared::publish(
+            &mut pool,
+            &scene,
+            offer(revision, 64),
+            &wire[..len],
+            (revision == 2).then_some(row(0, 129)),
+            &mut metadata,
+            &mut tracker,
+            &mut |req, _, receipt| {
+                accept(req, receipt);
+                SYSCALL_OK
+            },
+            &mut || Ok(()),
+        )
+        .unwrap();
+        metadata.validate().unwrap();
+        let runs = &metadata.damage[..metadata.damage_count as usize];
+        match revision {
+            1 => assert_eq!(runs, [row(0, 129)]),
+            2 => assert_eq!(runs, [row(1, 2), row(12, 1), row(31, 2), row(128, 1)]),
+            4 => {
+                assert_eq!(runs.len(), MAX_DAMAGE);
+                for y in (0..100).step_by(2) {
+                    assert!(runs.iter().any(|r| r.contains(60, y)));
+                }
+            }
+            _ => assert!(runs.is_empty()),
+        }
+    }
+}
