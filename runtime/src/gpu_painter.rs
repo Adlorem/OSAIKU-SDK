@@ -200,6 +200,8 @@ pub const VIDEO_LAYER_CAPACITY: usize = osaiku_gpu_protocol::video::STREAMS;
 pub type VideoLayers = [Option<VideoLayer>; VIDEO_LAYER_CAPACITY];
 pub type VideoProvider = fn() -> Option<VideoLayer>;
 pub type VideoLayersProvider = fn() -> VideoLayers;
+/// Return SYSCALL_ERR_BUSY when a background repaint is pending. The host
+/// retains the accepted surface and retries with the current scene and images.
 pub type SoftwareVideo = fn() -> Result<Option<&'static [osaiku_ui::image::ImageSet]>, isize>;
 static SOFTWARE_VIDEO: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static VIDEO_PROVIDER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);

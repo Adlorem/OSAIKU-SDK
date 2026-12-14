@@ -43,7 +43,8 @@ most 60 seconds ahead, positive budget. UDP/TCP bind exactly one unicast IPv4
 address and port, with no payload and a maximum 1 MiB application-byte budget.
 DNS binds one lowercase ASCII hostname in the payload (1–253 bytes, labels up
 to 63), address/port zero, at most 16 queries. The reply supplies a new opaque
-handle and epoch. At most eight grants exist globally. Policy selects the
+handle and epoch. Up to 32 grants exist globally, with up to 30 per endpoint
+so another client can obtain DNS and TCP grants. Policy selects the
 destination; callers cannot retarget a grant. DNS resolution gives **no** UDP
 or TCP authority: policy must separately approve the returned address.
 
@@ -53,10 +54,10 @@ turn. Revocation cannot recall packets already handed to the NIC or peer.
 
 ## Application operations
 
-Construct `Message::new(operation)`, set the handle and relevant fields; keep
+Construct `Message::new(operation)`, set the handle and relevant fields and keep
 owner/id/result/flags zero. The broker derives destination, owner, kind and
-epoch from the grant. A successful submission returns a request id, **not** a
-completed operation. Only one unconsumed request per process is allowed.
+epoch from the grant. A successful submission returns a receipt ID.
+By default only one unconsumed request per process is allowed.
 
 | Operation | Request / completion |
 | --- | --- |
@@ -69,11 +70,40 @@ completed operation. Only one unconsumed request per process is allowed.
 | `CANCEL (10)` | Pending request id; removes the request **and revokes its grant**. Never replay accepted SEND bytes. |
 | `POLL (11)` | Request id; `BUSY` until complete, then consumes the result exactly once. Inspect the returned `result`, not only the syscall result. |
 
-Operation deadline zero selects now + 3 seconds; an explicit deadline must be
+Operation deadline zero selects now + 3 seconds. An explicit deadline must be
 in the future and no later than the grant deadline. SEND charges requested
 length, RECEIVE charges requested capacity, DNS charges one query. Charges are
-not refunded on partial completion, timeout or cancellation. This conservative
+adjusted to the actual bytes transferred on a partial completion. This
 application budget excludes TCP retransmissions and network control packets.
+
+### Independent operations and flow control
+
+`network::Capacity::query()` uses CAPACITY (12). The reply suggests an
+initial count based on online CPUs in `kind` and an upper bound in `budget`.
+The latter accounts for other clients and reserves seven eighths of uncommitted
+application memory for other uses when estimating how many TCP windows fit.
+It is a hint, subject to the allocator and the per-process and global limits.
+On an older kernel continue using the serial interface if the query fails.
+
+Call `capacity.independent(&mut request)` on each new OPEN, SEND, RECEIVE,
+RESOLVE, STATUS and CLOSE to opt in. This sets bit 61 of the flags. The
+broker consumes this bit. Different handles can complete out of order. An
+uncollected result still holds its handle. A legacy operation never overlaps
+an independent operation on the same endpoint. Keep a receipt per handle.
+POLL and CANCEL operate on that receipt without the opt-in flag.
+
+`network::Waiting::query()` uses WAITING (13), returning only this endpoint's
+unfinished IDs as little-endian u64 values. The hint is non-consuming.
+Skip those IDs for one turn, then refresh it. POLL all other receipts,
+including cancelled or expired IDs. If the query fails, poll normally.
+SEND bytes are copied at admission. Consume the bytes of a collected RECEIVE
+before reusing its scratch buffer. No new worker-thread syscall access is granted.
+
+`TransferWindow` takes measured bytes, elapsed time, backlog and explicit
+pressure via `TransferSample`. It probes higher concurrency on demand,
+backs out a probe below 5% improvement, and reduces new admissions on
+pressure. Always let existing transfers drain when the target falls.
+Pending reads alone are not a pressure signal.
 
 Errors: INVALID -5, DENIED -8, LIMIT -10, UNSUPPORTED -11, STALE -12, BUSY -13,
 TIMEOUT -14, OFFLINE -15, CLOSED -16. A failed submission accepts no request;
@@ -84,7 +114,8 @@ BUSY may be retried. After acceptance, poll its id instead of resubmitting.
 Only the registered network service endpoint may use TAKE 20, COMPLETE 21,
 CONFIGURATION 22, VALIDATE 23, LINK_STATE 24 and PUBLISH_UTC 25. Completions must match the
 taken id/owner/handle/epoch, fit the request's output bound, and occur once.
-The service validates grants each turn; its L2 wait is bounded to 10 ms.
+The service validates grants on a 100 ms cadence. CLOSE immediately frees
+the service slot at reply collection. Its L2 wait is bounded to 10 ms.
 Owner exit clears its grants/requests. Service loss/replacement resets policy
 to offline. Link loss advances the epoch and retires grants while preserving
 static/DHCP selection; applications need new policy grants after recovery.
@@ -103,8 +134,13 @@ Unix time in microseconds. The kernel accepts it from the registered service
 after link-up and publication of an applied IPv4 address. The sample and
 calibrated counter supply `CLOCK_REALTIME` across disconnects.
 
-The profile selects one Ethernet or Wi-Fi interface, eight sessions, 1500-byte
-IP MTU, 4096-byte TX/RX socket buffers and fixed 16-frame RX/TX queues. It has
+The profile selects one Ethernet or Wi-Fi interface, up to 32 sessions, 1500-byte
+IP MTU, 4096-byte UDP buffers, and 32-frame RX/TX queues. TCP allocates
+both directions at OPEN, before negotiating window scaling. The service
+reserves address space for a 2 MiB window per direction for each potential
+socket. Up to ten live pairs can use 8 MiB per direction in the 256 MiB
+private window. Allocation can fall back to the smaller pair. A live
+socket keeps its original size until close. The service has
 no heap allocator, IPv6, IP fragmentation, listeners, raw sockets, proxy, mDNS,
 or packet forwarding. ARP, ICMP echo, DHCP, NTP and DNS control traffic is generated
 by the service only while enabled. The pinned stack is smoltcp 0.14.0 (0BSD),
@@ -161,7 +197,9 @@ opens must match the address returned by that site's resolver grant or its
 literal IPv4 address. Each TCP operation still has its own byte budget. HTTPS
 clients authenticate the requested hostname against the peer's TLS certificate.
 
-The queue holds eight individual requests and eight site or application sessions.
+The panel holds eight individual requests and eight site or application sessions.
+Previously authorized transfers have a separate 32-entry ledger and never occupy
+the saved-rule rows or create new permissions.
 An Internet session covers new destinations for the same process instance.
 The protected OSAIFS system volume can remember 16 applications by verified
 publisher and package ID. The panel publishes a permanent change after commit.

@@ -57,6 +57,8 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
     let mut session: Option<SessionPage<State<A>>> = None;
     let mut memory_id = 0;
     let mut teardown_id = 0;
+    let mut retry = super::retry::FrameRetry::default();
+    let mut notice = super::retry::PendingNotice::default();
     loop {
         checkpoint(&mut session);
         let mut bytes = [0; MAX_IPC_MESSAGE_LEN];
@@ -111,8 +113,22 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                 };
             state.model_changed |= changed;
             state.dirty |= changed;
-            if state.visible && state.dirty && state.current.revision != 0 {
-                let _ = ui_view_invalidate(&state.current);
+            let retry_us = if retry.pending() {
+                retry.poll(
+                    monotonic_ms().unwrap_or(u64::MAX),
+                    state.visible,
+                    &mut state.model_changed,
+                )
+            } else {
+                None
+            };
+            if state.visible && state.dirty && state.current.revision != 0 && retry_us.is_none() {
+                let sent = notice.send(monotonic_ms().ok(), || {
+                    ui_view_invalidate(&state.current) == SYSCALL_OK
+                });
+                super::delivery::notice(sent);
+            } else {
+                notice.clear();
             }
             let tooltip_interval = if state.tooltip.active() {
                 monotonic_ms()
@@ -126,7 +142,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                 .poll_interval_us()
                 .into_iter()
                 .chain(tooltip_interval)
-                .chain((state.visible && state.dirty).then_some(50_000))
+                .chain((state.visible && state.dirty).then_some(retry_us.unwrap_or(50_000)))
                 .min()
             {
                 mode = ReceiveMode::Timed {
@@ -135,10 +151,13 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
             }
         }
         let received = ipc_receive(mode, &mut bytes, &mut sender);
-        if matches!(received, SYSCALL_ERR_TIMEOUT | SYSCALL_ERR_MAILBOX_EMPTY) {
+        if received == SYSCALL_ERR_TIMEOUT {
             continue;
         }
-        if received == crate::ipc::RECEIVE_INTERRUPTED as isize {
+        if received == SYSCALL_ERR_MAILBOX_EMPTY
+            || received == crate::ipc::RECEIVE_INTERRUPTED as isize
+        {
+            retry.notified();
             continue;
         }
         if received <= 0 || received as usize > bytes.len() {
@@ -166,6 +185,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                 process_exit(0);
             }
             ApplicationMessage::Present(payload) => {
+                notice.clear();
                 let request = UiDocumentWindowPresentRequest::decode(payload)
                     .unwrap_or_else(|| process_exit(44));
                 let state = session
@@ -257,6 +277,8 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                             &wire[..len],
                             state.app.images(),
                             state.app.image_damage(),
+                            state.app.prefer_shared_surface(),
+                            state.current.revision != 0 && retry.prefer_wait(),
                             |req, bytes, receipt| unsafe {
                                 crate::surface::transition(req, bytes, receipt)
                             },
@@ -269,7 +291,14 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                                 }
                             },
                         );
-                        if let Err(error) = &result {
+                        if result == Err(RasterError::Deferred) && state.current.revision != 0 {
+                            // The old surface and its input identity remain authoritative.
+                            // Do not retain the offer, handles or layer addresses.
+                            decline_code.set(0);
+                            super::delivery::deferred();
+                            retry.defer(monotonic_ms().unwrap_or(0));
+                            state.dirty = true;
+                        } else if let Err(error) = &result {
                             log_present_failure(app_id, "raster", error);
                         }
                         match result {
@@ -343,11 +372,22 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                     if state.previous.epoch != state.current.epoch {
                         state.previous = osaiku_ui::Action::EMPTY.target;
                     }
+                    retry = super::retry::FrameRetry::default();
                     state.dirty = state.model_changed;
                     state.app.submitted(state.current);
                     send(sender, &status.encode(), false, 1, request.request_id);
                 } else {
                     state.app.submission_refused();
+                    if decline_code.get() == 0 {
+                        send(
+                            sender,
+                            &ui_content_declined(&request),
+                            false,
+                            1,
+                            request.request_id,
+                        );
+                        continue;
+                    }
                     send(
                         sender,
                         &ui_content_declined_with_code(&request, decline_code.get()),
@@ -447,6 +487,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                             } else {
                                 let response = window.opened_reply(&command);
                                 let language = crate::language::refresh();
+                                retry = super::retry::FrameRetry::default();
                                 let value = State {
                                     window,
                                     language,

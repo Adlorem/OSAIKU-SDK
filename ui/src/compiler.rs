@@ -280,7 +280,9 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
             }
             attrs.push(attr.into());
             p.ws();
-            let value = if matches!(attr, "hidden" | "disabled") && !p.rest().starts_with('=') {
+            let value = if matches!(attr, "hidden" | "disabled" | "track-pointer")
+                && !p.rest().starts_with('=')
+            {
                 String::new()
             } else {
                 p.expect("=")?;
@@ -288,6 +290,7 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
                 p.quoted()?
             };
             match attr {
+                "track-pointer" if kind == Kind::Icon => n.state |= state::TRACK_POINTER,
                 "src" if kind == Kind::Icon => {
                     if value.is_empty()
                         || value.len() > 64
@@ -355,6 +358,9 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
                 }
                 _ => return Err(p.error(format!("unsupported attribute '{attr}'"))),
             }
+        }
+        if n.state & state::TRACK_POINTER != 0 && (src.is_none() || n.action == 0) {
+            return Err(p.error("track-pointer requires an image with src and action"));
         }
         if n.id == 0 {
             return Err(p.error("every element requires a stable id"));

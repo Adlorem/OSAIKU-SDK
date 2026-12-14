@@ -1,4 +1,6 @@
 //! Versioned, process-local thread ABI. IDs confer no IPC or process authority.
+mod pool;
+pub use pool::TaskPool;
 pub const VERSION: u64 = 1;
 /// Default workers for boot images without an application manifest.
 pub const DEFAULT_WORKERS: usize = 2;

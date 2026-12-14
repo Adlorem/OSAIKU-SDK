@@ -153,65 +153,77 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
             && (*r == Rect::default() || r.within(extent))
     });
     let slot = pool.slots[slot_index].as_mut().unwrap();
-    let repaint = slot
-        .pending
-        .take()
-        .zip(hinted)
-        .map_or(full, |(missed, next)| missed.union(next));
+    // Repair a skipped revision separately. Two small changes at opposite
+    // corners should not make us paint the rectangle between them.
+    let repaint = match slot.pending.take().zip(hinted) {
+        Some((missed, next)) if !missed.overlaps(next) => [missed, next],
+        Some((missed, next)) => [Rect::default(), missed.union(next)],
+        None => [Rect::default(), full],
+    };
     let buffer = &mut slot.buffer;
     let mut timing = crate::gpu_timing::Accumulator::EMPTY;
     let stride = extent.stride as usize;
     let rows = (MAX_TRANSFER / stride).min(crate::surface::dirty::ROWS as usize);
-    for (index, y) in (0..extent.height as usize).step_by(rows).enumerate() {
+    for y in (0..extent.height as usize).step_by(rows) {
         let count = rows.min(extent.height as usize - y);
-        let top = y.max(repaint.y as usize);
-        let bottom = (y + count).min((repaint.y + repaint.height) as usize);
-        if top >= bottom || repaint.width == 0 {
+        let bytes = &mut buffer.bytes_mut()[y * stride..(y + count) * stride];
+        let mut painted = false;
+        for rect in repaint {
+            let top = y.max(rect.y as usize);
+            let bottom = (y + count).min((rect.y + rect.height) as usize);
+            if top >= bottom || rect.width == 0 {
+                continue;
+            }
+            let start = crate::gpu_timing::stamp();
+            osaiku_ui::raster::columns(
+                scene,
+                top as u32,
+                rect.x,
+                rect.width,
+                &mut bytes[(top - y) * stride..(bottom - y) * stride],
+            )
+            .map_err(|e| RasterError::Publish(PublishError::Content(e)))?;
+            timing.add(
+                start,
+                crate::gpu_timing::stamp(),
+                (bottom - top) * rect.width as usize * 4,
+            );
+            painted = true;
+        }
+        if !painted {
             continue;
         }
-        let bytes = &mut buffer.bytes_mut()[y * stride..(y + count) * stride];
-        let start = crate::gpu_timing::stamp();
-        osaiku_ui::raster::columns(
-            scene,
-            top as u32,
-            repaint.x,
-            repaint.width,
-            &mut bytes[(top - y) * stride..(bottom - y) * stride],
-        )
-        .map_err(|e| RasterError::Publish(PublishError::Content(e)))?;
-        timing.add(
-            start,
-            crate::gpu_timing::stamp(),
-            (bottom - top) * repaint.width as usize * 4,
-        );
-        let hash = crate::surface::dirty::fingerprint(bytes);
-        let changed = previous.is_none() || tracker.changed(index, hash);
-        // The system patch_window ABI transports complete scanlines for both
-        // software and GPU composition. Keep the two-axis clip private to raster.
-        let (first, end) = hinted.map_or((y as u32, (y + count) as u32), |r| {
-            (
-                (y as u32).max(r.y),
-                ((y + count) as u32).min(r.y + r.height),
-            )
-        });
-        if changed && first < end {
+        // A reused back buffer may also need repairs from an earlier frame.
+        // Compare with the last seal, not the contents of this alternating slot.
+        // Window patches carry complete scanlines. Keep disjoint runs separate
+        // until the transport's fixed damage table fills up.
+        let scan = hinted.unwrap_or(full);
+        let top = y.max(scan.y as usize);
+        let bottom = (y + count).min((scan.y + scan.height) as usize);
+        for row in top..bottom {
+            let start = (row - y) * stride;
+            let hash = crate::surface::dirty::fingerprint(&bytes[start..start + stride]);
+            if previous.is_some() && !tracker.changed(row, hash) {
+                continue;
+            }
+            tracker.record(row, hash);
             let n = metadata.damage_count as usize;
+            let row = row as u32;
             if n > 0
-                && (metadata.damage[n - 1].y + metadata.damage[n - 1].height == first
+                && (metadata.damage[n - 1].y + metadata.damage[n - 1].height == row
                     || n == MAX_DAMAGE)
             {
-                metadata.damage[n - 1].height = end - metadata.damage[n - 1].y;
+                metadata.damage[n - 1].height = row + 1 - metadata.damage[n - 1].y;
             } else {
                 metadata.damage[n] = Rect {
                     x: 0,
-                    y: first,
+                    y: row,
                     width: extent.width,
-                    height: end - first,
+                    height: 1,
                 };
                 metadata.damage_count += 1;
             }
         }
-        tracker.record(index, hash);
         checkpoint().map_err(RasterError::Checkpoint)?;
     }
     let h = buffer.seal().map_err(error)?;
@@ -306,7 +318,7 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
                 };
             }
         }
-        if image_damage.is_some() && wire.len() <= pool.last_wire.len() {
+        if wire.len() <= pool.last_wire.len() {
             if &pool.last_wire[..pool.wire_len] != wire {
                 pool.last_wire[..wire.len()].copy_from_slice(wire);
                 pool.wire_len = wire.len();

@@ -5,13 +5,15 @@ pub(crate) const ROWS: u32 = 32;
 pub(crate) type Fingerprint = [u64; 2];
 pub(crate) struct DirtyTracker {
     pub base: Option<FrameSnapshot>,
-    hashes: [Fingerprint; MAX_EXTENT as usize / 4],
+    // Shared surfaces track individual rows. The stream publisher indexes
+    // this same storage by band. Their bases are never interchangeable.
+    hashes: [Fingerprint; MAX_EXTENT as usize],
 }
 impl DirtyTracker {
     pub const fn new() -> Self {
         Self {
             base: None,
-            hashes: [[0; 2]; MAX_EXTENT as usize / 4],
+            hashes: [[0; 2]; MAX_EXTENT as usize],
         }
     }
     pub fn changed(&self, index: usize, hash: Fingerprint) -> bool {

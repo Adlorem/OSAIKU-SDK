@@ -1,6 +1,9 @@
 //! Copy-only, asynchronous IPv4 service ABI. Access requires a policy grant.
 pub use osaiku_network_protocol::*;
-/// Submit once, then POLL the returned id. BUSY means no request was accepted.
+mod parallel;
+pub use parallel::*;
+/// Submit once, then POLL the returned id. BUSY at submission accepts nothing.
+/// BUSY at POLL keeps the original receipt live, do not repeat the submission.
 /// CANCEL revokes the connection grant: accepted bytes are never replayed.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub fn exchange(request: &Message) -> Result<Message, i64> {

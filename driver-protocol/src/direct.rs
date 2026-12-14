@@ -16,11 +16,22 @@ pub const MMIO_START: u64 = 0xa100_0000;
 pub const DMA_START: u64 = 0xa200_0000;
 pub const WINDOW_BYTES: u64 = 16 * 1024 * 1024;
 pub const DMA_WINDOW_BYTES: u64 = 64 * 1024 * 1024;
+/// Legacy copied transport. TX stays on page zero for either layout.
 pub const COPY_PAGES: u64 = 2;
+/// Opt-in CPU-only space for a full batch of Ethernet frames. IDENTITY
+/// advertises the size in length, a client echoes it in MAP, and only the
+/// authenticated service MAP receipt carries it in the unused connection
+/// field (length there already holds the DMA base). Zero means legacy.
+pub const BATCH_COPY_PAGES: u64 = 1 + (MAX_BATCH as u64 * 1518).div_ceil(PAGE);
+pub const BATCH_COPY_BYTES: u64 = BATCH_COPY_PAGES * PAGE;
+
+pub fn batch_copy(profile: &Profile, bytes: u64) -> bool {
+    profile.service_dma && profile.wifi_policy && bytes == BATCH_COPY_BYTES
+}
 pub const SERVICE_SLOT_BYTES: u64 = 8 * 1024 * 1024;
 pub const SERVICE_COPY_OFFSET: u64 = MAX_PAGES * PAGE;
 const _: () = assert!(MMIO_START + WINDOW_BYTES == DMA_START);
-const _: () = assert!(SERVICE_COPY_OFFSET + COPY_PAGES * PAGE <= SERVICE_SLOT_BYTES);
+const _: () = assert!(SERVICE_COPY_OFFSET + BATCH_COPY_BYTES <= SERVICE_SLOT_BYTES);
 const _: () = assert!(8 * SERVICE_SLOT_BYTES == DMA_WINDOW_BYTES);
 
 /// Device access layout, independent of register protocol. Page zero is RW;
@@ -262,7 +273,7 @@ pub struct Profile {
     /// Family initialization gates DMA publication and START. Every MMIO page
     /// must be mediated; only the authenticated service may complete the gate.
     pub service_lifecycle: bool,
-    /// Only the authenticated service maps DMA. Client maps COPY_PAGES of
+    /// Only the authenticated service maps DMA. Client maps negotiated pages of
     /// ordinary CPU-only memory, receives no IOVA and cannot START hardware.
     pub service_dma: bool,
     /// Bind START and continued DMA to the kernel Wi-Fi policy session.

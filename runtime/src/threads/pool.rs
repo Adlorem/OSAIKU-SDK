@@ -1,0 +1,376 @@
+//! Process-local, opt-in CPU work. Submission never waits for a slot.
+//! The application owns the pool and result storage for the process lifetime.
+use crate::abi::*;
+use core::ops::Range;
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+use native::*;
+
+/// A static, lazily populated pool. N is a ceiling on *additional* threads.
+/// An idle worker sleeps indefinitely on a latched event. The process owns its
+/// stack and TLS until exit. A pool does not reserve a CPU or change priority.
+pub struct TaskPool<const N: usize> {
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    lanes: [Lane; N],
+}
+impl<const N: usize> TaskPool<N> {
+    pub const fn new() -> Self {
+        assert!(N > 0 && N <= super::MAX_WORKERS);
+        Self {
+            #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+            lanes: [const { Lane::NEW }; N],
+        }
+    }
+
+    /// Enqueue an independent operation and wake the window host on completion.
+    /// Publish results in application-owned synchronized storage before returning.
+    /// BUSY leaves the work with the caller. Never run a rejected task inline
+    /// on the window thread. Workers have a 64 KiB stack and no foreign CRT.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    pub fn try_submit<T: Sync>(&'static self, data: &'static T, run: fn(&T)) -> Result<(), isize> {
+        unsafe fn invoke<T>(job: Job) -> bool {
+            // SAFETY: this job was built below with this exact type and a static borrow.
+            let f = unsafe { core::mem::transmute::<usize, fn(&T)>(job.function) };
+            f(unsafe { &*job.data.cast::<T>() });
+            true // Notify the window once this lane is reusable.
+        }
+        let job = Job {
+            call: invoke::<T>,
+            data: core::ptr::from_ref(data).cast(),
+            function: run as usize,
+            start: 0,
+            end: 0,
+        };
+        self.post(job, online().max(2) - 1)
+    }
+
+    /// Partition a mutable slice by groups of unit elements (e.g. scanlines).
+    /// The callback receives the starting unit and exclusive access to its span.
+    pub fn for_each_chunk_mut<T: Send, F: Fn(usize, &mut [T]) + Sync>(
+        &'static self,
+        data: &mut [T],
+        unit: usize,
+        grain: usize,
+        f: F,
+    ) -> Result<(), isize> {
+        if unit == 0 || data.len() % unit != 0 {
+            return Err(SYSCALL_ERR_INVALID_BUFFER);
+        }
+        struct Parts<T>(*mut T);
+        // SAFETY: for_each_range partitions the slice exactly once. No two
+        // live callbacks overlap, and none outlives this exclusive borrow.
+        unsafe impl<T: Send> Sync for Parts<T> {}
+        impl<T> Parts<T> {
+            unsafe fn run(&self, range: Range<usize>, unit: usize, f: &impl Fn(usize, &mut [T])) {
+                let piece = unsafe {
+                    core::slice::from_raw_parts_mut(
+                        self.0.add(range.start * unit),
+                        range.len() * unit,
+                    )
+                };
+                f(range.start, piece);
+            }
+        }
+        let parts = Parts(data.as_mut_ptr());
+        self.for_each_range(data.len() / unit, grain, |r| unsafe {
+            parts.run(r, unit, &f)
+        })
+    }
+
+    /// Fork independent ranges on a background thread. Joining on the entry
+    /// thread is refused. Small inputs and unavailable lanes stay on the
+    /// calling worker. Nested/concurrent operations never wait for admission.
+    /// The callback cannot retain a range's borrowed inputs after return.
+    pub fn for_each_range<F: Fn(Range<usize>) + Sync>(
+        &'static self,
+        count: usize,
+        grain: usize,
+        f: F,
+    ) -> Result<(), isize> {
+        if grain == 0 {
+            return Err(SYSCALL_ERR_INVALID_BUFFER);
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+        return self.split(count, grain, &f);
+        #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
+        {
+            f(0..count);
+            Ok(())
+        }
+    }
+}
+impl<const N: usize> Default for TaskPool<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(any(test, all(target_os = "none", target_arch = "x86_64")))]
+mod handoff {
+    use core::sync::atomic::{AtomicU8, Ordering::*};
+
+    const FREE: u8 = 0;
+    const OWNED: u8 = 1;
+    const READY: u8 = 2;
+    const RUNNING: u8 = 3;
+    // The producer can still retract READY if its wake syscall fails.
+    const POSTING: u8 = 4;
+    const WINDOW: u8 = 8;
+
+    pub(super) struct State(AtomicU8);
+    impl State {
+        pub const NEW: Self = Self(AtomicU8::new(FREE));
+
+        pub fn reserve(&self) -> bool {
+            self.0
+                .compare_exchange(FREE, OWNED, Acquire, Relaxed)
+                .is_ok()
+        }
+        pub fn cancel(&self) {
+            self.0.store(FREE, Release);
+        }
+        pub fn publish(&self) {
+            self.0.store(READY | POSTING, Release);
+        }
+        pub fn take(&self) -> bool {
+            self.0
+                .fetch_update(Acquire, Relaxed, |s| {
+                    (s & !POSTING == READY).then_some(RUNNING | (s & POSTING))
+                })
+                .is_ok()
+        }
+
+        // The last party to finish publishes FREE and delivers the wake.
+        // Acquire the early worker's results before forwarding its notification.
+        pub fn posted(&self, rc: isize) -> Result<bool, isize> {
+            if rc < 0
+                && self
+                    .0
+                    .compare_exchange(READY | POSTING, FREE, AcqRel, Acquire)
+                    .is_ok()
+            {
+                return Err(rc);
+            }
+            Ok(self.0.fetch_and(!(POSTING | WINDOW), AcqRel) & WINDOW != 0)
+        }
+
+        pub fn complete(&self, window: bool) -> bool {
+            let previous = self
+                .0
+                .fetch_update(AcqRel, Acquire, |s| {
+                    Some(if s & POSTING == 0 {
+                        FREE
+                    } else if window {
+                        POSTING | WINDOW
+                    } else {
+                        POSTING
+                    })
+                })
+                .unwrap();
+            window && previous & POSTING == 0
+        }
+    }
+
+    #[test]
+    fn completion_notifies_only_after_the_lane_can_be_reused() {
+        for early in [false, true] {
+            let lane = State::NEW;
+            assert!(lane.reserve());
+            lane.publish();
+            if early {
+                assert!(lane.take());
+                assert!(!lane.complete(true));
+                assert!(!lane.reserve());
+                // A failed syscall cannot retract an already consumed job.
+                assert_eq!(lane.posted(-16), Ok(true));
+            } else {
+                assert_eq!(lane.posted(0), Ok(false));
+                assert!(lane.take());
+                assert!(lane.complete(true));
+            }
+            assert!(lane.reserve());
+            lane.cancel();
+            assert!(lane.reserve());
+            lane.publish();
+            assert_eq!(lane.posted(-16), Err(-16));
+            assert!(!lane.take());
+            assert!(lane.reserve());
+            lane.publish();
+            assert!(lane.take());
+            assert_eq!(lane.posted(0), Ok(false));
+            assert!(!lane.complete(false));
+            assert!(lane.reserve());
+        }
+    }
+}
+
+#[cfg(all(target_os = "none", target_arch = "x86_64"))]
+mod native {
+    use super::*;
+    use crate::{desktop, threads::WorkerStorage};
+    use core::{
+        cell::UnsafeCell,
+        mem::MaybeUninit,
+        sync::atomic::{AtomicUsize, Ordering::*},
+    };
+    pub(super) struct Lane {
+        state: handoff::State,
+        worker: UnsafeCell<Option<(u64, WorkerStorage)>>,
+        job: UnsafeCell<MaybeUninit<Job>>,
+    }
+    // A successful FREE->OWNED reserves the slot for one producer. Only
+    // its permanent consumer can read READY, then release the slot.
+    unsafe impl Sync for Lane {}
+    #[derive(Clone, Copy)]
+    pub(super) struct Job {
+        pub call: unsafe fn(Job) -> bool,
+        pub data: *const (),
+        pub function: usize,
+        pub start: usize,
+        pub end: usize,
+    }
+    pub(super) fn online() -> usize {
+        let n =
+            unsafe { crate::raw::syscall(number::APPLICATION_PROCESSOR_COUNT, [0; 5]) } as isize;
+        n.max(1) as usize
+    }
+    pub(super) fn notify(id: u64) -> isize {
+        unsafe { crate::raw::syscall(number::THREAD_EVENT_NOTIFY, [id, 0, 0, 0, 0]) as isize }
+    }
+    extern "C" fn worker(arg: u64) -> ! {
+        // SAFETY: the pool, its lanes and admitted stacks live until exit.
+        let lane = unsafe { &*(arg as *const Lane) };
+        loop {
+            if !lane.state.take() {
+                desktop::graphics_event_wait(0);
+                continue;
+            }
+            // SAFETY: READY publishes a complete job. This is the only consumer.
+            let job = unsafe { (*lane.job.get()).assume_init_read() };
+            let window = unsafe { (job.call)(job) };
+            if lane.state.complete(window) {
+                notify(0);
+            }
+        }
+    }
+    impl Lane {
+        pub(super) const NEW: Self = Self {
+            state: handoff::State::NEW,
+            worker: UnsafeCell::new(None),
+            job: UnsafeCell::new(MaybeUninit::uninit()),
+        };
+        fn post(&'static self, job: Job) -> Result<(), isize> {
+            if !self.state.reserve() {
+                return Err(SYSCALL_ERR_BUSY);
+            }
+            let id = match self.ensure_worker() {
+                Ok(id) => id,
+                Err(e) => {
+                    self.state.cancel();
+                    return Err(e);
+                }
+            };
+            // SAFETY: only the reserving producer has access until READY.
+            unsafe {
+                (*self.job.get()).write(job);
+            }
+            self.state.publish();
+            if self.state.posted(notify(id))? {
+                notify(0);
+            }
+            Ok(())
+        }
+        fn ensure_worker(&'static self) -> Result<u64, isize> {
+            // SAFETY: called only by the OWNED producer. The worker never
+            // reads this descriptor, only its registered stack and TLS.
+            let slot = unsafe { &mut *self.worker.get() };
+            if let Some((id, _)) = slot {
+                return Ok(*id);
+            }
+            let storage = WorkerStorage::new(64 * 1024)?;
+            let req = storage.request(worker, self as *const _ as u64);
+            let id = unsafe { desktop::thread_create(&req) };
+            if id <= 0 {
+                return Err(id);
+            }
+            *slot = Some((id as u64, storage));
+            Ok(id as u64)
+        }
+    }
+    struct Batch<'a, F> {
+        f: &'a F,
+        left: AtomicUsize,
+        owner: u64,
+    }
+    unsafe fn range<F: Fn(Range<usize>) + Sync>(job: Job) -> bool {
+        // SAFETY: split retains the batch and F until the last release.
+        let batch = unsafe { &*job.data.cast::<Batch<'_, F>>() };
+        (batch.f)(job.start..job.end);
+        let id = batch.owner;
+        if batch.left.fetch_sub(1, AcqRel) == 1 {
+            notify(id);
+        }
+        false
+    }
+    impl<const N: usize> TaskPool<N> {
+        pub(super) fn post(&'static self, job: Job, limit: usize) -> Result<(), isize> {
+            for lane in self.lanes.iter().take(limit) {
+                match lane.post(job) {
+                    Err(SYSCALL_ERR_BUSY) => continue,
+                    result => return result,
+                }
+            }
+            Err(SYSCALL_ERR_BUSY)
+        }
+        pub(super) fn split<F: Fn(Range<usize>) + Sync>(
+            &'static self,
+            count: usize,
+            grain: usize,
+            f: &F,
+        ) -> Result<(), isize> {
+            let owner = unsafe { crate::raw::syscall(number::THREAD_SELF, [0; 5]) };
+            if owner as isize <= 1 {
+                return Err(SYSCALL_ERR_INVALID_STATE);
+            }
+            let max = (count / grain).min(N + 1);
+            let parts = if max >= 2 { max.min(online()) } else { 1 };
+            if parts == 1 {
+                f(0..count);
+                return Ok(());
+            }
+            let batch = Batch {
+                f,
+                left: AtomicUsize::new(1),
+                owner,
+            };
+            let mut start = 0;
+            let size = count / parts;
+            // Keep one reference until the final local range. Completion
+            // of an early worker must not finish a batch still being posted.
+            for _ in 1..parts {
+                batch.left.fetch_add(1, Relaxed);
+                let job = Job {
+                    call: range::<F>,
+                    data: core::ptr::from_ref(&batch).cast(),
+                    function: 0,
+                    start,
+                    end: start + size,
+                };
+                if self.post(job, parts - 1).is_err() {
+                    batch.left.fetch_sub(1, AcqRel);
+                    break;
+                }
+                start += size;
+            }
+            f(start..count);
+            if batch.left.fetch_sub(1, AcqRel) > 1 {
+                while batch.left.load(Acquire) != 0 {
+                    desktop::graphics_event_wait(10_000);
+                }
+            }
+            Ok(())
+        }
+    }
+}

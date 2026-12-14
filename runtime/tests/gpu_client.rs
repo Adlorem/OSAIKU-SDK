@@ -1,7 +1,7 @@
 use osaiku_driver_protocol::shared::{self, Request};
 use osaiku_gpu_protocol::{
     buffer::{kind, Handle},
-    channel::{op, status, Message},
+    channel::{op, status, Message, Vp9Probe},
     render::{Batch, Draw, Scope},
 };
 use osaiku_gpu_runtime::{channel, upload};
@@ -30,6 +30,12 @@ struct State {
     frame_pressure: bool,
     frame_busy: bool,
     busy_once: Option<u32>,
+    no_offer: bool,
+    vp9: Vp9Probe,
+    stream: bool,
+    context_test: Option<(Vp9Probe, bool)>,
+    pending_identity: bool,
+    lose_discard: bool,
     lost_op: u32,
     max_live: usize,
     clock: u64,
@@ -53,6 +59,14 @@ fn identity(s: &State) -> Message {
     m.args[..6].copy_from_slice(&[owner(s), RENDERER, 9, 10, s.width as u64, s.height as u64]);
     m
 }
+fn renderer_identity(s: &State) -> Message {
+    let mut reply = identity(s);
+    if s.pending_identity {
+        reply.status = status::PENDING;
+        reply.args[1] = 0;
+    }
+    reply
+}
 impl channel::Transport for Host {
     fn exchange(&mut self, mut m: Message, bytes: &mut [u8]) -> Result<Message, isize> {
         m.request().unwrap();
@@ -63,13 +77,27 @@ impl channel::Transport for Host {
             return Err(osaiku_gpu_protocol::channel::BUSY);
         }
         match m.operation {
+            op::OFFER => {
+                if !s.no_offer {
+                    m.status = 1;
+                    m.args[..4].copy_from_slice(&[9, 10, 1920, 1080]);
+                }
+            }
+            op::VIDEO_PROBE => m.args[0] = s.vp9 as u64,
+            op::VIDEO_STREAM => {
+                m.args[0] = u64::from(s.seq != 0 && s.vp9 == Vp9Probe::Matched && s.stream);
+            }
             op::OPEN => {
                 s.width = m.args[0] as u32;
                 s.height = m.args[1] as u32;
                 s.seq = 1;
-                return Ok(identity(&s));
+                return Ok(renderer_identity(&s));
             }
-            op::IDENTITY => return Ok(identity(&s)),
+            op::IDENTITY => {
+                let id = renderer_identity(&s);
+                s.pending_identity = false;
+                return Ok(id);
+            }
             op::REGISTER => {
                 assert!(s.seals.contains(&m.args[0]));
                 s.next += 1;
@@ -146,6 +174,16 @@ impl channel::Transport for Host {
                         let payload =
                             source[d.offset as usize..(d.offset + d.length) as usize].to_vec();
                         s.payloads.push(payload);
+                    }
+                    if d.operation == 1 {
+                        // The renderer creates its first context on BEGIN, not OPEN.
+                        if let Some((probe, stream)) = s.context_test.take() {
+                            s.vp9 = probe;
+                            s.stream = stream;
+                        }
+                    }
+                    if d.operation == 7 && s.lose_discard {
+                        return Err(-5);
                     }
                     s.result = if d.operation == 2 {
                         [
@@ -272,6 +310,160 @@ fn draw(c: &mut Client<Host, Host, Host>, commands: &[Command]) -> Result<(), is
         })
     }
 }
+#[test]
+fn video_session_opens_without_a_gpu_frame_and_is_reused_by_the_first_draw() {
+    let (mut client, state) = client();
+    assert!(client.prepare_surface(0, 969).is_err());
+    assert!(client.prepare_surface(1920, 4097).is_err());
+    assert!(state.borrow().calls.is_empty());
+    client.prepare_surface(1920, 969).unwrap();
+    {
+        let s = state.borrow();
+        assert_eq!(
+            s.calls,
+            [('c', op::OPEN as u64), ('c', op::IDENTITY as u64)]
+        );
+        assert!(s.seals.is_empty() && s.draws.is_empty());
+    }
+    begin(&mut client, 1920, 969);
+    let s = state.borrow();
+    assert_eq!(
+        s.calls
+            .iter()
+            .filter(|&&c| c == ('c', op::OPEN as u64))
+            .count(),
+        1
+    );
+    assert!(s.calls.contains(&('c', op::SUBMIT as u64)));
+}
+
+#[test]
+fn vp9_cold_start_qualifies_without_publishing_or_reopening_the_window() {
+    let (mut client, state) = client();
+    state.borrow_mut().pending_identity = true;
+    state.borrow_mut().context_test = Some((Vp9Probe::Matched, true));
+    state.borrow_mut().busy_once = Some(op::SUBMIT);
+    assert_eq!(client.prepare_vp9(1920, 969), Ok(true));
+    {
+        let s = state.borrow();
+        assert_eq!(
+            s.draws.iter().map(|d| d.operation).collect::<Vec<_>>(),
+            [1, 7]
+        );
+        assert_eq!(s.seq, 3);
+        assert!(s.clock >= 2);
+        assert!(s.pages.is_empty() && s.seals.is_empty() && s.payloads.is_empty());
+        assert_eq!(s.calls.last(), Some(&('c', op::VIDEO_STREAM as u64)));
+    }
+    assert_eq!(client.prepare_vp9(1920, 969), Ok(true));
+    begin(&mut client, 1920, 969);
+    // A decoder query must leave even an in-progress paint alone.
+    assert_eq!(client.prepare_vp9(800, 600), Ok(true));
+    let s = state.borrow();
+    assert_eq!(
+        s.calls
+            .iter()
+            .filter(|&&c| c == ('c', op::OPEN as u64))
+            .count(),
+        1
+    );
+    assert_eq!((s.width, s.height), (1920, 969));
+    assert_eq!(
+        s.draws.iter().map(|d| d.operation).collect::<Vec<_>>(),
+        [1, 7, 1]
+    );
+}
+
+#[test]
+fn vp9_matched_probe_still_needs_a_client_binding_and_a_stream_offer() {
+    let (mut client, state) = client();
+    state.borrow_mut().vp9 = Vp9Probe::Matched;
+    assert_eq!(client.prepare_vp9(740, 440), Ok(false));
+    state.borrow_mut().stream = true;
+    assert_eq!(client.prepare_vp9(740, 440), Ok(true));
+    let s = state.borrow();
+    assert!(s.draws.is_empty());
+    assert_eq!(
+        s.calls
+            .iter()
+            .filter(|&&c| c == ('c', op::OPEN as u64))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn vp9_does_not_open_for_invalid_windows_cpu_only_or_a_negative_probe() {
+    let (mut client, state) = client();
+    assert!(client.prepare_vp9(0, 440).is_err());
+    assert!(client.prepare_vp9(740, 4097).is_err());
+    assert!(state.borrow().calls.is_empty());
+    state.borrow_mut().no_offer = true;
+    assert_eq!(client.prepare_vp9(740, 440), Ok(false));
+    state.borrow_mut().no_offer = false;
+    state.borrow_mut().vp9 = Vp9Probe::Unconfirmed;
+    assert_eq!(client.prepare_vp9(740, 440), Ok(false));
+    assert!(!state.borrow().calls.contains(&('c', op::OPEN as u64)));
+}
+
+#[test]
+fn vp9_missing_stream_does_not_restart_the_driver_or_discard_a_normal_paint() {
+    for probe in [
+        Vp9Probe::Unreported,
+        Vp9Probe::Unconfirmed,
+        Vp9Probe::Matched,
+    ] {
+        let (mut client, state) = client();
+        state.borrow_mut().context_test = Some((probe, false));
+        for _ in 0..266 {
+            assert_eq!(client.prepare_vp9(740, 440), Ok(false));
+        }
+        begin(&mut client, 740, 440);
+        assert_eq!(client.prepare_vp9(740, 440), Ok(false));
+        let s = state.borrow();
+        assert_eq!(
+            s.draws.iter().map(|d| d.operation).collect::<Vec<_>>(),
+            [1, 7, 1]
+        );
+    }
+}
+
+#[test]
+fn vp9_allocation_pressure_leaves_the_painter_usable_without_double_discard() {
+    let (mut client, state) = client();
+    state.borrow_mut().frame_pressure = true;
+    assert_eq!(
+        client.prepare_vp9(740, 440),
+        Err(osaiku_gpu_protocol::channel::NO_SPACE)
+    );
+    assert!(client.healthy());
+    assert_eq!(client.prepare_vp9(740, 440), Ok(false));
+    begin(&mut client, 740, 440);
+    let s = state.borrow();
+    assert_eq!(
+        s.draws.iter().map(|d| d.operation).collect::<Vec<_>>(),
+        [1, 1]
+    );
+}
+
+#[test]
+fn vp9_busy_setup_is_retryable_and_lost_cleanup_fails_closed() {
+    let (mut client, state) = client();
+    state.borrow_mut().busy_once = Some(op::OPEN);
+    state.borrow_mut().context_test = Some((Vp9Probe::Matched, true));
+    assert_eq!(
+        client.prepare_vp9(800, 600),
+        Err(osaiku_gpu_protocol::channel::BUSY)
+    );
+    assert!(client.healthy());
+    state.borrow_mut().lose_discard = true;
+    assert_eq!(client.prepare_vp9(800, 600), Err(-5));
+    assert!(!client.healthy());
+    let calls = state.borrow().calls.len();
+    assert_eq!(client.prepare_vp9(800, 600), Err(-5));
+    assert_eq!(state.borrow().calls.len(), calls);
+}
+
 #[test]
 fn glyphs_share_one_sealed_pack_and_repeated_frames_reuse_exact_asset_identity() {
     let (mut c, s) = client();

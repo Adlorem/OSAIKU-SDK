@@ -19,6 +19,11 @@ const MAX_DRIVER_MEMORY_BYTES: u64 = 65535 * 4096;
 /// The main thread and up to 62 workers. A separate selector in the
 /// kernel's 64-bit timed-receive mask belongs to the document handler.
 pub const MAX_THREADS: u16 = 63;
+/// Per-application storage when the signed manifest omits private_data_bytes.
+pub const DEFAULT_PRIVATE_DATA_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_PRIVATE_DATA_BYTES: u64 = 256 * 1024 * 1024;
+pub const MIN_STACK_BYTES: u32 = 16 * 1024;
+pub const MAX_STACK_BYTES: u32 = 1024 * 1024;
 
 /// Signed discovery metadata only; categories confer no runtime privileges.
 pub mod category {
@@ -94,7 +99,7 @@ impl<'a> Manifest<'a> {
         }
         let version = u32_at(bytes, 8);
         if (domain == Domain::Application
-            && (&bytes[..8] != b"OSAMNF01" || !matches!(version, 1 | 2)))
+            && (&bytes[..8] != b"OSAMNF01" || !matches!(version, 1..=4)))
             || (domain == Domain::Driver
                 && (&bytes[..8] != b"OSADMF01" || !matches!(version, 1 | 2 | 3)))
         {
@@ -122,7 +127,7 @@ impl<'a> Manifest<'a> {
         if table + count * DESCRIPTOR_BYTES != bytes.len() {
             return Err(Error::Length);
         }
-        compatibility::Requirements::decode(
+        let requirements = compatibility::Requirements::decode(
             &bytes[MANIFEST_BYTES..MANIFEST_BYTES + compatibility_len],
         )
         .map_err(|_| Error::Compatibility)?;
@@ -135,7 +140,42 @@ impl<'a> Manifest<'a> {
             if usize::from(u16_at(bytes, 448)) >= category::NAMES.len() {
                 return Err(Error::Manifest);
             }
-            zero(&bytes[450..512])?;
+            let requires_1_1 = |id| {
+                requirements.protocols().any(|p| {
+                    p.id == id && !p.optional && p.version.major == 1 && p.version.minor >= 1
+                })
+            };
+            // v4 bit 0 distinguishes an explicit zero disk budget from the default.
+            if version == 4 {
+                if bytes[450] > 1 {
+                    return Err(Error::Manifest);
+                }
+                zero(&bytes[451..456])?;
+                zero(&bytes[468..512])?;
+                let stack = u32_at(bytes, 464);
+                if !(MIN_STACK_BYTES..=MAX_STACK_BYTES).contains(&stack)
+                    || stack % 4096 != 0
+                    || u64::from(stack) > u64_at(bytes, 32)
+                {
+                    return Err(Error::Limit);
+                }
+                if !requires_1_1(compatibility::protocol::PROCESS_CONTEXT) {
+                    return Err(Error::Compatibility);
+                }
+            } else {
+                zero(&bytes[450..456])?;
+                zero(&bytes[464..512])?;
+            }
+            if version == 3 || bytes[450] == 1 {
+                if u64_at(bytes, 456) > MAX_PRIVATE_DATA_BYTES {
+                    return Err(Error::Limit);
+                }
+                if !requires_1_1(compatibility::protocol::PRIVATE_DATA) {
+                    return Err(Error::Compatibility);
+                }
+            } else {
+                zero(&bytes[456..464])?;
+            }
         }
         let id = text(&bytes[64..192])?;
         if !identifier(id) || reserved_identity(id) {
@@ -282,6 +322,16 @@ impl<'a> Manifest<'a> {
     }
     pub fn io_bytes(&self) -> u64 {
         u64_at(self.bytes, 40)
+    }
+    /// Signed per-release disk limit. None preserves the v1/v2 storage contract.
+    pub fn private_data_bytes(&self) -> Option<u64> {
+        (self.domain == Domain::Application && (u32_at(self.bytes, 8) == 3 || self.bytes[450] == 1))
+            .then(|| u64_at(self.bytes, 456))
+    }
+    /// Initial application thread only. Earlier manifests keep the platform default.
+    pub fn stack_bytes(&self) -> Option<u32> {
+        (self.domain == Domain::Application && u32_at(self.bytes, 8) == 4)
+            .then(|| u32_at(self.bytes, 464))
     }
     pub fn threads(&self) -> u16 {
         u16_at(self.bytes, 48)

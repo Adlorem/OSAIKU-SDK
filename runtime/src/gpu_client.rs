@@ -112,6 +112,73 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
         self.wait.wait();
         Ok(())
     }
+    fn check_surface(&self, width: u32, height: u32) -> Result<(), isize> {
+        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+            return Err(-1);
+        }
+        if !self.healthy() {
+            return Err(-5);
+        }
+        Ok(())
+    }
+    /// Establish the same session used by BEGIN without submitting a frame.
+    /// A decoder can need this before a bitmap window has drawn any GPU layers.
+    pub fn prepare_surface(&mut self, width: u32, height: u32) -> Result<(), isize> {
+        self.check_surface(width, height)?;
+        self.connect(width, height)
+    }
+    /// Bind this application's decoder even if the window uses shared pixels.
+    /// A positive probe alone never authorizes a stream.
+    pub fn prepare_vp9(&mut self, width: u32, height: u32) -> Result<bool, isize> {
+        use osaiku_gpu_runtime::channel;
+        self.check_surface(width, height)?;
+        let probe = match self.channel.as_mut() {
+            // Once the renderer has accepted work, never interrupt a paint,
+            // resize its target from a decoder thread or repeat the probe.
+            Some(c) if c.next_scope().sequence != 1 => return c.vp9_stream(),
+            Some(c) => {
+                if c.identity().renderer != 0 && c.vp9_stream()? {
+                    return Ok(true);
+                }
+                c.vp9_probe()?
+            }
+            None => {
+                let t = self.transport.as_mut().ok_or(-5isize)?;
+                if channel::offer(t)?.is_none() {
+                    return Ok(false);
+                }
+                channel::vp9_probe(t)?
+            }
+        };
+        if probe == Vp9Probe::Unconfirmed {
+            return Ok(false);
+        }
+        self.connect(width, height)?;
+        if probe == Vp9Probe::Unreported {
+            // OPEN binds a renderer. Its first BEGIN creates the graphics
+            // context that triggers the driver's VP9 tests. Discard that
+            // private target before returning, without drawing or publishing.
+            const BEGIN: u32 = 1;
+            const DISCARD: u32 = 7;
+            for op in [BEGIN, DISCARD] {
+                if let Err(e) = self.control(op, true) {
+                    // A rejected BEGIN under pressure was already discarded
+                    // by the renderer. An uncertain cleanup cannot be reused.
+                    if op == DISCARD
+                        || !matches!(
+                            e,
+                            BUSY | osaiku_gpu_protocol::channel::FRAME_DEFERRED
+                                | osaiku_gpu_protocol::channel::NO_SPACE
+                        )
+                    {
+                        self.failed = true;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        self.channel.as_mut().unwrap().vp9_stream()
+    }
     fn connect(&mut self, width: u32, height: u32) -> Result<(), isize> {
         if self.channel.is_none() {
             let id =
@@ -134,6 +201,19 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
             }
         }
         Ok(())
+    }
+    fn control(&mut self, op: u32, wait_for_slot: bool) -> Result<[u64; 4], isize> {
+        let channel = self.channel.as_ref().ok_or(-5isize)?;
+        let identity = channel.identity();
+        let size = gpu_painter::encode_control(
+            channel.next_scope(),
+            identity.width,
+            identity.height,
+            op,
+            &mut self.wire,
+        )
+        .map_err(|_| -1isize)?;
+        self.submit(size, wait_for_slot)
     }
     fn submit(&mut self, length: usize, wait_for_slot: bool) -> Result<[u64; 4], isize> {
         let began = self.wait.now_ms()?;
@@ -225,15 +305,7 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
             {
                 return Err(-1);
             }
-            let size = gpu_painter::encode_control(
-                self.channel.as_ref().unwrap().next_scope(),
-                identity.width,
-                identity.height,
-                c.op,
-                &mut self.wire,
-            )
-            .map_err(|_| -1isize)?;
-            c.result = self.submit(size, false)?;
+            c.result = self.control(c.op, false)?;
             if c.op == 8 {
                 for n in 0..PACKS {
                     self.evict(n)?;
@@ -455,6 +527,63 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
     }
 }
 
+/// Successful preparation means the private probe target was discarded.
+/// This bit permits a read-only recheck. It never grants access by itself.
+#[cfg(any(test, all(target_os = "none", target_arch = "x86_64")))]
+mod video_admission {
+    use super::BUSY;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    pub(super) struct Qualification(AtomicBool);
+    impl Qualification {
+        pub const fn new() -> Self {
+            Self(AtomicBool::new(false))
+        }
+        pub fn publish(&self, ready: bool) {
+            self.0.store(ready, Ordering::Release);
+        }
+        pub fn during_paint(
+            &self,
+            width: u32,
+            height: u32,
+            check_binding: impl FnOnce() -> Result<bool, isize>,
+        ) -> Result<bool, isize> {
+            if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+                return Err(-1);
+            }
+            if !self.0.load(Ordering::Acquire) {
+                return Err(BUSY);
+            }
+            // No access to CLIENT or its scratch buffer. Revalidate each
+            // request with the kernel even after successful preparation.
+            if check_binding()? && self.0.load(Ordering::Acquire) {
+                Ok(true)
+            } else {
+                Err(BUSY)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn paint_contention_can_only_recheck_an_already_qualified_video_binding() {
+        let q = Qualification::new();
+        assert_eq!(q.during_paint(640, 360, || panic!()), Err(BUSY));
+        q.publish(true);
+        assert_eq!(q.during_paint(640, 360, || Ok(true)), Ok(true));
+        assert_eq!(q.during_paint(0, 360, || panic!()), Err(-1));
+        assert_eq!(q.during_paint(640, 360, || Ok(false)), Err(BUSY));
+        assert_eq!(q.during_paint(640, 360, || Err(-8)), Err(-8));
+        assert_eq!(
+            q.during_paint(640, 360, || {
+                q.publish(false);
+                Ok(true)
+            }),
+            Err(BUSY)
+        );
+        assert_eq!(q.during_paint(640, 360, || panic!()), Err(BUSY));
+    }
+}
+
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 mod native {
     use super::*;
@@ -481,6 +610,7 @@ mod native {
     unsafe impl Sync for Global {}
     static CLIENT: Global = Global(UnsafeCell::new(Client::new(Native, Native, Clock)));
     static LOCK: AtomicBool = AtomicBool::new(false);
+    static VIDEO: video_admission::Qualification = video_admission::Qualification::new();
     unsafe extern "C" fn dispatch(c: *mut Command) -> i32 {
         if c.is_null() {
             return 22;
@@ -491,7 +621,11 @@ mod native {
         {
             return crate::gpu_painter::CLIENT_CONTENDED as i32;
         }
-        let result = unsafe { (&mut *CLIENT.0.get()).dispatch(&mut *c) };
+        let client = unsafe { &mut *CLIENT.0.get() };
+        let result = unsafe { client.dispatch(&mut *c) };
+        if !client.healthy() {
+            VIDEO.publish(false);
+        }
         LOCK.store(false, Ordering::Release);
         result.err().map_or(0, |e| match e {
             BUSY | osaiku_gpu_protocol::channel::FRAME_DEFERRED => 16,
@@ -502,6 +636,23 @@ mod native {
             -8 => 13,
             _ => 5,
         })
+    }
+    pub(super) fn prepare_video(width: u32, height: u32) -> Result<bool, isize> {
+        if LOCK
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return VIDEO.during_paint(width, height, || {
+                osaiku_gpu_runtime::channel::vp9_stream(&mut Native)
+            });
+        }
+        VIDEO.publish(false);
+        // Serialize both setup commands with the painter. Only a fresh
+        // channel can start the private probe target.
+        let result = unsafe { (&mut *CLIENT.0.get()).prepare_vp9(width, height) };
+        VIDEO.publish(result == Ok(true));
+        LOCK.store(false, Ordering::Release);
+        result
     }
     pub fn install(application: u32) {
         install_if_granted(application, crate::launch::current().ok());
@@ -560,21 +711,30 @@ pub mod video {
     pub use osaiku_gpu_protocol::{backend as rpc, video::*};
     pub use osaiku_gpu_runtime::video_output::Reader;
     use osaiku_gpu_runtime::{backend::Client, channel::Channel, native::Native};
-    pub fn available() -> bool {
-        use osaiku_gpu_protocol::channel::{op, Message};
-        use osaiku_gpu_runtime::channel::Transport;
-        let request = Message::new(op::VIDEO_STREAM);
-        let mut expected = request;
-        expected.args[0] = 1;
-        let mut reply = Native.exchange(request, &mut []);
+    fn retry_busy(mut check: impl FnMut() -> Result<bool, isize>) -> Result<bool, isize> {
+        let mut reply = check();
         for _ in 0..3 {
             if reply != Err(osaiku_gpu_protocol::channel::BUSY) {
                 break;
             }
             crate::desktop::thread_sleep(1000);
-            reply = Native.exchange(request, &mut []);
+            reply = check();
         }
-        reply == Ok(expected)
+        reply
+    }
+    pub fn available() -> bool {
+        retry_busy(|| osaiku_gpu_runtime::channel::vp9_stream(&mut Native)) == Ok(true)
+    }
+    /// Serialize setup with drawing. Once qualified, use an independent
+    /// kernel binding query if a paint is in progress.
+    pub fn try_available_for_surface(width: u32, height: u32) -> Result<bool, isize> {
+        if !crate::gpu_painter::available() {
+            return Ok(false);
+        }
+        retry_busy(|| super::native::prepare_video(width, height))
+    }
+    pub fn available_for_surface(width: u32, height: u32) -> bool {
+        try_available_for_surface(width, height).unwrap_or(false)
     }
     pub fn route() -> Result<[u64; 5], isize> {
         let id = Channel::connect(Native)?.identity();

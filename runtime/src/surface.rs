@@ -1,5 +1,7 @@
 //! Experimental immutable pixel transport, independent of the old recipe wire.
 pub(crate) mod dirty;
+mod parallel;
+pub use parallel::{compare_pixels, fingerprint_rows};
 mod window_state;
 pub use window_state::{window_state_with, WindowState, WINDOW_STATE};
 mod frame;

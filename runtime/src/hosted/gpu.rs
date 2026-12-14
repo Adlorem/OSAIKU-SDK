@@ -60,6 +60,8 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
     scene: &osaiku_ui::paint::Scene<'_, L>,
     offer: FrameOffer,
     wire: &[u8],
+    prefer_shared: bool,
+    defer_video: bool,
     metadata: &mut Publication,
     commands: &mut [Command; gpu::COMMAND_CAPACITY],
     exchange: &mut impl FnMut(&Request, &mut [u8], &mut Receipt) -> isize,
@@ -69,8 +71,8 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         return Ok(None);
     }
     if FRAME_IN_USE.swap(true, Ordering::Acquire) {
-        log(gpu::CLIENT_CONTENDED, 0, 0, 0);
-        return Ok(None);
+        // Another publisher owns the layer callbacks as well as the renderer.
+        return Err(RasterError::Deferred);
     }
     struct PublicationGuard;
     impl Drop for PublicationGuard {
@@ -79,11 +81,34 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         }
     }
     let _frame_guard = PublicationGuard;
+    let layers = gpu::video_layers();
+    let page = layers.iter().flatten().next().copied();
+    // BEGIN_GPU always imports a complete target. A retained bitmap already
+    // has pixels, so let BEGIN_SHARED carry its damage to the compositor.
+    let shared = prefer_shared && page.is_none();
+    // A seek or close can remove the last layer before the deferred
+    // renderer target is released. Drain it on the next authorized draw.
+    if shared && (!DISCARD_FRAME.load(Ordering::Acquire) || FAILED.load(Ordering::Acquire)) {
+        return Ok(None);
+    }
     let mut query = Negotiation::gpu_default(graphics::capability::UI_RENDERER);
     if FAILED.load(Ordering::Acquire) {
         query.policy = graphics::policy::DIAGNOSTIC_CPU;
     }
-    let selected = graphics::negotiate_with(query, &mut *exchange).map_err(RasterError::Publish)?;
+    let wait = defer_video && page.is_some();
+    let fallback = |reason| {
+        if wait && matches!(reason, gpu::CHANNEL_BUSY | gpu::CLIENT_CONTENDED) {
+            return Err(RasterError::Deferred);
+        }
+        log(reason, 0, 0, 0);
+        Ok(None)
+    };
+    let selected = match graphics::negotiate_with(query, &mut *exchange) {
+        Err(PublishError::Transport(SYSCALL_ERR_BUSY)) if page.is_some() => {
+            return fallback(gpu::CHANNEL_BUSY)
+        }
+        other => other.map_err(RasterError::Publish)?,
+    };
     if selected.renderer == 0 {
         log(
             if FAILED.load(Ordering::Acquire) {
@@ -110,10 +135,12 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
                     FAILURE.store(e, Ordering::Release);
                     FAILED.store(true, Ordering::Release);
                 }
-                log(e, 0, 0, 0);
-                return Ok(None);
+                return fallback(e);
             }
         }
+    }
+    if shared {
+        return Ok(None);
     }
     let previous = DEVICE.swap(selected.device, Ordering::AcqRel);
     let generation = GENERATION.swap(selected.generation, Ordering::AcqRel);
@@ -129,8 +156,7 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
                 FAILURE.store(e, Ordering::Release);
                 FAILED.store(true, Ordering::Release);
             }
-            log(e, 0, 0, 0);
-            return Ok(None);
+            return fallback(e);
         }
     }
     let viewport = scene.layout().viewport;
@@ -139,8 +165,6 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         rect: [0, 0, viewport.width as i32, viewport.height as i32],
         ..Command::EMPTY
     };
-    let layers = gpu::video_layers();
-    let page = layers.iter().flatten().next().copied();
     let extent = (u64::from(viewport.width) << 32) | u64::from(viewport.height);
     let fingerprint = if page.is_some() {
         osaiku_ui::wire_hash(wire)
@@ -198,13 +222,16 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
     }
     let result = match rendered {
         Ok(r) => {
+            #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+            if page.is_some() {
+                super::delivery::published();
+            }
             RECOVERED.store(false, Ordering::Release);
             r
         }
         Err(e @ (gpu::CHANNEL_BUSY | gpu::CLIENT_CONTENDED)) => {
             DISCARD_FRAME.store(true, Ordering::Release);
-            log(e, 0, 0, 0);
-            return Ok(None);
+            return fallback(e);
         }
         Err(e) if e == no_space => {
             log(e, 0, 0, 0);
@@ -255,7 +282,7 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         let mut retries = 32;
         loop {
             let code = exchange(&request, bytes(&mut gpu_offer), &mut receipt);
-            if code == SYSCALL_ERR_BUSY && retries > 0 {
+            if code == SYSCALL_ERR_BUSY && page.is_none() && retries > 0 {
                 retries -= 1;
                 checkpoint().map_err(RasterError::Checkpoint)?;
                 continue;
@@ -277,7 +304,13 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         metadata
             .prepare(scene, request.handle, &[])
             .map_err(|e| RasterError::Publish(PublishError::Content(e)))?;
-        metadata.source_hash = osaiku_ui::wire_hash(wire);
+        // The immutable wire used for page reuse is the one being sealed.
+        // Never hash the page twice on a video frame.
+        metadata.source_hash = if page.is_some() {
+            fingerprint
+        } else {
+            osaiku_ui::wire_hash(wire)
+        };
         request.operation = SEAL;
         let code = exchange(&request, bytes(metadata), &mut receipt);
         if code != SYSCALL_OK {
@@ -301,10 +334,12 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
             }
         }
     }
-    let _ = gpu::call(&mut Command {
+    if let Err(gpu::CHANNEL_BUSY | gpu::CLIENT_CONTENDED) = gpu::call(&mut Command {
         op: 7,
         ..Command::EMPTY
-    });
+    }) {
+        DISCARD_FRAME.store(true, Ordering::Release);
+    }
     // DONE exported the native target and SEAL accepted that exact handle.
     // A fully clipped video command is omitted by the painter.
     #[cfg(target_os = "none")]
@@ -317,6 +352,10 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
                 clip.width != 0 && clip.height != 0
             })
             .count() as u32;
+        #[cfg(target_arch = "x86_64")]
+        if count != 0 {
+            super::delivery::sealed();
+        }
         if count > LOGGED_VIDEO_LAYERS.load(Ordering::Relaxed) {
             let line = if count == 2 {
                 "sdk-gpu-video:v1;format=NV12;window_sealed=1;layers=2\n"
@@ -339,5 +378,11 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
             log(0, stats.result[0], stats.result[1], stats.result[2]);
         }
     }
-    publication
+    match publication {
+        // A busy SEAL reaches this point only after successful cancellation.
+        Err(RasterError::Publish(PublishError::Transport(SYSCALL_ERR_BUSY))) if page.is_some() => {
+            fallback(gpu::CHANNEL_BUSY)
+        }
+        other => other,
+    }
 }

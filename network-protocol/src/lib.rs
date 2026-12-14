@@ -11,8 +11,14 @@ pub const MAGIC: u64 = 0x3154454e4941534f;
 /// and the kernel copies at most this many bytes through its own bounded
 /// per-request staging. Buffers are never forwarded as addresses.
 pub const BULK: usize = 32 * 1024;
-/// Request flags set by the broker, never by applications.
+/// Storage bound shared by the broker and IPv4 service, not a concurrency target.
+pub const CLIENT_SLOTS: usize = 32;
+pub const TCP_WINDOW: usize = 8 * 1024 * 1024;
+/// Flags are operation-specific. Applications may only opt into independent submission.
 pub mod flag {
+    /// Opt in per submission. Independent handles may finish in any order.
+    /// Consumed by the broker, never forwarded to the service.
+    pub const INDEPENDENT: u64 = 1 << 61;
     /// TAKE/COMPLETE: the request's bytes travel in the bulk buffer, not `data`.
     pub const BULK: u64 = 1 << 62;
 }
@@ -29,6 +35,10 @@ pub mod op {
     pub const STATUS: u64 = 9;
     pub const CANCEL: u64 = 10;
     pub const POLL: u64 = 11;
+    /// Suggested maximum (budget) and initial parallelism (kind).
+    pub const CAPACITY: u64 = 12;
+    /// Snapshot of this endpoint's still waiting receipt IDs. Does not consume them.
+    pub const WAITING: u64 = 13;
     pub const TAKE: u64 = 20;
     pub const COMPLETE: u64 = 21;
     pub const CONFIGURATION: u64 = 22;
@@ -163,7 +173,7 @@ impl Message {
             || n(1) != 1
             || n(15) != 0
             || n(13) > limit as u64
-            || !matches!(operation,1..=11|20..=25|30..=41)
+            || !matches!(operation,1..=13|20..=25|30..=41)
         {
             return Err(error::INVALID);
         }
