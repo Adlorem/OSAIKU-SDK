@@ -926,3 +926,45 @@ fn retained_shapes_compose_like_the_default_runs() {
         }
     }
 }
+
+/// A host scrolls a list that its style only clips. The recipe then names the
+/// node and the position; nothing else may move.
+#[test]
+fn a_recipe_admits_only_the_scroll_position_its_host_asked_for() {
+    use osaiku_ui::{symbol, text_model};
+    struct Nothing;
+    impl text_model::Model for Nothing {
+        fn text(&self, _: u32, _: &mut text_model::Text) -> core::fmt::Result {
+            Err(core::fmt::Error)
+        }
+        fn flag(&self, _: u32) -> Option<bool> {
+            None
+        }
+    }
+    let template = osaiku_ui::compiler::compile(
+        "<main id=\"root\"><section id=\"list\"></section><section id=\"other\"></section></main>",
+        "#list { overflow: hidden; }",
+    )
+    .unwrap();
+    let scrolled = |id, y| {
+        let mut document = template.clone();
+        let node = document.nodes.iter_mut().find(|n| n.id == symbol(id));
+        node.unwrap().scroll_y = y;
+        document
+    };
+    let list = symbol("list");
+    let admits = |document: &osaiku_ui::Document, scroll| {
+        text_model::matches_scrolled(&template, document, &Nothing, scroll)
+    };
+    assert!(admits(&template, (0, 0)) && admits(&template, (list, 0)));
+    assert!(admits(&scrolled("list", 31), (list, 31)));
+    assert!(!admits(&scrolled("list", 31), (list, 30)));
+    assert!(!admits(&template, (list, 31)));
+    assert!(!admits(&scrolled("other", 31), (list, 31)));
+    assert!(!admits(&scrolled("list", 31), (0, 0)));
+    assert!(!text_model::matches(
+        &template,
+        &scrolled("list", 31),
+        &Nothing
+    ));
+}

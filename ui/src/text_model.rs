@@ -48,6 +48,18 @@ fn bound_value(model: &impl Model, key: u32) -> Option<u16> {
 /// Focus and scrolling may vary; labels, actions, layout, visibility and enabled
 /// state cannot be rewritten by an untrusted transport. No allocation is used.
 pub fn matches(template: &crate::Document, document: &crate::Document, model: &impl Model) -> bool {
+    matches_scrolled(template, document, model, (0, 0))
+}
+
+/// As [`matches`], for a document whose host asked for `scroll`: the node with
+/// that id stands at exactly that offset, whether or not its own style makes
+/// it scroll. An id of 0 names no node.
+pub fn matches_scrolled(
+    template: &crate::Document,
+    document: &crate::Document,
+    model: &impl Model,
+    scroll: (u32, u32),
+) -> bool {
     if template.validate().is_err()
         || document.validate().is_err()
         || template.len != document.len
@@ -102,7 +114,9 @@ pub fn matches(template: &crate::Document, document: &crate::Document, model: &i
             }
         }
         expected.state |= actual.state & crate::state::FOCUSED;
-        if expected.style.overflow == 2 || expected.narrow.overflow == 2 {
+        if scroll.0 != 0 && expected.id == scroll.0 {
+            expected.scroll_y = scroll.1;
+        } else if expected.style.overflow == 2 || expected.narrow.overflow == 2 {
             expected.scroll_y = actual.scroll_y;
         }
         if expected != actual {
