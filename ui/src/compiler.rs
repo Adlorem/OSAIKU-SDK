@@ -804,13 +804,23 @@ fn property(computed: &mut Computed, name: &str, value: &str) -> Option<usize> {
             };
             11
         }
+        "font-weight" => {
+            let weight = match value {
+                "400" | "normal" => 0,
+                "600" | "bold" => Decoration::SEMIBOLD,
+                _ => return None,
+            };
+            d.vertical_align = d.vertical_align & !Decoration::SEMIBOLD | weight;
+            20
+        }
         "vertical-align" => {
+            let weight = d.vertical_align & Decoration::SEMIBOLD;
             d.vertical_align = match value {
                 "top" => 0,
                 "middle" => 1,
                 "bottom" => 2,
                 _ => return None,
-            };
+            } | weight;
             12
         }
         "border-radius" => {
@@ -936,7 +946,7 @@ fn styles(view: &mut Document, meta: &[Meta], css: &str, base: &str) -> Result<(
                     style.style.overflow = 2;
                     style.style.grow = true;
                 }
-                let mut ranks = [0; 20];
+                let mut ranks = [0; 21];
                 let mut align_items_at = 0;
                 let mut display = "block";
                 for rule in &rules {

@@ -387,7 +387,7 @@ fn default_and_zero_box_values_keep_the_original_paint_calls() {
         plain.iter().filter(|c| c.contains(" e9edf6 255")).count(),
         5
     );
-    assert_eq!(plain.iter().filter(|c| c.contains(" 4b5266 ")).count(), 1);
+    assert_eq!(plain.iter().filter(|c| c.contains(" 394551 ")).count(), 1);
 }
 
 #[test]
@@ -446,13 +446,13 @@ fn scrollbar_is_drawn_like_a_value_bar() {
     scene.paint(&mut calls);
     // The dark theme's translucent `track` under its opaque `accent` thumb.
     assert!(calls.0.iter().any(|c| c.contains(" ffffff 31 ")));
-    assert!(calls.0.iter().any(|c| c.contains(" a78bfa 255 ")));
+    assert!(calls.0.iter().any(|c| c.contains(" 96ff 255 ")));
     let image = pixels(&view, width, height, height);
     let at = |x: i32, y: i32| image[(y as u32 * width + x as u32) as usize];
     let thumb = bar.thumb;
     // Fully rounded: the thumb's corner is only partly covered, its middle is
     // solid accent.
-    assert_eq!(at(thumb.x, thumb.y + thumb.height as i32 / 2), 0xffa7_8bfa);
+    assert_eq!(at(thumb.x, thumb.y + thumb.height as i32 / 2), 0xff00_96ff);
     assert!(at(thumb.x, thumb.y) >> 24 < 0xff);
 }
 
@@ -603,9 +603,9 @@ fn styled_value_bar_background_replaces_the_builtin_track() {
         calls.0
     };
     let builtin = fills("ui-value-bar { color: #8899aa; }");
-    assert!(builtin.iter().any(|c| c.contains(" 4b5266 ")));
+    assert!(builtin.iter().any(|c| c.contains(" 394551 ")));
     let styled = fills("ui-value-bar { color: #8899aa; background-color: #223344; }");
-    assert!(!styled.iter().any(|c| c.contains(" 4b5266 ")));
+    assert!(!styled.iter().any(|c| c.contains(" 394551 ")));
     assert!(styled[0].contains("width: 100, height: 16 } 223344 255"));
     assert!(styled[1].contains("width: 50, height: 16 } 8899aa 255"));
 }

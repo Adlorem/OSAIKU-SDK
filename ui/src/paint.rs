@@ -573,7 +573,10 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                 Kind::Text | Kind::Button | Kind::Cell | Kind::TextInput => {
                     let text = self.text_of(i);
                     let at = aligned(r, text, s, decoration);
-                    painter.text(at, text, s.font_size, color, p.clip)
+                    painter.text(at, text, s.font_size, color, p.clip);
+                    if decoration.semibold() {
+                        painter.text(Rect { x: at.x + 1, ..at }, text, s.font_size, color, p.clip);
+                    }
                 }
                 Kind::TextArea => self.text_area(painter, i, r, s, p.clip),
                 Kind::Separator => painter.fill(Rect { height: 1, ..r }, color, p.clip),
@@ -1105,7 +1108,7 @@ fn aligned(r: Rect, text: &str, s: Style, decoration: Decoration) -> Rect {
         _ => 0,
     };
     let spare = r.height as i32 - size as i32;
-    let y = match decoration.vertical_align {
+    let y = match decoration.vertical_align & !Decoration::SEMIBOLD {
         1 => spare.div_euclid(2),
         2 => spare,
         _ => 0,

@@ -1,7 +1,7 @@
 //! Content-addressed artwork in a signed application. The full digest fits
 //! the existing 56-byte presentation field, including its type prefix.
 pub const NAME_BYTES: usize = 56;
-pub const SIZES: [u16; 10] = [8, 12, 16, 20, 24, 32, 36, 40, 48, 56];
+pub const SIZES: [u16; 10] = [8, 12, 16, 20, 24, 30, 32, 36, 40, 48];
 pub const BYTES: usize = {
     let mut total = 0;
     let mut i = 0;
@@ -87,7 +87,7 @@ mod tests {
             invalid[55] = b'b';
             assert!(digest(core::str::from_utf8(&invalid).unwrap()).is_none());
         }
-        assert_eq!(range(56).unwrap().end, BYTES);
+        assert_eq!(range(48).unwrap().end, BYTES);
         assert!(range(55).is_none());
         assert_eq!(fit(20, 19), Some(16));
     }

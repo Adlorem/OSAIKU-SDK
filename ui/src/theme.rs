@@ -96,22 +96,22 @@ pub const ACCENT_FILL: u8 = 15;
 pub const CONTENT: u8 = 16;
 const OPAQUE: u32 = 0xff00_0000;
 const DARK: [u32; TOKEN_COUNT as usize] = [
-    0xffe9edf6,
-    0xffaeb8cc,
+    OPAQUE | appearance::DARK.text,
+    0xffa9b4bf,
     OPAQUE | appearance::DARK.surface,
-    0xff3a4357,
-    0x1cffffff,
+    0xff1e2832,
+    0x14ffffff,
     0x1fffffff,
-    OPAQUE | appearance::ACCENTS[0].selected[0],
-    OPAQUE | appearance::ACCENTS[0].token[0],
+    OPAQUE | appearance::ACCENTS[1].selected[0],
+    OPAQUE | appearance::ACCENTS[1].token[0],
     0xff7aa7ff,
     0xffff9f9f,
     0xffffd66c,
-    0xff32384a,
-    0xff3e4760,
-    0xff4b5266,
-    OPAQUE | appearance::ACCENTS[0].fill,
-    0xff2a3244,
+    0xff19232d,
+    0xff26323e,
+    0xff394551,
+    OPAQUE | appearance::ACCENTS[1].fill,
+    0xff0f1821,
 ];
 const LIGHT: [u32; TOKEN_COUNT as usize] = [
     OPAQUE | appearance::LIGHT.text,

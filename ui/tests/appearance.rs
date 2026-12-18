@@ -25,7 +25,7 @@ fn selections_outside_the_tables_do_not_exist() {
         None
     );
     assert_eq!(
-        Appearance::new(Base::Dark, 0, 1, 0),
+        Appearance::new(Base::Dark, 1, 1, 1),
         Some(Appearance::DEFAULT)
     );
     assert_eq!(Appearance::DEFAULT.chrome(), &DARK);
@@ -41,8 +41,8 @@ fn shelf_coverage_is_the_rounded_remaining_opacity() {
                 .shelf_alpha()
         })
         .collect();
-    assert_eq!(SHELF_TRANSPARENCY, [0, 25, 50, 75]);
-    assert_eq!(alphas, [255, 191, 128, 64]);
+    assert_eq!(SHELF_TRANSPARENCY, [0, 20, 50, 75]);
+    assert_eq!(alphas, [255, 204, 128, 64]);
     assert_eq!(shelf_alpha(100), 0);
     assert_eq!(shelf_alpha(250), 0);
 }
@@ -100,6 +100,17 @@ fn contrast(a: u32, b: u32) -> f64 {
     };
     let (x, y) = (luminance(a) + 0.05, luminance(b) + 0.05);
     x.max(y) / x.min(y)
+}
+
+#[test]
+fn the_dark_palette_keeps_its_text_readable() {
+    let accent = ACCENTS[Base::Dark.accent()];
+    assert!(contrast(0xffffff, accent.fill) >= 4.5);
+    assert!(contrast(accent.token[0], DARK.surface) >= 4.5);
+    assert!(contrast(DARK.text, DARK.surface) >= 7.0);
+    assert!(contrast(DARK.text, DARK.title) >= 7.0);
+    assert!(contrast(DARK.text, accent.selected[0]) >= 7.0);
+    assert!(contrast(DARK.muted, DARK.title) >= 4.5);
 }
 
 #[test]

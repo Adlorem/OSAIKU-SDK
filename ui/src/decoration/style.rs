@@ -42,10 +42,11 @@ pub struct WindowStyle {
     pub focus_color: u32,
 }
 impl WindowStyle {
+    /// Application windows: square corners, set off by the shadow alone.
     pub const NATIVE: Self = Self {
-        corner_radius: 12,
+        corner_radius: 0,
         shadow: Falloff {
-            extent: 20,
+            extent: 23,
             color: 0,
             opacity: 96,
         },
@@ -56,6 +57,12 @@ impl WindowStyle {
         },
         border_color: super::theme::BORDER,
         focus_color: super::theme::FOCUS,
+    };
+    /// A shell menu's box: rounded like its `border-radius`, with a window's
+    /// shadow, so both leave the same footprint.
+    pub const POPUP: Self = Self {
+        corner_radius: 12,
+        ..Self::NATIVE
     };
     /// The native style in the light theme's colours.
     pub const NATIVE_LIGHT: Self = Self {
@@ -155,6 +162,8 @@ impl PreparedStyle {
 
 /// The built-in frame's style and renderer use one source of truth.
 pub static NATIVE: PreparedStyle = PreparedStyle::new(super::frame::STYLE);
+/// The shadow around a shell menu, in every base theme.
+pub static POPUP: PreparedStyle = PreparedStyle::new(WindowStyle::POPUP);
 /// The built-in frame in the light theme: the same geometry, other colours.
 pub static NATIVE_LIGHT: PreparedStyle = PreparedStyle::new(WindowStyle::NATIVE_LIGHT);
 
