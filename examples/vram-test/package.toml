@@ -1,0 +1,39 @@
+[package]
+id = "dev.osaiku.vramtest"
+name = "VRAM Test"
+category = "graphics"
+version = "0.2.0"
+sdk = "0.2.0"
+release = 3
+epoch = 1
+executable = "vramtest"
+permissions = 16 # GPU_RENDER
+memory_bytes = 16777216
+stack_bytes = 65536
+io_bytes = 65536
+threads = 1
+instances = 1
+surfaces = 1
+entry = "window"
+width = 620
+height = 464
+
+[compatibility]
+abi_major = 1
+abi_minor = 0
+protocols = [{ id = 1, major = 1, minor = 1 }, { id = 2, major = 1, minor = 1 }]
+
+[[resources]]
+name = "icon.svg"
+path = "icon.svg"
+kind = "icon"
+
+[[resources]]
+name = "locale.en"
+path = "locales/en.toml"
+kind = "data"
+
+[[resources]]
+name = "locale.pl"
+path = "locales/pl.toml"
+kind = "data"

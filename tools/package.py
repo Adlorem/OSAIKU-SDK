@@ -185,7 +185,7 @@ def pack(config, base, key, driver=False):
         if "executable" in p:
             raise ValueError("GPU v2 requires named backend and renderer, not executable")
         contract = gpu_contract(gpu)
-        components = [(4, "gpu-backend", read(base / gpu["backend"], 16 * 1024 * 1024)),
+        components = [(4, "gpu-backend", read(base / gpu["backend"], 96 * 1024 * 1024)),
                       (5, "gpu-renderer", read(base / gpu["renderer"], 128 * 1024 * 1024))]
     else:
         elf_limit = 128 * 1024 * 1024 if driver else APPLICATION_ELF_LIMIT

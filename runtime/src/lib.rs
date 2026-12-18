@@ -25,6 +25,8 @@ pub mod files;
 pub mod gpu_3d;
 pub mod gpu_client;
 pub mod gpu_compositor;
+pub mod gpu_copy;
+pub mod gpu_frames;
 pub mod gpu_painter;
 pub mod gpu_timing;
 pub mod graphics;
