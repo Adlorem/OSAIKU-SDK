@@ -38,11 +38,11 @@ impl Base {
             Self::Light => &LIGHT,
         }
     }
-    /// The accent a base theme comes with: Fiolet, or Brąz for the warm
+    /// The accent a base theme comes with: Niebieski, or Brąz for the warm
     /// light theme.
     pub const fn accent(self) -> usize {
         match self {
-            Self::Dark => 0,
+            Self::Dark => 1,
             Self::Light => 3,
         }
     }
@@ -83,23 +83,29 @@ pub struct Chrome {
     pub idle_text: u32,
     /// The assistant's mark, drawn on the shelf without a tile of its own.
     pub mark: u32,
+    /// The triangle in a window's corner that changes its size: at rest, and
+    /// under the pointer.
+    pub grip: [u32; 2],
 }
 
+/// Deep navy: flat surfaces that differ by a step of lightness instead of
+/// by outlines, white text and a bright blue accent (Niebieski).
 pub const DARK: Chrome = Chrome {
-    surface: 0x343d50,
-    title: 0x2d3548,
-    text: 0xe6edf7,
-    border: 0x606578,
-    focus: 0x7b7c91,
-    glow: 0x7169a8,
-    shelf: 0x222838,
-    muted: 0x8b91a0,
+    surface: 0x141e28,
+    title: 0x19232d,
+    text: 0xffffff,
+    border: 0x2a3642,
+    focus: 0x33414e,
+    glow: 0x141e28,
+    shelf: 0x19232d,
+    muted: 0x8f9ba7,
     edge: 0xffffff1f,
     rule: 0xffffff1a,
     detail: 0xffd78a,
-    tail: 0x474e5e,
-    idle_text: 0xb8bdd0,
+    tail: 0x394551,
+    idle_text: 0xaab4be,
     mark: 0xffffff,
+    grip: [0x4f5e6c, 0xe8eef4],
 };
 
 /// Warm paper: cream surfaces, brown ink and a brown accent (Brąz).
@@ -118,6 +124,7 @@ pub const LIGHT: Chrome = Chrome {
     tail: 0xd3c4b5,
     idle_text: 0x9a8a7c,
     mark: 0x2a221d,
+    grip: [0xbba998, 0x5a4636],
 };
 
 /// One accent is a set: the shell fill under white text (at least 4.5:1),
@@ -140,9 +147,9 @@ pub const ACCENTS: [Accent; 4] = [
     },
     // Niebieski
     Accent {
-        fill: 0x2a6bd0,
-        token: [0x7aa7ff, 0x2860c4],
-        selected: [0x2f4c80, 0xd3e1fa],
+        fill: 0x0076d0,
+        token: [0x0096ff, 0x0068b8],
+        selected: [0x123a5c, 0xd3e1fa],
     },
     // Morski
     Accent {
@@ -219,10 +226,10 @@ pub fn photo(preset: usize) -> Option<&'static [u8]> {
 
 /// Taskbar transparency steps in percent, as the user chooses them; the
 /// shelf is drawn with the remaining opacity.
-pub const SHELF_TRANSPARENCY: [u8; 4] = [0, 25, 50, 75];
+pub const SHELF_TRANSPARENCY: [u8; 4] = [0, 20, 50, 75];
 
 /// A complete, valid selection. The default is the dark theme over the
-/// mountain photograph.
+/// mountain photograph, which shows through the taskbar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Appearance {
     base: Base,
@@ -234,9 +241,9 @@ pub struct Appearance {
 impl Appearance {
     pub const DEFAULT: Self = Self {
         base: Base::Dark,
-        accent: 0,
+        accent: 1,
         background: 1,
-        shelf: 0,
+        shelf: 1,
     };
     /// None when an index is outside its table.
     pub const fn new(base: Base, accent: usize, background: usize, shelf: usize) -> Option<Self> {

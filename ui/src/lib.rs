@@ -302,7 +302,9 @@ pub struct Decoration {
     pub border_width: u8,
     /// Bit 0 top, 1 right, 2 bottom, 3 left.
     pub border_sides: u8,
-    /// Text placement inside the content box: 0 top, 1 middle, 2 bottom.
+    /// Text placement inside the content box: 0 top, 1 middle, 2 bottom;
+    /// with [`Decoration::SEMIBOLD`], the element's own text in a heavier
+    /// weight (CSS `font-weight: 600`, not inherited).
     pub vertical_align: u8,
     /// Vertical placement of a row's children: 0 start, 1 center, 2 end,
     /// 3 stretch (auto-height children fill the row).
@@ -324,6 +326,12 @@ pub struct Decoration {
     pub background_image: u8,
 }
 impl Decoration {
+    /// The UI typeface has one weight. A heavier one is the same glyph struck
+    /// twice, a pixel apart, as browsers do for a face without a bold.
+    pub const SEMIBOLD: u8 = 4;
+    pub fn semibold(self) -> bool {
+        self.vertical_align & Self::SEMIBOLD != 0
+    }
     pub const NONE: Self = Self {
         radius: 0,
         border_width: 0,
@@ -341,7 +349,7 @@ impl Decoration {
         self.border_width <= 16
             && self.border_sides <= 15
             && (self.border_width == 0) == (self.border_sides == 0)
-            && self.vertical_align <= 2
+            && self.vertical_align & !Self::SEMIBOLD <= 2
             && self.align_items <= 3
             && self.border_token <= theme::TOKEN_COUNT
             && (usize::from(self.background_image) <= appearance::BACKGROUNDS.len()

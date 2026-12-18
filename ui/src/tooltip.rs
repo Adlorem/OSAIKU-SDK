@@ -8,8 +8,8 @@ use crate::{
 
 pub const ACTION: u32 = crate::symbol("ui-tooltip");
 pub const DELAY_MS: u64 = 500;
-pub const FONT: u16 = 14;
-pub const LINE_HEIGHT: u32 = 20;
+pub const FONT: u16 = 16;
+pub const LINE_HEIGHT: u32 = 22;
 pub const PAD: u32 = 12;
 
 /// Application-side transient state. Never persists to disk or holds input.

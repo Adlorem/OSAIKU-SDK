@@ -155,9 +155,9 @@ pub fn slots(metrics: Metrics, width: u32, height: u32) -> Option<[HostSlot; SLO
         pair_width,
         pair_height,
     );
-    // An outlined square, as tall as the minimize dash is wide, centred in
+    // An outlined square, five-sixteenths of the control tall, centred in
     // the maximize control. Drawn by its border, so no glyph is needed.
-    let mark = (pair_height * 9 / 20)
+    let mark = (pair_height * 5 / 16)
         .max(6)
         .min(pair_width)
         .min(pair_height);
