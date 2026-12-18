@@ -120,3 +120,35 @@ fn rasterized_text_stays_in_its_line_box_and_band_height_never_changes_it() {
         assert!(*inked.first().unwrap() >= 2 && *inked.last().unwrap() < 2 + u32::from(size));
     }
 }
+
+/// `font-weight: 600` strikes the element's own text a second time, one pixel
+/// to the right; it is kept by the wire, by other alignments and not inherited.
+#[test]
+fn a_heavier_weight_is_the_same_text_struck_twice() {
+    let paint = |css: &str| {
+        let view = compile("<main id=\"root\"><h2 id=\"a\">Aplikacje</h2></main>", css).unwrap();
+        let mut wire = vec![0; MAX_WIRE];
+        let len = view.encode(&mut wire).unwrap();
+        let view = Document::decode(&wire[..len]).unwrap();
+        let scene = Scene::from_document(&view, 160, 40).unwrap();
+        let mut bytes = vec![0; 160 * 40 * 4];
+        raster::rows(&scene, 0, &mut bytes).unwrap();
+        bytes
+    };
+    let css = |weight: &str| {
+        format!("main {{ background-color: #000000; color: #ffffff; }} h2 {{ {weight} font-size: 24px; vertical-align: middle; width: 160px; height: 40px; }}")
+    };
+    let light = paint(&css(""));
+    let bold = paint(&css("font-weight: 600;"));
+    assert_eq!(light, paint(&css("font-weight: 400;")));
+    assert_eq!(bold, paint(&css("font-weight: bold;")));
+    let level = |bytes: &[u8], at: usize| bytes[at * 4];
+    let mut heavier = 0;
+    for at in 1..light.len() / 4 {
+        let expected = level(&light, at).max(level(&light, at - 1));
+        assert!(level(&bold, at) >= expected, "{at}");
+        heavier += usize::from(level(&bold, at) > level(&light, at));
+    }
+    assert!(heavier > 100);
+    assert!(compile("<main id=\"root\"></main>", "main { font-weight: 900; }").is_err());
+}

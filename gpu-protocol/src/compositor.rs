@@ -9,6 +9,45 @@ use crate::{
 /// retained NV12. Only a compositor that handles REPUBLISH_WINDOW may opt in.
 pub const NV12_LAYER_CAPABILITY: u64 = 0x4e56_3132;
 pub const ENABLE_NV12_LAYERS: u32 = 25;
+/// Returned in result[2] of a successful initialization by a renderer that
+/// draws [`MOVING_WINDOW`] and veils the menu of op 12. The `width` of op 12 is then the menu's opacity,
+/// 1..=255 (0: opaque), and `height` how many pixels left of the right end of
+/// `rect` it takes to fade in from nothing, where `rect` ends short of the
+/// menu in `window`. `clip[0]` is how far, in pixels, what shows through the
+/// menu is blurred (a standard deviation, 0: not at all), and `clip[1]` the
+/// menu's opacity, of 255, from which only the blurred display shows through;
+/// where the menu is fainter, the sharp one comes back with it. A renderer
+/// without the capability ignores these fields and draws the part of the menu
+/// inside `rect`.
+pub const MOTION_CAPABILITY: u64 = 0x4d4f_5645;
+/// The blurred scene behind a window that op 7 composes: `width` is how far it
+/// is blurred, in pixels (a standard deviation), `height` the window's opacity
+/// of 255 from which only the blurred scene shows through. Both are 0 for a
+/// window that is not blurred behind; only for [`MOTION_CAPABILITY`].
+pub const fn blur_valid(width: u32, height: u32) -> bool {
+    width <= 64 && height <= 255 && (width == 0) == (height == 0)
+}
+/// The triangle in a window's bottom right corner: its colour as RGB and from
+/// bit 24 on the size of the corner it takes, 1..=64. 0 draws none. The last
+/// argument of op 7 and of [`MOVING_WINDOW`], only for a renderer that
+/// answered with [`MOTION_CAPABILITY`].
+pub const fn grip_valid(word: u64) -> bool {
+    word == 0 || (word >> 24 >= 1 && word >> 24 <= 64)
+}
+/// Draw the window in `slot` on its way over the finished scene, which is not
+/// changed: its picture and shadow inside `rect`, `args[0]` (in parts of
+/// [`WINDOW_SCALE`]) times as large around the middle of its place `window`,
+/// with the opacity `args[1]` of 255 and the shadow extent `args[2]`. A window
+/// at another size than its texture is drawn with its title bar, `width`
+/// pixels high, at the new width, the `height` rightmost pixels of it keeping
+/// to the right; its contents keep their place, cut off or on a plain
+/// background. Both fields are 0 for a window at its own size. `clip`
+/// is what the window covers at rest, if it stands in the scene as the window
+/// composed last: the scene under it is shown there instead. It is empty for a
+/// window that is no longer in the scene. Only for a renderer that answered
+/// with [`MOTION_CAPABILITY`].
+pub const MOVING_WINDOW: u32 = 26;
+pub const WINDOW_SCALE: u64 = 1 << 16;
 /// Op 14 consumed the request but could not materialize this layered publication.
 /// No new revision was imported. Ask the same producer for a fresh window.
 pub const REPUBLISH_WINDOW: [u64; 4] = [0, 0, u64::MAX, 0];
@@ -42,7 +81,7 @@ impl Command {
         length: 0,
     };
     pub fn deferred(self) -> bool {
-        matches!(self.op, 6 | 7 | 8 | 9 | 12 | 13)
+        matches!(self.op, 6 | 7 | 8 | 9 | 12 | 13 | MOVING_WINDOW)
     }
     pub fn validate(self, viewport: (u32, u32)) -> Result<(), Error> {
         if self.width > 4160 || self.height > 4160 || self.slot >= 12 {
@@ -107,13 +146,28 @@ impl Command {
                     && rectangle(self.clip)
                     && self.args[0] <= 1
                     && self.args[2] <= 64
-                    && self.args[3] == 0
+                    && grip_valid(self.args[3])
+                    && blur_valid(self.width, self.height)
             }
             8 | 15 | 17 | 18 => zero && self.args == [0; 4] && self.slot == 0,
             10 => zero && self.slot == 0 && self.args[0] <= 1 && self.args[1..] == [0; 3],
             9 => rectangle(self.rect) && self.args == [0; 4],
             11 => self.slot < 8 && zero && self.args == [0; 4],
             12 | 13 => rectangle(self.rect) && self.args[0] <= 64 && self.args[1..] == [0; 3],
+            MOVING_WINDOW => {
+                self.slot < 8
+                    && ((self.width, self.height) == (0, 0)
+                        || (self.width > 0
+                            && self.width < self.window[3]
+                            && self.height < self.window[2]))
+                    && rectangle(self.rect)
+                    && rectangle(self.window)
+                    && (self.clip == [0; 4] || rectangle(self.clip))
+                    && (WINDOW_SCALE / 2..=WINDOW_SCALE * 2).contains(&self.args[0])
+                    && (1..=255).contains(&self.args[1])
+                    && self.args[2] <= 64
+                    && grip_valid(self.args[3])
+            }
             14 => {
                 self.slot < 8
                     && self.width > 0

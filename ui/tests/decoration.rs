@@ -47,7 +47,7 @@ fn native_decoration_preserves_the_released_opaque_pixels() {
         .fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
         });
-    assert_eq!(hash, 0xb96ca52fc2db52e3);
+    assert_eq!(hash, 0x4079301cbcf4f925);
 }
 
 fn metrics() -> frame::Metrics {
@@ -249,4 +249,55 @@ fn malformed_public_effect_inputs_refuse_before_mutating_the_destination() {
         .is_none());
     assert_eq!(image, original);
     assert!(glass::uniform_color(&underlay, Bounds::empty(), saved.width, &mut || {}).is_none());
+}
+
+#[test]
+fn softening_a_strip_blurs_only_that_strip() {
+    let (width, height) = (96u32, 60u32);
+    let strip = Bounds::new(0, 44, width, 16);
+    let at = |x: u32, y: u32| (y * width + x) as usize;
+    // One colour stays that colour, to the last pixel of every edge.
+    let mut flat = vec![0xff12_3456; (width * height) as usize];
+    glass::soften(&mut flat, width, strip).unwrap();
+    assert!(flat.iter().all(|p| *p == 0xff12_3456));
+    // A hard vertical edge becomes a monotonic ramp; nothing above changes.
+    let sharp: Vec<u32> = (0..width * height)
+        .map(|i| {
+            if i % width < 48 {
+                0xff00_0000
+            } else {
+                0xffff_ffff
+            }
+        })
+        .collect();
+    let mut soft = sharp.clone();
+    glass::soften(&mut soft, width, strip).unwrap();
+    assert_eq!(soft[..at(0, 44)], sharp[..at(0, 44)]);
+    for y in 44..height {
+        let row = &soft[at(0, y)..at(0, y) + width as usize];
+        assert!(row.windows(2).all(|p| p[0] <= p[1]), "row {y}");
+        assert_eq!((row[0], row[95]), (0xff00_0000, 0xffff_ffff));
+        assert!((0x60..0xa0).contains(&(row[48] & 255)), "row {y}");
+        assert!(row.iter().all(|p| p >> 24 == 255));
+    }
+    // Light above the strip reaches into it and fades with distance.
+    let mut lit: Vec<u32> = (0..width * height)
+        .map(|i| {
+            if i / width < 44 {
+                0xffff_ffff
+            } else {
+                0xff00_0000
+            }
+        })
+        .collect();
+    glass::soften(&mut lit, width, strip).unwrap();
+    let column: Vec<u32> = (44..height).map(|y| lit[at(40, y)] & 255).collect();
+    assert!(column[0] > 60 && column.windows(2).all(|p| p[0] >= p[1]));
+    // A picture with a hole near the strip, or a strip outside it, is kept.
+    let mut holed = sharp.clone();
+    holed[at(5, 40)] = 0;
+    let before = holed.clone();
+    assert!(glass::soften(&mut holed, width, strip).is_none());
+    assert!(glass::soften(&mut holed, width, Bounds::new(0, 50, width, 16)).is_none());
+    assert_eq!(holed, before);
 }

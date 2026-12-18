@@ -92,6 +92,91 @@ fn uniform_region(
     Some(first)
 }
 
+/// How many box passes [`soften`] makes: three are close to a Gaussian.
+const SOFTEN_PASSES: usize = 3;
+
+/// Blur `region` of an opaque picture in place, once: what a translucent
+/// shelf shows of the desktop background, without filtering any frame. Pixels
+/// around the region are read where the box reaches them, never written.
+/// `None`, with the picture untouched, for a region outside it or a picture
+/// with holes, whose missing pixels are painted elsewhere.
+pub fn soften(pixels: &mut [u32], stride: u32, region: Bounds) -> Option<()> {
+    let end = region.y.checked_add(region.height)? as usize;
+    let columns = stride as usize;
+    if !ui_window_compositor_bounds_valid(region)
+        || region.x.checked_add(region.width)? > stride
+        || pixels.len() % columns != 0
+        || end.checked_mul(columns)? > pixels.len()
+    {
+        return None;
+    }
+    let first = region.y.saturating_sub(RADIUS) as usize * columns;
+    let last = (end + RADIUS as usize)
+        .checked_mul(columns)?
+        .min(pixels.len());
+    if pixels[first..last].iter().any(|p| p >> 24 == 0) {
+        return None;
+    }
+    let rows = pixels.len() / columns;
+    let (x, y) = (region.x as usize, region.y as usize);
+    let (width, height) = (region.width as usize, region.height as usize);
+    // Columns first: they mix in the sharp rows above the region, which the
+    // passes along the rows then blur with everything else.
+    for _ in 0..SOFTEN_PASSES {
+        for column in x..x + width {
+            soften_line(pixels, column, columns, rows, y, height);
+        }
+    }
+    for _ in 0..SOFTEN_PASSES {
+        for row in y..end {
+            soften_line(pixels, row * columns, 1, columns, x, width);
+        }
+    }
+    Some(())
+}
+
+/// One sliding box along a line of `length` pixels `step` apart, writing
+/// `count` of them from `first`. The line's ends repeat their last pixel.
+fn soften_line(
+    pixels: &mut [u32],
+    base: usize,
+    step: usize,
+    length: usize,
+    first: usize,
+    count: usize,
+) {
+    const KEPT: usize = RADIUS as usize + 1;
+    let radius = RADIUS as isize;
+    let read =
+        |pixels: &[u32], at: isize| pixels[base + step * at.clamp(0, length as isize - 1) as usize];
+    let slot = |at: isize| at.rem_euclid(KEPT as isize) as usize;
+    let channels = |p: u32| [p >> 16 & 255, p >> 8 & 255, p & 255];
+    let first = first as isize;
+    // Pixels behind the write position are gone; keep their originals.
+    let mut behind = [0u32; KEPT];
+    let mut sum = [0u32; 3];
+    for at in first - radius..=first + radius {
+        let pixel = read(pixels, at);
+        if at <= first {
+            behind[slot(at)] = pixel;
+        }
+        for (total, value) in sum.iter_mut().zip(channels(pixel)) {
+            *total += value;
+        }
+    }
+    for at in first..first + count as isize {
+        let mean = sum.map(|total| (total + DIAMETER as u32 / 2) / DIAMETER as u32);
+        let leaving = channels(behind[slot(at - radius)]);
+        let entering = channels(read(pixels, at + 1 + radius));
+        // `at + 1` takes the ring slot of `at - radius`, which just left.
+        behind[slot(at + 1)] = read(pixels, at + 1);
+        pixels[base + step * at as usize] = 0xff00_0000 | mean[0] << 16 | mean[1] << 8 | mean[2];
+        for i in 0..3 {
+            sum[i] = sum[i] + entering[i] - leaving[i];
+        }
+    }
+}
+
 /// Composite premultiplied foreground over the filtered and tinted backdrop.
 /// Opaque text and image pixels retain their original RGB values.
 fn over_glass(cached: u32, glass: u32) -> u32 {

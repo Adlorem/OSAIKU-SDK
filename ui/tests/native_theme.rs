@@ -21,7 +21,7 @@ fn native_defaults_match_manager_and_local_overrides_are_property_wise() {
     let button = doc.nodes[1].style;
     assert_eq!(
         (button.height, button.font_size, button.text_align),
-        (32, 14, 1)
+        (32, 16, 1)
     );
     let decoration = doc.decoration(button);
     assert_eq!(
@@ -141,7 +141,7 @@ fn a_chosen_accent_repaints_accent_tokens_and_leaves_the_rest() {
         raster::rows(&scene, 0, &mut pixels).unwrap();
         pixels
     };
-    for (theme, own) in [(Theme::Dark, 0), (Theme::Light, 3)] {
+    for (theme, own) in [(Theme::Dark, 1), (Theme::Light, 3)] {
         // The palette's own accent, chosen or not, paints the same.
         assert_eq!(paint(theme, None), paint(theme, Some(own)));
         assert_ne!(paint(theme, None), paint(theme, Some((own + 1) % 4)));
