@@ -6,9 +6,13 @@ application. Request `GPU_RENDER` in the signed manifest (mask value `16` in
 after a successful hardware test. They stay on until the operator turns them
 off or the computer restarts.
 
-The driver decides what it draws and at which size. An application cannot send
-its own scene yet. Use the [3D interface](gpu-3d.md) of the desktop renderer
-for that.
+The driver decides what it draws. An application cannot send its own scene yet.
+Use the [3D interface](gpu-3d.md) of the desktop renderer for that.
+
+Call `wish(width, height)` before `take` to ask for pictures that fill your
+window, and again after each change of its size. Some drivers follow the wish,
+others have only one size, and an older system knows no wishes. The answer says
+which size counts.
 
 ```rust
 use osaiku_runtime::gpu_frames::{Error, Frames, Next, Transport};

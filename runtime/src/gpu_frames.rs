@@ -2,11 +2,12 @@
 //! application manifest. The operator turns the pictures on in Device
 //! Manager, for one application at a time and at most until restart.
 //!
-//! The driver of that adapter decides what it draws and at which size. The
-//! host asks it for the next picture only after this application took the
-//! last one, so calling [`Frames::take`] sets the pace. Each picture is a
-//! copy: nothing of the device is mapped and no pixel changes later.
-use osaiku_gpu_protocol::frames::{op, request, status, Reply, BYTES};
+//! The driver of that adapter decides what it draws. [`Frames::wish`] names the
+//! size that the window needs, and some drivers follow it. The host asks for
+//! the next picture only after this application took the last one, so calling
+//! [`Frames::take`] sets the pace. Each picture is a copy: nothing of the
+//! device is mapped and no pixel changes later.
+use osaiku_gpu_protocol::frames::{op, status, Reply, Request, BYTES};
 
 /// One picture that was copied to the caller.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -84,13 +85,26 @@ impl Transport for Native {
 pub struct Frames<T = Native> {
     transport: T,
     open: bool,
+    wish: Option<(u32, u32)>,
+    /// The host does not know wishes.
+    plain: bool,
 }
 impl<T: Transport> Frames<T> {
     pub const fn new(transport: T) -> Self {
         Self {
             transport,
             open: false,
+            wish: None,
+            plain: false,
         }
+    }
+
+    /// Ask for pictures of this size from now on. A driver may have only one
+    /// size, so the answers of [`Frames::take`] still decide: after
+    /// `Next::Size` use a buffer of that size. A picture that was drawn for an
+    /// earlier wish never arrives.
+    pub fn wish(&mut self, width: u32, height: u32) {
+        self.wish = (width != 0 && height != 0).then_some((width, height));
     }
 
     /// Take the newest picture, as rows without gaps of opaque ARGB pixels
@@ -138,8 +152,17 @@ impl<T: Transport> Frames<T> {
 
     fn send(&mut self, op: u32, pixels: &mut [u32]) -> Result<Reply, Error> {
         use crate::abi::*;
-        let mut record = request(op);
-        match self.transport.exchange(&mut record, pixels) {
+        let size = self.wish.filter(|_| op == op::TAKE && !self.plain);
+        let mut record = Request { op, size }.encode();
+        let mut code = self.transport.exchange(&mut record, pixels);
+        if code == SYSCALL_ERR_INVALID_BUFFER && size.is_some() {
+            // An older host takes a request with a wish for a broken one.
+            let plain = Request { op, size: None };
+            record = plain.encode();
+            code = self.transport.exchange(&mut record, pixels);
+            self.plain = code == SYSCALL_OK;
+        }
+        match code {
             SYSCALL_OK => Reply::decode(&record).ok_or(Error::Protocol),
             SYSCALL_ERR_PERMISSION_DENIED => Err(Error::PermissionDenied),
             // A host without this call refuses the mailbox arguments.
@@ -207,6 +230,57 @@ mod tests {
             crate::abi::SYSCALL_ERR_PERMISSION_DENIED
         });
         assert_eq!(denied.take(&mut []), Err(Error::PermissionDenied));
+    }
+
+    #[test]
+    fn a_wish_is_repeated_and_an_older_host_is_asked_without_it() {
+        for old in [false, true] {
+            let (mut asked, mut count) = ([(0, None); 5], 0);
+            let mut frames = Frames::new(|record: &mut [u8; BYTES], _: &mut [u32]| {
+                let request = Request::decode(record).unwrap();
+                asked[count] = (request.op, request.size);
+                count += 1;
+                if old && request.size.is_some() {
+                    return crate::abi::SYSCALL_ERR_INVALID_BUFFER;
+                }
+                let (width, height) = request.size.unwrap_or((576, 320));
+                *record = Reply {
+                    status: if request.op == op::CLOSE {
+                        status::CLOSED
+                    } else {
+                        status::SIZE
+                    },
+                    device: 9,
+                    width,
+                    height,
+                    ..Reply::default()
+                }
+                .encode();
+                0
+            });
+            let size = |width, height| {
+                Ok(Next::Size {
+                    device: 9,
+                    width,
+                    height,
+                })
+            };
+            assert_eq!(frames.take(&mut []), size(576, 320));
+            frames.wish(1320, 517);
+            let expected = if old { size(576, 320) } else { size(1320, 517) };
+            assert_eq!(frames.take(&mut []), expected);
+            assert_eq!(frames.take(&mut []), expected);
+            frames.close().unwrap();
+            let wish = (op::TAKE, Some((1320, 517)));
+            let plain = (op::TAKE, None);
+            let end = (op::CLOSE, None);
+            if old {
+                // Once is enough to know it.
+                assert_eq!(asked[..count], [plain, wish, plain, plain, end]);
+            } else {
+                assert_eq!(asked[..count], [plain, wish, wish, end]);
+            }
+        }
     }
 
     #[test]

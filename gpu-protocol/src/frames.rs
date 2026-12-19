@@ -48,15 +48,48 @@ pub struct Reply {
     pub signal_us: u32,
 }
 
+/// What an application asks for. A wish for a size goes with `op::TAKE`. A
+/// driver that draws only one size ignores it, and the reply names the size
+/// that counts. Hosts before protocol 1.1 refuse a request with a wish.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Request {
+    pub op: u32,
+    /// Width and height in pixels.
+    pub size: Option<(u32, u32)>,
+}
+impl Request {
+    pub fn encode(self) -> [u8; BYTES] {
+        let (width, height) = self.size.unwrap_or((0, 0));
+        let mut out = [0; BYTES];
+        out[..8].copy_from_slice(REQUEST);
+        out[8..12].copy_from_slice(&self.op.to_le_bytes());
+        out[12..16].copy_from_slice(&width.to_le_bytes());
+        out[16..20].copy_from_slice(&height.to_le_bytes());
+        out
+    }
+    pub fn decode(bytes: &[u8; BYTES]) -> Option<Self> {
+        let size = (u32_at(bytes, 12), u32_at(bytes, 16));
+        let request = Self {
+            op: u32_at(bytes, 8),
+            size: (size != (0, 0)).then_some(size),
+        };
+        let valid = match request {
+            Self {
+                op: op::TAKE,
+                size: Some((width, height)),
+            } => width != 0 && height != 0,
+            Self { op, size: None } => matches!(op, op::TAKE | op::CLOSE),
+            _ => false,
+        };
+        (valid && request.encode() == *bytes).then_some(request)
+    }
+}
+/// A request without a wish.
 pub fn request(op: u32) -> [u8; BYTES] {
-    let mut out = [0; BYTES];
-    out[..8].copy_from_slice(REQUEST);
-    out[8..12].copy_from_slice(&op.to_le_bytes());
-    out
+    Request { op, size: None }.encode()
 }
 pub fn requested(bytes: &[u8; BYTES]) -> Option<u32> {
-    let op = u32_at(bytes, 8);
-    (matches!(op, op::TAKE | op::CLOSE) && *bytes == request(op)).then_some(op)
+    Request::decode(bytes).map(|r| r.op)
 }
 
 impl Reply {
@@ -110,6 +143,25 @@ mod tests {
         }
         assert_eq!(requested(&request(0)), None);
         assert_eq!(requested(&request(3)), None);
+        let wish = Request {
+            op: op::TAKE,
+            size: Some((1320, 517)),
+        };
+        assert_eq!(Request::decode(&wish.encode()), Some(wish));
+        assert_eq!(requested(&wish.encode()), Some(op::TAKE));
+        for at in 0..BYTES {
+            let mut bytes = wish.encode();
+            bytes[at] ^= 0x80;
+            assert_ne!(Request::decode(&bytes), Some(wish), "{at}");
+        }
+        for (op, size) in [
+            (op::CLOSE, (64, 64)),
+            (op::TAKE, (0, 9)),
+            (op::TAKE, (9, 0)),
+        ] {
+            let size = Some(size);
+            assert_eq!(Request::decode(&Request { op, size }.encode()), None);
+        }
         let reply = Reply {
             status: status::READY,
             device: 0x1_0100,
