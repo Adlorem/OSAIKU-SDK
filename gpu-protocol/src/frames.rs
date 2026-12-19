@@ -85,9 +85,7 @@ impl Reply {
             device: u64_at(bytes, 48),
         };
         let valid = match reply.status {
-            status::READY => {
-                reply.size().is_some() && reply.number != 0 && reply.device != 0
-            }
+            status::READY => reply.size().is_some() && reply.number != 0 && reply.device != 0,
             status::SIZE => reply.size().is_some() && reply.device != 0,
             status::WAIT | status::UNAVAILABLE | status::BUSY | status::CLOSED => true,
             _ => false,
