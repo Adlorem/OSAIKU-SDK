@@ -39,7 +39,7 @@ mod window_buffer {
             let id = STATE.with(|s| {
                 let mut s = s.borrow_mut();
                 if s.most != 0 && s.next == s.most {
-                    return Err(-10);
+                    return Err(-10isize);
                 }
                 s.next += 1;
                 Ok(s.next)
