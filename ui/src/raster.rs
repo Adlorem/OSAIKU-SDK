@@ -75,6 +75,32 @@ struct Band<'a> {
     viewport: Rect,
 }
 impl Band<'_> {
+    /// The visible rows of an image, with the bytes that they go to.
+    fn image_rows(
+        &mut self,
+        at: Rect,
+        image: &'static crate::image::Image,
+        clip: Rect,
+        mut paint: impl FnMut(&mut [u8], &[u32]),
+    ) {
+        let visible = Rect {
+            width: at.width.min(u32::from(image.width)),
+            height: at.height.min(u32::from(image.height)),
+            ..at
+        }
+        .intersect(clip)
+        .intersect(self.viewport);
+        for y in visible.y..visible.bottom() {
+            let source =
+                (y - at.y) as usize * usize::from(image.width) + (visible.x - at.x) as usize;
+            let Some(pixels) = image.pixels.get(source..) else {
+                break;
+            };
+            let count = pixels.len().min(visible.width as usize);
+            let start = (y - self.viewport.y) as usize * self.stride + visible.x as usize * 4;
+            paint(&mut self.bytes[start..start + 4 * count], &pixels[..count]);
+        }
+    }
     fn dot(&mut self, x: i32, y: i32, color: u32, alpha: u8, clip: Rect) {
         if alpha == 0 || !clip.contains(x, y) || !self.viewport.contains(x, y) {
             return;
@@ -95,23 +121,7 @@ impl Painter for Band<'_> {
         r.width != 0 && r.height != 0
     }
     fn image(&mut self, at: Rect, image: &'static crate::image::Image, clip: Rect) {
-        let visible = Rect {
-            width: at.width.min(u32::from(image.width)),
-            height: at.height.min(u32::from(image.height)),
-            ..at
-        }
-        .intersect(clip)
-        .intersect(self.viewport);
-        for y in visible.y..visible.bottom() {
-            let source =
-                (y - at.y) as usize * usize::from(image.width) + (visible.x - at.x) as usize;
-            let Some(pixels) = image.pixels.get(source..) else {
-                break;
-            };
-            let count = pixels.len().min(visible.width as usize);
-            let pixels = &pixels[..count];
-            let start = (y - self.viewport.y) as usize * self.stride + visible.x as usize * 4;
-            let row = &mut self.bytes[start..start + 4 * count];
+        self.image_rows(at, image, clip, |row, pixels| {
             if pixels.iter().all(|&pixel| pixel >> 24 == 255) {
                 for (dst, pixel) in row.chunks_exact_mut(4).zip(pixels) {
                     dst.copy_from_slice(&pixel.to_le_bytes());
@@ -130,7 +140,15 @@ impl Painter for Band<'_> {
                     }
                 }
             }
-        }
+        });
+    }
+    fn picture(&mut self, at: Rect, image: &'static crate::image::Image, clip: Rect) {
+        const MARK: u32 = (crate::image::PICTURE_ALPHA as u32) << 24;
+        self.image_rows(at, image, clip, |row, pixels| {
+            for (dst, pixel) in row.chunks_exact_mut(4).zip(pixels) {
+                dst.copy_from_slice(&(pixel & 0x00ff_ffff | MARK).to_le_bytes());
+            }
+        });
     }
     fn fill_alpha(&mut self, rect: Rect, color: u32, alpha: u8, clip: Rect) {
         let rect = rect.intersect(clip).intersect(self.viewport);
@@ -227,6 +245,73 @@ impl Painter for Band<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_replaces_what_is_behind_it_and_says_so() {
+        use crate::image::{Image, ImageSet};
+        // The colours of a window's background, with every alpha there is.
+        static PIXELS: [u32; 6] = [
+            0xff18_2230,
+            0x0018_2230,
+            0x8018_2230,
+            0xfe12_3456,
+            0xff00_0000,
+            0xffff_ffff,
+        ];
+        static IMAGES: [Image; 1] = [Image {
+            width: 3,
+            height: 2,
+            pixels: &PIXELS,
+        }];
+        let document = |name| {
+            crate::compiler::compile(
+                &alloc::format!("<main id=\"root\"><ui-icon id=\"a\" src=\"{name}\"></ui-icon></main>"),
+                "main { background-color: #405060; padding: 0px; } #a { width: 5px; height: 4px; padding: 0px; }",
+            )
+            .unwrap()
+        };
+        let drawn = |name: &'static str| {
+            let document = document(name);
+            let sets = [ImageSet {
+                name,
+                images: &IMAGES,
+            }];
+            let scene = Scene::from_document(&document, 5, 4)
+                .unwrap()
+                .with_images(&sets);
+            let mut whole = [0; 80];
+            rows(&scene, 0, &mut whole).unwrap();
+            // Bands and columns give the same pixels as the whole surface.
+            for y in 0..4 {
+                let mut band = [0; 20];
+                rows(&scene, y, &mut band).unwrap();
+                columns(&scene, y, 2, 2, &mut band).unwrap();
+                assert_eq!(band, whole[y as usize * 20..][..20]);
+            }
+            whole
+                .chunks_exact(4)
+                .map(|p| u32::from_le_bytes(p.try_into().unwrap()))
+                .collect::<alloc::vec::Vec<_>>()
+        };
+        let behind = 0xff40_5060;
+        let picture = drawn("picture-scene");
+        let mut marked = 0;
+        for (i, pixel) in picture.iter().enumerate() {
+            let (x, y) = (i % 5, i / 5);
+            if (1..4).contains(&x) && (1..3).contains(&y) {
+                let source = PIXELS[(y - 1) * 3 + x - 1] & 0x00ff_ffff;
+                assert_eq!(*pixel, 0xfe00_0000 | source);
+                marked += 1;
+            } else {
+                assert_eq!(*pixel, behind);
+            }
+        }
+        assert_eq!(marked, 6);
+        // Any other image keeps its own transparency and is never marked.
+        let icon = drawn("scene");
+        assert_eq!((icon[6], icon[7]), (0xff18_2230, behind));
+        assert!(icon.iter().all(|pixel| pixel >> 24 == 255));
+    }
 
     #[test]
     fn row_fill_matches_scalar_blend_and_refuses_empty_intersections() {

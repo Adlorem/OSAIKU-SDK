@@ -58,6 +58,16 @@ pub fn runs<P: crate::paint::Painter + ?Sized>(
 /// the element's `color`, so one build follows every theme and accent.
 pub const TINT_PREFIX: &str = "tint-";
 
+/// Prefix of an image set that is a picture, such as a photo or a scene that
+/// another card has drawn. Its pixels replace what is behind them.
+pub const PICTURE_PREFIX: &str = "picture-";
+
+/// Alpha of a picture in a window's surface. A compositor lets the desktop show
+/// through pixels that have the colour of the window's background, and a dark
+/// picture has many of those. This value says that it is a picture. To anybody
+/// who does not know that, it is opaque but for one part in 255.
+pub const PICTURE_ALPHA: u8 = 254;
+
 /// `runs` for a mask (a set named `tint-...`): each pixel's alpha, scaled by
 /// `alpha`, in `color` (RGB).
 pub fn tinted_runs<P: crate::paint::Painter + ?Sized>(

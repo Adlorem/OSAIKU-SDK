@@ -472,6 +472,14 @@ application colours each icon with a rule such as
 `.badge-icon { color: theme(accent); }`. `generate-icons.py` keeps only
 the coverage of such sources.
 
+A set whose name starts with `picture-` (`image::PICTURE_PREFIX`) is a picture,
+such as a photo or a scene that another card has drawn. Its pixels replace what
+is behind them, and their alpha in the window's surface is 254
+(`image::PICTURE_ALPHA`). The compositor lets the desktop show through pixels
+with the colour of the window's background. The mark keeps it from doing that
+with dark parts of a picture. A system that does not know the mark shows the
+picture as any other image.
+
 ## Popup menus
 
 ```html
