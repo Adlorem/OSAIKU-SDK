@@ -1,0 +1,18 @@
+main { padding: 18px; gap: 14px; }
+header { gap: 4px; height: 54px; }
+h1 { font-size: 22px; height: 28px; }
+p { height: 22px; }
+#subtitle { color: theme(muted); }
+#result { flex-grow: 1; background-color: theme(content); padding: 14px; gap: 10px; }
+#stage { height: 28px; font-size: 18px; }
+#progress { height: 8px; border-radius: 4px; }
+#note { height: 24px; color: theme(muted); }
+#metrics { flex-direction: row; gap: 14px; height: 116px; }
+.metric { flex-grow: 1; background-color: theme(content); padding: 14px; gap: 6px; }
+.rate { height: 30px; font-size: 20px; }
+.detail { color: theme(muted); }
+footer { flex-direction: row; height: 36px; gap: 10px; }
+button { width: 132px; height: 36px; }
+.primary { background-color: theme(accent-fill); color: #ffffff; border-width: 0px; }
+.primary:focus { color: #ffffff; }
+.primary:disabled { background-color: theme(track); color: theme(muted); }

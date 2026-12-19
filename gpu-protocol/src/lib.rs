@@ -6,6 +6,8 @@ pub mod buffer;
 pub mod channel;
 pub mod compositor;
 pub mod control;
+pub mod copy;
+pub mod frames;
 pub mod platform;
 pub mod render;
 pub mod resources;
@@ -14,7 +16,8 @@ pub mod scene;
 pub const PACKAGE_BYTES: usize = 192;
 pub const BACKEND_COMPONENT: u16 = 4;
 pub const RENDERER_COMPONENT: u16 = 5;
-pub const MAX_BACKEND_ELF: u64 = 16 * 1024 * 1024;
+/// A backend carries the firmware of its device, which can be large.
+pub const MAX_BACKEND_ELF: u64 = 96 * 1024 * 1024;
 pub const MAX_RENDERER_ELF: u64 = 128 * 1024 * 1024;
 pub const MAX_PROCESS_BYTES: u64 = 1024 * 1024 * 1024;
 

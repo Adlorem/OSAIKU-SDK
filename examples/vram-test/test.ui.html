@@ -1,0 +1,28 @@
+<main id="vram-test">
+  <header id="heading">
+    <h1 id="title" bind:text="title">VRAM Test</h1>
+    <p id="subtitle" bind:text="l10n.dev.osaiku.vramtest.subtitle"></p>
+  </header>
+  <section id="result">
+    <p id="stage" bind:text="stage"></p>
+    <p id="counts" bind:text="counts"></p>
+    <ui-value-bar id="progress" bind:value="progress"></ui-value-bar>
+    <p id="note" bind:text="note"></p>
+  </section>
+  <section id="metrics">
+    <section id="engine" class="metric">
+      <p id="ce-title" bind:text="l10n.dev.osaiku.vramtest.ce-title"></p>
+      <p id="ce-rate" class="rate" bind:text="ce-rate"></p>
+      <p id="ce-detail" class="detail" bind:text="ce-detail"></p>
+    </section>
+    <section id="application" class="metric">
+      <p id="host-title" bind:text="l10n.dev.osaiku.vramtest.host-title"></p>
+      <p id="host-rate" class="rate" bind:text="host-rate"></p>
+      <p id="host-detail" class="detail" bind:text="host-detail"></p>
+    </section>
+  </section>
+  <footer id="actions">
+    <button id="start" action="start" class="primary" bind:text="l10n.dev.osaiku.vramtest.start" bind:disabled="locked">Start</button>
+    <button id="cancel" action="cancel" bind:text="l10n.dev.osaiku.vramtest.cancel" bind:disabled="inactive">Cancel</button>
+  </footer>
+</main>
