@@ -10,6 +10,10 @@ pub const ALLOC_NO_SPACE: isize = -28;
 /// (compositord); the kernel funds it from the frames held at handoff.
 pub const ALLOC_WRITABLE: u64 = 1;
 pub const ALLOC_DISPLAY: u64 = 2;
+/// Pages of a picture that [`op::PICTURE`] has opened, alone and for reading.
+/// args[2] is its session and args[3] the first page. They are not charged to
+/// the backend, and the returned CPU address is never mapped.
+pub const ALLOC_PICTURE: u64 = 4;
 /// GPU platform protocol (id 11) feature bit: the kernel accepts ALLOC_DISPLAY
 /// and funds it from a display-owner grant. A backend that sends the flag must
 /// require this bit in its manifest, so an older kernel refuses the package at
@@ -21,6 +25,9 @@ pub const FEATURE_PENDING_WINDOW: u64 = 2;
 pub const FEATURE_RANGE_SYNC: u64 = 4;
 /// RECEIVE_WAIT can distinguish a latched device interrupt from its timeout.
 pub const FEATURE_IRQ_NOTICE: u64 = 8;
+/// [`op::PICTURE`] and [`ALLOC_PICTURE`]: pictures that another GPU of this
+/// computer has finished. The pages belong to the kernel.
+pub const FEATURE_PICTURES: u64 = 16;
 pub const SYNC_PEER_WRITES: u64 = 1;
 pub const HANDOFF_VERSION: u64 = 1;
 /// Backend attests retirement of firmware GT work and coherent WB RAM access.
@@ -68,6 +75,25 @@ pub mod op {
     pub const DISPLAY: u64 = 19;
     /// Kernel-owned scanout, independently recoverable after backend death.
     pub const DISPLAY_CONTROL: u64 = 20;
+    /// Pictures of another GPU, see [`super::picture`].
+    pub const PICTURE: u64 = 21;
+}
+/// args[0] of [`op::PICTURE`]. No action names a process, a device or an
+/// address that the kernel has not given out, and a refusal is a reply.
+pub mod picture {
+    /// This backend and its renderer can read such pictures.
+    pub const OFFER: u64 = 1;
+    /// args[1..5] name the renderer of the application like a grant, args[5]
+    /// the number of the picture that the application keeps now. The reply has
+    /// its session, first page, pages, width and height, or only zeros if the
+    /// application does not keep it. The picture does not change before CLOSE.
+    pub const OPEN: u64 = 2;
+    /// args[1] is the session and args[2] the number. No GPU work that was
+    /// accepted reads the picture any more.
+    pub const CLOSE: u64 = 3;
+    /// Whether the pictures of the session args[1] still come. Pages of a
+    /// session that has ended should be released.
+    pub const ALIVE: u64 = 4;
 }
 pub mod display {
     pub const VERSION: u64 = 3;
@@ -149,7 +175,7 @@ impl Message {
             return Err(super::Error::Reserved);
         }
         let n = |at| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
-        if !(op::INFO..=op::DISPLAY_CONTROL).contains(&n(8)) {
+        if !(op::INFO..=op::PICTURE).contains(&n(8)) {
             return Err(super::Error::Version);
         }
         let scope = Scope {
@@ -281,13 +307,22 @@ impl Message {
                 2
             }
             op::ALLOCATE => {
-                if !(1..=MAX_PAGES).contains(&self.args[0])
-                    || self.args[1] & !(ALLOC_WRITABLE | ALLOC_DISPLAY) != 0
-                {
+                if !(1..=MAX_PAGES).contains(&self.args[0]) {
                     return Err(super::Error::Budget);
                 }
-                2
+                match self.args[1] {
+                    ALLOC_PICTURE if self.args[2] != 0 => 4,
+                    flags if flags & !(ALLOC_WRITABLE | ALLOC_DISPLAY) == 0 => 2,
+                    _ => return Err(super::Error::Budget),
+                }
             }
+            op::PICTURE => match self.args[0] {
+                picture::OFFER => 1,
+                picture::OPEN if !self.args[1..6].contains(&0) => 6,
+                picture::CLOSE if !self.args[1..3].contains(&0) => 3,
+                picture::ALIVE if self.args[1] != 0 => 2,
+                _ => return Err(super::Error::Identity),
+            },
             op::SYNC => {
                 let [handle, offset, bytes, mode, ..] = self.args;
                 if handle == 0 {
@@ -378,6 +413,44 @@ pub fn contains(start: u64, bytes: u64) -> bool {
         })
 }
 #[cfg(test)]
+mod picture_tests {
+    use super::*;
+    #[test]
+    fn every_action_has_its_own_exact_arguments() {
+        let scope = Scope {
+            attempt: 1,
+            selection: 1,
+            device: 1,
+            connection: 1,
+            digest: [1; 32],
+        };
+        for (action, used) in [
+            (picture::OFFER, 0),
+            (picture::OPEN, 5),
+            (picture::CLOSE, 2),
+            (picture::ALIVE, 1),
+        ] {
+            let mut m = Message::new(op::PICTURE, scope);
+            m.args[0] = action;
+            m.args[1..=used].fill(3);
+            assert_eq!(m.request(), Ok(()), "{action}");
+            assert_eq!(Message::decode(&m.encode()), Ok(m));
+            for at in 1..=used {
+                let mut less = m;
+                less.args[at] = 0;
+                assert!(less.request().is_err(), "{action} {at}");
+            }
+            m.args[used + 1] = 1;
+            assert!(m.request().is_err(), "{action}");
+        }
+        for action in [0, 5] {
+            let mut m = Message::new(op::PICTURE, scope);
+            m.args[0] = action;
+            assert!(m.request().is_err());
+        }
+    }
+}
+#[cfg(test)]
 mod allocate_flag_tests {
     use super::*;
     #[test]
@@ -400,8 +473,22 @@ mod allocate_flag_tests {
             m.args[1] = flags;
             assert!(m.request().is_ok(), "flags {flags}");
         }
-        m.args[1] = 4;
+        m.args[1] = 8;
         assert!(m.request().is_err());
+        // Pages of a picture need its session and allow nothing else.
+        m.args[1] = ALLOC_PICTURE;
+        assert!(m.request().is_err());
+        (m.args[2], m.args[3]) = (7, 2048);
+        assert!(m.request().is_ok());
+        for flags in [
+            0,
+            ALLOC_PICTURE | ALLOC_WRITABLE,
+            ALLOC_PICTURE | ALLOC_DISPLAY,
+        ] {
+            m.args[1] = flags;
+            assert!(m.request().is_err(), "flags {flags}");
+        }
+        (m.args[2], m.args[3]) = (0, 0);
         m.args[1] = ALLOC_WRITABLE;
         m.args[0] = MAX_PAGES + 1;
         assert!(m.request().is_err());

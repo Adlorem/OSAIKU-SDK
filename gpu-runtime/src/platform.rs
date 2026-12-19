@@ -35,6 +35,19 @@ pub struct PublishedSource {
     pub scene_target_us: u64,
     pub peer: crate::protocol::backend::Peer,
 }
+/// A finished picture of another GPU. Its pages belong to the kernel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Picture {
+    /// Pages of one session stay the same memory until the session ends.
+    pub session: u64,
+    /// The first page in that session, and how many the picture has. There can
+    /// be one more behind it, for a sampler that reads ahead of the last row.
+    pub first: u64,
+    pub pages: u64,
+    /// Rows without gaps, four bytes for each pixel with blue first.
+    pub width: u32,
+    pub height: u32,
+}
 #[derive(Debug)]
 pub struct Allocation {
     scope: Scope,
@@ -44,6 +57,7 @@ pub struct Allocation {
     bytes: u64,
 }
 impl Allocation {
+    /// Never readable for the pages of a picture.
     pub fn cpu(&self) -> u64 {
         self.cpu
     }
@@ -254,7 +268,95 @@ impl<T: Transport> Platform<T> {
         }
         let flags = if writable { wire::ALLOC_WRITABLE } else { 0 }
             | if display { wire::ALLOC_DISPLAY } else { 0 };
-        let r = self.exchange(op::ALLOCATE, &[pages, flags], 4)?;
+        self.reserve(&[pages, flags])
+    }
+    /// Read a part of an opened picture. `release` gives these pages back and
+    /// never frees them. The kernel refuses a session that has ended.
+    pub fn allocate_picture(
+        &mut self,
+        session: u64,
+        first: u64,
+        pages: u64,
+    ) -> Result<Allocation, isize> {
+        if !self.ready || session == 0 {
+            return Err(-8);
+        }
+        self.reserve(&[pages, wire::ALLOC_PICTURE, session, first])
+    }
+    /// From now on applications may keep pictures for the renderer of this
+    /// package.
+    pub fn offer_pictures(&mut self) -> Result<(), isize> {
+        if !self.ready {
+            return Err(-8);
+        }
+        self.exchange(op::PICTURE, &[wire::picture::OFFER], 0)
+            .map(|_| ())
+    }
+    /// The picture that this application keeps now, if it has this number.
+    pub fn open_picture(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+        number: u64,
+    ) -> Result<Option<Picture>, isize> {
+        if !self.ready
+            || !peer.valid()
+            || peer.device != self.scope.device
+            || peer.connection != self.scope.connection
+            || number == 0
+        {
+            return Err(-8);
+        }
+        let args = [
+            wire::picture::OPEN,
+            peer.client,
+            peer.renderer,
+            peer.session,
+            peer.generation,
+            number,
+        ];
+        let [session, first, pages, width, height, ..] = self.exchange(op::PICTURE, &args, 5)?.args;
+        if [session, first, pages, width, height] == [0; 5] {
+            return Ok(None);
+        }
+        let sides = 1..=16384;
+        if session == 0
+            || !sides.contains(&width)
+            || !sides.contains(&height)
+            || first.checked_add(pages).is_none()
+            || ![0, 1].contains(&pages.wrapping_sub((width * height * 4).div_ceil(wire::PAGE)))
+        {
+            self.failed = true;
+            return Err(-5);
+        }
+        Ok(Some(Picture {
+            session,
+            first,
+            pages,
+            width: width as u32,
+            height: height as u32,
+        }))
+    }
+    /// # Safety
+    /// No accepted GPU work reads this picture any more. Its pages may stay
+    /// mapped, and the other GPU writes there again.
+    pub unsafe fn close_picture(&mut self, session: u64, number: u64) -> Result<(), isize> {
+        self.exchange(op::PICTURE, &[wire::picture::CLOSE, session, number], 0)
+            .map(|_| ())
+    }
+    /// Whether more pictures of this session can follow.
+    pub fn pictures_alive(&mut self, session: u64) -> Result<bool, isize> {
+        let alive = self
+            .exchange(op::PICTURE, &[wire::picture::ALIVE, session], 1)?
+            .args[0];
+        if alive > 1 {
+            self.failed = true;
+            return Err(-5);
+        }
+        Ok(alive == 1)
+    }
+    fn reserve(&mut self, args: &[u64]) -> Result<Allocation, isize> {
+        let pages = args[0];
+        let r = self.exchange(op::ALLOCATE, args, 4)?;
         let a = r.args;
         let bytes = pages * wire::PAGE;
         if a[0] == 0

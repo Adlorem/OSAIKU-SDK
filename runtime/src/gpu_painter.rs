@@ -67,6 +67,17 @@ pub fn call(command: &mut Command) -> Result<(), u32> {
         e => Err(e as u32),
     }
 }
+/// The picture of another GPU that this process keeps, see
+/// [`crate::gpu_frames::Frames::keep`]. It covers what was drawn there before.
+pub fn picture(number: u64, rect: [i32; 4]) -> Command {
+    Command {
+        op: osaiku_gpu_protocol::render::PICTURE,
+        rect,
+        clip: rect,
+        params: [255, number as u32, (number >> 32) as u32, 0, 0, 0, 0, 0],
+        ..Command::EMPTY
+    }
+}
 fn rect(r: Rect) -> [i32; 4] {
     [r.x, r.y, r.width as i32, r.height as i32]
 }
@@ -158,7 +169,8 @@ pub fn encode_batch_with_scratch(
         return Err(Error::Length);
     }
     for (c, draw) in commands.iter().zip(draws.iter_mut()) {
-        if (!(3..=6).contains(&c.op) && c.op != 11) || c.result != [0; 4] {
+        if (!(3..=6).contains(&c.op) && !matches!(c.op, 11 | render::PICTURE)) || c.result != [0; 4]
+        {
             return Err(Error::Operation);
         }
         let (asset, offset) = if matches!(c.op, 4 | 6) {

@@ -15,6 +15,10 @@ pub mod op {
     pub const TAKE: u32 = 1;
     /// Let another application use the pictures.
     pub const CLOSE: u32 = 2;
+    /// Keep the newest picture for a drawing of this process, without a copy.
+    /// The reply has its number, which [`crate::render::PICTURE`] draws. It
+    /// does not change until the next request of this process.
+    pub const KEEP: u32 = 3;
 }
 
 pub mod status {
@@ -29,6 +33,8 @@ pub mod status {
     /// Another application takes the pictures now.
     pub const BUSY: u32 = 5;
     pub const CLOSED: u32 = 6;
+    /// The GPU of the desktop cannot read these pictures. They can be taken.
+    pub const COPY: u32 = 7;
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -48,8 +54,8 @@ pub struct Reply {
     pub signal_us: u32,
 }
 
-/// What an application asks for. A wish for a size goes with `op::TAKE`. A
-/// driver that draws only one size ignores it, and the reply names the size
+/// What an application asks for. A wish for a size goes with `op::TAKE` and
+/// `op::KEEP`. A driver that draws only one size ignores it, and the reply names the size
 /// that counts. Hosts before protocol 1.1 refuse a request with a wish.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Request {
@@ -75,10 +81,10 @@ impl Request {
         };
         let valid = match request {
             Self {
-                op: op::TAKE,
+                op: op::TAKE | op::KEEP,
                 size: Some((width, height)),
             } => width != 0 && height != 0,
-            Self { op, size: None } => matches!(op, op::TAKE | op::CLOSE),
+            Self { op, size: None } => matches!(op, op::TAKE | op::CLOSE | op::KEEP),
             _ => false,
         };
         (valid && request.encode() == *bytes).then_some(request)
@@ -120,7 +126,9 @@ impl Reply {
         let valid = match reply.status {
             status::READY => reply.size().is_some() && reply.number != 0 && reply.device != 0,
             status::SIZE => reply.size().is_some() && reply.device != 0,
-            status::WAIT | status::UNAVAILABLE | status::BUSY | status::CLOSED => true,
+            status::WAIT | status::UNAVAILABLE | status::BUSY | status::CLOSED | status::COPY => {
+                true
+            }
             _ => false,
         };
         (valid && reply.encode() == *bytes).then_some(reply)
@@ -138,11 +146,16 @@ mod tests {
 
     #[test]
     fn packets_have_one_exact_form() {
-        for op in [op::TAKE, op::CLOSE] {
+        for op in [op::TAKE, op::CLOSE, op::KEEP] {
             assert_eq!(requested(&request(op)), Some(op));
         }
         assert_eq!(requested(&request(0)), None);
-        assert_eq!(requested(&request(3)), None);
+        assert_eq!(requested(&request(4)), None);
+        let kept = Request {
+            op: op::KEEP,
+            size: Some((1896, 791)),
+        };
+        assert_eq!(Request::decode(&kept.encode()), Some(kept));
         let wish = Request {
             op: op::TAKE,
             size: Some((1320, 517)),

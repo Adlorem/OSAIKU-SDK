@@ -17,6 +17,11 @@ pub const NO_ASSET: Handle = Handle {
     reserved: 0,
 };
 
+/// Draw the picture that this application keeps ([`crate::frames::op::KEEP`]).
+/// params[1] and params[2] are the low and the high half of its number. It
+/// fills `rect`, without scaling if that has its size, and it is opaque.
+pub const PICTURE: u32 = 12;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Length,
@@ -80,7 +85,7 @@ impl Draw {
             }
             return Ok(());
         }
-        if !(3..=6).contains(&self.operation) && self.operation != 11 {
+        if !(3..=6).contains(&self.operation) && !matches!(self.operation, 11 | PICTURE) {
             return Err(Error::Operation);
         }
         if !rectangle(self.rect)
@@ -140,7 +145,13 @@ impl Draw {
                 && self.color == 0
                 && self.shape == [0; 4]
                 && self.params[3..] == [0; 5] => {}
-            3..=6 | 11 => return Err(Error::Geometry),
+            PICTURE
+                if self.params[0] == 255
+                    && (self.params[1] | self.params[2]) != 0
+                    && self.color == 0
+                    && self.shape == [0; 4]
+                    && self.params[3..] == [0; 5] => {}
+            3..=6 | 11 | PICTURE => return Err(Error::Geometry),
             _ => return Err(Error::Operation),
         }
         Ok(())

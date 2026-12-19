@@ -50,5 +50,41 @@ you allocate.
 - **Times** in `Frame` come from the driver and only inform. Measure your own
   frame rate from accepted window frames.
 
-Every picture is a copy. No memory of the device is mapped into the
+Every picture of `take` is a copy. No memory of the device is mapped into the
 application, so a picture never changes after `take` returned it.
+
+## Without a copy
+
+If the GPU of the desktop draws your window, it can read a picture where the
+other GPU has left it. Ask with `keep` instead of `take`, and draw the picture
+by its number as the last command of a frame:
+
+```rust
+use osaiku_runtime::{gpu_frames::{Frames, Next, Transport}, gpu_painter};
+
+/// The command for the next frame, or `None` if nothing is new.
+fn on_tick<T: Transport>(
+    frames: &mut Frames<T>,
+    stage: [i32; 4],
+    copies: &mut bool,
+) -> Option<gpu_painter::Command> {
+    match frames.keep() {
+        Ok(Next::Frame(picture)) => Some(gpu_painter::picture(picture.number, stage)),
+        Ok(Next::Copy) => {
+            *copies = true; // Use `take` from now on.
+            None
+        }
+        _ => None,
+    }
+}
+```
+
+- The kept picture does not change until `keep` returns another one, or until
+  `take` copies one or `close` ends it. Draw it as often as you like.
+- `Next::Copy` means that this desktop, its driver or the other GPU cannot do
+  that. Ask for copies then.
+- The number works only for your own process, and only while you keep the
+  picture. The application never sees an address or a pixel.
+- If a frame with such a command is not accepted by the GPU, the window is drawn
+  without it. Compare `hosted::gpu_window_frames()` before and after the frame,
+  and go back to `take`.
