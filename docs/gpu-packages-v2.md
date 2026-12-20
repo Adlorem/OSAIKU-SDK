@@ -97,6 +97,11 @@ gpu_address_bits = 48
 memory_model = "unified"
 ```
 
+A match names one device, or with `device_last` a range of at most 1024 devices
+from `device` on. The field has been zero in every earlier package, and earlier
+systems refuse a package that uses it. A range only says which cards a driver
+may be offered: the driver still has to recognize the chip itself.
+
 These small example budgets illustrate serialization, not a measured Mesa
 configuration. A real release must derive budgets from its binaries and workload.
 Use `driver-pack`, `driver-inspect` and `driver-verify` as for v1, approving

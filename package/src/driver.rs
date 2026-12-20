@@ -10,6 +10,8 @@ pub const MAX_FIRMWARE_BYTES: u64 = 1024 * 1024;
 pub const MATCH_BYTES: usize = 32;
 pub const DEPENDENCY_BYTES: usize = 208;
 pub const MAX_MATCHES: usize = 16;
+/// PCI devices that one match of a GPU package may cover.
+pub const MAX_DEVICES: u16 = 1024;
 pub const MAX_DEPENDENCIES: usize = 16;
 pub mod installation;
 
@@ -86,17 +88,20 @@ pub(crate) fn validate_records(b: &[u8], start: usize, end: usize) -> Result<(),
             return Err(Error::Manifest);
         }
         if gpu_bytes != 0 {
-            // GPU matches require exact PCI vendor/device and display class.
+            // GPU matches require an exact PCI vendor and display class, and
+            // one device or a bounded range of them, never a wildcard.
             // Revision is independent of the interface/wildcard field.
+            let (first, last) = (u16_at(r, 4), u16_at(r, 16));
             if u16_at(r, 0) != 1
                 || u16_at(r, 2) == 0xffff
-                || u16_at(r, 4) == 0xffff
+                || first == 0xffff
                 || u16_at(r, 6) != 3
                 || r[14] > r[15]
+                || last != 0 && (last == 0xffff || last <= first || last - first >= MAX_DEVICES)
             {
                 return Err(Error::Manifest);
             }
-            zero(&r[16..])?;
+            zero(&r[18..])?;
         } else {
             zero(&r[14..])?;
         }
@@ -217,7 +222,9 @@ pub fn matches_revision(
                 && (!gpu_format(b) || revision.is_some_and(|v| (r[14]..=r[15]).contains(&v)))
                 && identity.iter().enumerate().all(|(i, v)| {
                     let expected = u16_at(r, 2 + i * 2);
-                    expected == 0xffff || expected == *v
+                    // Zero in every format without ranges.
+                    let last = if i == 1 { u16_at(r, 16) } else { 0 };
+                    expected == 0xffff || (expected..=last.max(expected)).contains(v)
                 })
         })
 }
