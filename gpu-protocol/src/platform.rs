@@ -28,6 +28,8 @@ pub const FEATURE_IRQ_NOTICE: u64 = 8;
 /// [`op::PICTURE`] and [`ALLOC_PICTURE`]: pictures that another GPU of this
 /// computer has finished. The pages belong to the kernel.
 pub const FEATURE_PICTURES: u64 = 16;
+/// [`picture::LAYERS`] and [`picture::NEWEST`].
+pub const FEATURE_PICTURE_LAYERS: u64 = 32;
 pub const SYNC_PEER_WRITES: u64 = 1;
 pub const HANDOFF_VERSION: u64 = 1;
 /// Backend attests retirement of firmware GT work and coherent WB RAM access.
@@ -94,6 +96,14 @@ pub mod picture {
     /// Whether the pictures of the session args[1] still come. Pages of a
     /// session that has ended should be released.
     pub const ALIVE: u64 = 4;
+    /// Like OFFER, and windows may have such pictures as a layer. The desktop
+    /// then asks with NEWEST for each of its scenes.
+    pub const LAYERS: u64 = 5;
+    /// args[1..5] name the renderer of the application like OPEN. The reply is
+    /// that of OPEN for the newest picture that the application shows in a
+    /// layer, with its number behind it. The same one can be opened again
+    /// until there is a newer one.
+    pub const NEWEST: u64 = 6;
 }
 pub mod display {
     pub const VERSION: u64 = 3;
@@ -317,10 +327,11 @@ impl Message {
                 }
             }
             op::PICTURE => match self.args[0] {
-                picture::OFFER => 1,
+                picture::OFFER | picture::LAYERS => 1,
                 picture::OPEN if !self.args[1..6].contains(&0) => 6,
                 picture::CLOSE if !self.args[1..3].contains(&0) => 3,
                 picture::ALIVE if self.args[1] != 0 => 2,
+                picture::NEWEST if !self.args[1..5].contains(&0) => 5,
                 _ => return Err(super::Error::Identity),
             },
             op::SYNC => {
@@ -429,6 +440,8 @@ mod picture_tests {
             (picture::OPEN, 5),
             (picture::CLOSE, 2),
             (picture::ALIVE, 1),
+            (picture::LAYERS, 0),
+            (picture::NEWEST, 4),
         ] {
             let mut m = Message::new(op::PICTURE, scope);
             m.args[0] = action;
@@ -443,7 +456,7 @@ mod picture_tests {
             m.args[used + 1] = 1;
             assert!(m.request().is_err(), "{action}");
         }
-        for action in [0, 5] {
+        for action in [0, 7] {
             let mut m = Message::new(op::PICTURE, scope);
             m.args[0] = action;
             assert!(m.request().is_err());

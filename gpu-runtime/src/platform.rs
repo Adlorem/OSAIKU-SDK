@@ -284,13 +284,16 @@ impl<T: Transport> Platform<T> {
         self.reserve(&[pages, wire::ALLOC_PICTURE, session, first])
     }
     /// From now on applications may keep pictures for the renderer of this
-    /// package.
-    pub fn offer_pictures(&mut self) -> Result<(), isize> {
+    /// package, and with `layers` also have them as a layer of their window.
+    pub fn offer_pictures(&mut self, layers: bool) -> Result<(), isize> {
         if !self.ready {
             return Err(-8);
         }
-        self.exchange(op::PICTURE, &[wire::picture::OFFER], 0)
-            .map(|_| ())
+        let action = match layers {
+            true => wire::picture::LAYERS,
+            false => wire::picture::OFFER,
+        };
+        self.exchange(op::PICTURE, &[action], 0).map(|_| ())
     }
     /// The picture that this application keeps now, if it has this number.
     pub fn open_picture(
@@ -298,28 +301,51 @@ impl<T: Transport> Platform<T> {
         peer: crate::protocol::backend::Peer,
         number: u64,
     ) -> Result<Option<Picture>, isize> {
+        if number == 0 {
+            return Err(-8);
+        }
+        let found = self.find_picture(peer, wire::picture::OPEN, number)?;
+        Ok(found.map(|(_, picture)| picture))
+    }
+    /// The newest picture that this application shows in a layer of its window,
+    /// with its number.
+    pub fn newest_picture(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+    ) -> Result<Option<(u64, Picture)>, isize> {
+        self.find_picture(peer, wire::picture::NEWEST, 0)
+    }
+    fn find_picture(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+        action: u64,
+        number: u64,
+    ) -> Result<Option<(u64, Picture)>, isize> {
         if !self.ready
             || !peer.valid()
             || peer.device != self.scope.device
             || peer.connection != self.scope.connection
-            || number == 0
         {
             return Err(-8);
         }
         let args = [
-            wire::picture::OPEN,
+            action,
             peer.client,
             peer.renderer,
             peer.session,
             peer.generation,
             number,
         ];
-        let [session, first, pages, width, height, ..] = self.exchange(op::PICTURE, &args, 5)?.args;
-        if [session, first, pages, width, height] == [0; 5] {
+        let newest = action == wire::picture::NEWEST;
+        let reply = self.exchange(op::PICTURE, &args, 5 + usize::from(newest))?;
+        let [session, first, pages, width, height, named, ..] = reply.args;
+        if [session, first, pages, width, height, named] == [0; 6] {
             return Ok(None);
         }
+        let number = if newest { named } else { number };
         let sides = 1..=16384;
         if session == 0
+            || number == 0
             || !sides.contains(&width)
             || !sides.contains(&height)
             || first.checked_add(pages).is_none()
@@ -328,13 +354,14 @@ impl<T: Transport> Platform<T> {
             self.failed = true;
             return Err(-5);
         }
-        Ok(Some(Picture {
+        let picture = Picture {
             session,
             first,
             pages,
             width: width as u32,
             height: height as u32,
-        }))
+        };
+        Ok(Some((number, picture)))
     }
     /// # Safety
     /// No accepted GPU work reads this picture any more. Its pages may stay

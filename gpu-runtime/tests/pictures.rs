@@ -70,7 +70,14 @@ fn words(words: &[u64]) -> Result<[u64; 16], isize> {
 #[test]
 fn a_kept_picture_opens_with_its_pages_and_closes_again() {
     let mut p = platform(|m| match (m.operation, m.args[0]) {
-        (op::PICTURE, picture::OFFER) => words(&[]),
+        (op::PICTURE, picture::OFFER | picture::LAYERS) => words(&[]),
+        (op::PICTURE, picture::NEWEST) => {
+            assert_eq!(
+                m.args[1..6],
+                [PEER.client, PEER.renderer, PEER.session, PEER.generation, 0]
+            );
+            words(&[5, 4096, 1466, 1896, 791, 11])
+        }
         (op::PICTURE, picture::OPEN) => {
             assert_eq!(
                 m.args[1..6],
@@ -89,7 +96,8 @@ fn a_kept_picture_opens_with_its_pages_and_closes_again() {
         }
         other => panic!("{other:?}"),
     });
-    p.offer_pictures().unwrap();
+    p.offer_pictures(false).unwrap();
+    p.offer_pictures(true).unwrap();
     let found = p.open_picture(PEER, 8).unwrap();
     assert_eq!(
         found,
@@ -100,6 +108,17 @@ fn a_kept_picture_opens_with_its_pages_and_closes_again() {
             width: 1896,
             height: 791,
         })
+    );
+    let newest = p.newest_picture(PEER).unwrap();
+    assert_eq!(
+        newest,
+        Some((
+            11,
+            Picture {
+                first: 4096,
+                ..found.unwrap()
+            }
+        ))
     );
     let pages = p.allocate_picture(5, 2080, 32).unwrap();
     assert_eq!((pages.iova(), pages.bytes()), (1 << 38, 32 * wire::PAGE));
@@ -117,6 +136,7 @@ fn a_refused_picture_leaves_the_backend_healthy_and_a_wrong_one_does_not() {
         _ => Err(wire::ALLOC_NO_SPACE),
     });
     assert_eq!(p.open_picture(PEER, 1), Ok(None));
+    assert_eq!(p.newest_picture(PEER), Ok(None));
     // The session has ended between both calls.
     assert_eq!(
         p.allocate_picture(5, 0, 32).unwrap_err(),
@@ -129,6 +149,7 @@ fn a_refused_picture_leaves_the_backend_healthy_and_a_wrong_one_does_not() {
         ..PEER
     };
     assert_eq!(p.open_picture(other, 1), Err(-8));
+    assert_eq!(p.newest_picture(other), Err(-8));
     assert_eq!(p.open_picture(PEER, 0), Err(-8));
     for answer in [
         [0, 0, 1465, 1896, 791],
@@ -141,5 +162,14 @@ fn a_refused_picture_leaves_the_backend_healthy_and_a_wrong_one_does_not() {
         let mut p = platform(move |_| words(&answer));
         assert_eq!(p.open_picture(PEER, 1), Err(-5), "{answer:?}");
         assert!(!p.healthy());
+        let mut p = platform(move |_| {
+            let [session, first, pages, width, height] = answer;
+            words(&[session, first, pages, width, height, 3])
+        });
+        assert_eq!(p.newest_picture(PEER), Err(-5), "{answer:?}");
+        assert!(!p.healthy());
     }
+    // The newest one without a number could never be given back.
+    let mut p = platform(|_| words(&[5, 0, 1465, 1896, 791]));
+    assert_eq!(p.newest_picture(PEER), Err(-5));
 }

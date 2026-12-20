@@ -10,6 +10,8 @@
 //!
 //! A window that the GPU of the desktop draws needs no copy: after
 //! [`Frames::keep`] that GPU reads the picture where the other one has left it.
+//! With [`Frames::layer`] the window is not even drawn again: the desktop puts
+//! each new picture into its layer.
 use osaiku_gpu_protocol::frames::{op, status, Reply, Request, BYTES};
 
 /// One picture that was copied to the caller.
@@ -27,6 +29,9 @@ pub struct Frame {
     pub copy_ns: u32,
     /// From the start of that copy to the interrupt, if one arrived.
     pub signal_us: Option<u32>,
+    /// How many pictures the desktop has shown in the layer of this window.
+    /// Zero without a layer.
+    pub shown: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -126,7 +131,24 @@ impl<T: Transport> Frames<T> {
     /// kept picture does not change until the next call of `keep`, `take` or
     /// `close`.
     pub fn keep(&mut self) -> Result<Next, Error> {
-        match self.send(op::KEEP, &mut []) {
+        self.in_place(op::KEEP)
+    }
+
+    /// The window has a layer for the pictures, from
+    /// [`crate::gpu_painter::layer`]. While they `run`, the desktop shows each
+    /// new one there, without another frame of the window and without another
+    /// call. Otherwise the last one stays, and a new one is drawn only for
+    /// another [`Frames::wish`].
+    ///
+    /// `Next::Frame` describes the newest finished picture and counts what the
+    /// desktop has shown. Draw the window with the layer after the first one.
+    /// Call this again only to change something or to read the count.
+    pub fn layer(&mut self, run: bool) -> Result<Next, Error> {
+        self.in_place(if run { op::FLOW } else { op::STILL })
+    }
+
+    fn in_place(&mut self, op: u32) -> Result<Next, Error> {
+        match self.send(op, &mut []) {
             Ok(reply) if reply.status == status::COPY => Ok(Next::Copy),
             Ok(reply) => self.next(reply, |_| true),
             // An older host takes this request for a broken one.
@@ -145,6 +167,7 @@ impl<T: Transport> Frames<T> {
                 draw_us: reply.draw_us,
                 copy_ns: reply.copy_ns,
                 signal_us: (reply.signal_us != 0).then_some(reply.signal_us),
+                shown: reply.shown,
             }),
             status::WAIT => Next::Wait,
             status::SIZE => Next::Size {
@@ -178,7 +201,7 @@ impl<T: Transport> Frames<T> {
         use crate::abi::*;
         let size = self
             .wish
-            .filter(|_| op == op::KEEP || op == op::TAKE && !self.plain);
+            .filter(|_| op != op::CLOSE && !(op == op::TAKE && self.plain));
         let mut record = Request { op, size }.encode();
         let mut code = self.transport.exchange(&mut record, pixels);
         if code == SYSCALL_ERR_INVALID_BUFFER && size.is_some() && op == op::TAKE {
@@ -215,6 +238,7 @@ mod tests {
             draw_us: 40,
             copy_ns: 50,
             signal_us: 0,
+            shown: 0,
         };
         for (status, length, expected) in [
             (
@@ -228,6 +252,7 @@ mod tests {
                     draw_us: 40,
                     copy_ns: 50,
                     signal_us: None,
+                    shown: 0,
                 })),
             ),
             (status::READY, 4095, Err(Error::Protocol)),
@@ -349,6 +374,45 @@ mod tests {
         let unknown = crate::abi::SYSCALL_ERR_INVALID_BUFFER;
         assert_eq!(next(unknown, status::READY), Ok(Next::Copy));
         assert_eq!(next(-77, status::READY), Err(Error::Transport(-77)));
+    }
+
+    #[test]
+    fn a_layer_runs_or_rests_and_counts_what_was_shown() {
+        for (run, op) in [(true, op::FLOW), (false, op::STILL)] {
+            let ask = |code: isize, status: u32| {
+                let mut frames =
+                    Frames::new(move |record: &mut [u8; BYTES], pixels: &mut [u32]| {
+                        assert!(pixels.is_empty());
+                        let size = Some((1896, 791));
+                        assert_eq!(Request::decode(record), Some(Request { op, size }));
+                        *record = Reply {
+                            status,
+                            device: 9,
+                            width: 1896,
+                            height: 791,
+                            number: 12,
+                            shown: 10,
+                            ..Reply::default()
+                        }
+                        .encode();
+                        code
+                    });
+                frames.wish(1896, 791);
+                frames.layer(run)
+            };
+            let Ok(Next::Frame(frame)) = ask(0, status::READY) else {
+                panic!();
+            };
+            assert_eq!((frame.number, frame.shown), (12, 10));
+            assert_eq!(ask(0, status::WAIT), Ok(Next::Wait));
+            assert_eq!(ask(0, status::COPY), Ok(Next::Copy));
+            assert_eq!(ask(0, status::UNAVAILABLE), Err(Error::Unavailable));
+            let unknown = crate::abi::SYSCALL_ERR_INVALID_BUFFER;
+            assert_eq!(ask(unknown, status::READY), Ok(Next::Copy));
+        }
+        let layer = crate::gpu_painter::layer([8, 60, 1896, 791]);
+        assert_eq!(layer.params, [255, 0, 0, 1, 0, 0, 0, 0]);
+        assert_eq!((layer.rect, layer.clip), ([8, 60, 1896, 791], layer.rect));
     }
 
     #[test]

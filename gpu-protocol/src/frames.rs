@@ -19,6 +19,13 @@ pub mod op {
     /// The reply has its number, which [`crate::render::PICTURE`] draws. It
     /// does not change until the next request of this process.
     pub const KEEP: u32 = 3;
+    /// The window of this process has a layer ([`crate::render::PICTURE`]), and
+    /// the desktop shows every new picture there by itself, until another
+    /// request. The reply describes the newest one.
+    pub const FLOW: u32 = 4;
+    /// The same layer keeps its picture. Only for another size a new one is
+    /// drawn.
+    pub const STILL: u32 = 5;
 }
 
 pub mod status {
@@ -52,11 +59,14 @@ pub struct Reply {
     pub copy_ns: u32,
     /// From the start of the copy to the interrupt, or zero without one.
     pub signal_us: u32,
+    /// How many pictures the desktop has shown in the layer of this process.
+    /// Only for `op::FLOW` and `op::STILL`.
+    pub shown: u64,
 }
 
-/// What an application asks for. A wish for a size goes with `op::TAKE` and
-/// `op::KEEP`. A driver that draws only one size ignores it, and the reply names the size
-/// that counts. Hosts before protocol 1.1 refuse a request with a wish.
+/// What an application asks for. A wish for a size goes with every request but
+/// `op::CLOSE`. A driver that draws only one size ignores it, and the reply
+/// names the size that counts. Hosts before protocol 1.1 refuse a request with a wish.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Request {
     pub op: u32,
@@ -81,10 +91,10 @@ impl Request {
         };
         let valid = match request {
             Self {
-                op: op::TAKE | op::KEEP,
+                op: op::TAKE | op::KEEP | op::FLOW | op::STILL,
                 size: Some((width, height)),
             } => width != 0 && height != 0,
-            Self { op, size: None } => matches!(op, op::TAKE | op::CLOSE | op::KEEP),
+            Self { op, size: None } => (op::TAKE..=op::STILL).contains(&op),
             _ => false,
         };
         (valid && request.encode() == *bytes).then_some(request)
@@ -110,6 +120,7 @@ impl Reply {
         out[36..40].copy_from_slice(&self.copy_ns.to_le_bytes());
         out[40..44].copy_from_slice(&self.signal_us.to_le_bytes());
         out[48..56].copy_from_slice(&self.device.to_le_bytes());
+        out[56..64].copy_from_slice(&self.shown.to_le_bytes());
         out
     }
     pub fn decode(bytes: &[u8; BYTES]) -> Option<Self> {
@@ -122,6 +133,7 @@ impl Reply {
             copy_ns: u32_at(bytes, 36),
             signal_us: u32_at(bytes, 40),
             device: u64_at(bytes, 48),
+            shown: u64_at(bytes, 56),
         };
         let valid = match reply.status {
             status::READY => reply.size().is_some() && reply.number != 0 && reply.device != 0,
@@ -146,16 +158,16 @@ mod tests {
 
     #[test]
     fn packets_have_one_exact_form() {
-        for op in [op::TAKE, op::CLOSE, op::KEEP] {
+        for op in [op::TAKE, op::CLOSE, op::KEEP, op::FLOW, op::STILL] {
             assert_eq!(requested(&request(op)), Some(op));
         }
         assert_eq!(requested(&request(0)), None);
-        assert_eq!(requested(&request(4)), None);
-        let kept = Request {
-            op: op::KEEP,
-            size: Some((1896, 791)),
-        };
-        assert_eq!(Request::decode(&kept.encode()), Some(kept));
+        assert_eq!(requested(&request(6)), None);
+        for op in [op::KEEP, op::FLOW, op::STILL] {
+            let size = Some((1896, 791));
+            let request = Request { op, size };
+            assert_eq!(Request::decode(&request.encode()), Some(request));
+        }
         let wish = Request {
             op: op::TAKE,
             size: Some((1320, 517)),
@@ -184,6 +196,7 @@ mod tests {
             draw_us: 1,
             copy_ns: 2,
             signal_us: 3,
+            shown: 4,
         };
         assert_eq!(Reply::decode(&reply.encode()), Some(reply));
         assert_eq!(reply.size(), Some(921_600));

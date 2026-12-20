@@ -78,6 +78,15 @@ pub fn picture(number: u64, rect: [i32; 4]) -> Command {
         ..Command::EMPTY
     }
 }
+/// A layer of this window, where the desktop shows the newest picture of another
+/// GPU by itself, see [`crate::gpu_frames::Frames::layer`]. What was drawn there
+/// before is gone, and later commands appear above the picture.
+pub fn layer(rect: [i32; 4]) -> Command {
+    Command {
+        params: [255, 0, 0, 1, 0, 0, 0, 0],
+        ..picture(0, rect)
+    }
+}
 fn rect(r: Rect) -> [i32; 4] {
     [r.x, r.y, r.width as i32, r.height as i32]
 }

@@ -88,3 +88,44 @@ fn on_tick<T: Transport>(
 - If a frame with such a command is not accepted by the GPU, the window is drawn
   without it. Compare `hosted::gpu_window_frames()` before and after the frame,
   and go back to `take`.
+
+## A layer of your window
+
+Drawing the window for each picture can take longer than the picture itself.
+With a layer you draw the window once, and the desktop shows every new picture
+in it without another call:
+
+```rust
+use osaiku_runtime::{gpu_frames::{Frames, Next, Transport}, gpu_painter};
+
+/// The last command of the next frame, if the window has to be drawn now.
+/// `run` is false to keep the last picture.
+fn on_change<T: Transport>(
+    frames: &mut Frames<T>,
+    stage: [i32; 4],
+    run: bool,
+    copies: &mut bool,
+) -> Option<gpu_painter::Command> {
+    match frames.layer(run) {
+        Ok(Next::Frame(_)) => Some(gpu_painter::layer(stage)),
+        Ok(Next::Copy) => {
+            *copies = true; // Use `take` from now on.
+            None
+        }
+        _ => None, // `Wait`: ask again until the first picture is there.
+    }
+}
+```
+
+- `layer(true)` lets the pictures run. The card draws the next one as soon as
+  the desktop has read the last one, so the pace is that of the screen.
+- `layer(false)` keeps the last picture. A new one is drawn only after another
+  `wish`.
+- `Frame::shown` counts the pictures that the desktop has shown since the first
+  call. Read it a few times in a second, not for every picture.
+- The command clears its rectangle, also what was drawn there before. Commands
+  behind it appear above the picture, and may be transparent.
+- A picture of another size stands in the middle, on black, never scaled.
+- One window can have one such layer. It cannot be combined with a video layer.
+- If `shown` stands still while the pictures run, draw the window again. Go back
+  to `take` if that does not help.
