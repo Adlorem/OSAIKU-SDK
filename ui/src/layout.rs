@@ -399,7 +399,7 @@ impl Layout {
                 hidden,
                 disabled,
             };
-            // Reserve the same eight-pixel track painted by Scene::scrollbar;
+            // Reserve the same eight-pixel track that Scene::scrollbar takes;
             // row text and actions must never sit underneath the scrollbar.
             let rows = Rect {
                 width: inner.width.saturating_sub(

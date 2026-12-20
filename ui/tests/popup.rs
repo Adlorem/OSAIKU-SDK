@@ -166,9 +166,10 @@ fn the_menu_and_its_shadow_are_painted_above_the_document() {
     let mut fills = Fills::default();
     s.paint(&mut fills);
     let m = s.layout().nodes[at(&d, "menu")].bounds;
-    // The list's scrollbar thumb (accent) comes before any menu pixel.
-    let accent = theme::Theme::Dark.color(theme::ACCENT, 0) & 0xffffff;
-    let thumb = fills.0.iter().rposition(|f| f.1 == accent).unwrap();
+    // The handle of the list's scroll bar comes before any menu pixel.
+    let handle = theme::Theme::Dark.handle();
+    let handle = (handle & 0xffffff, (handle >> 24) as u8);
+    let thumb = fills.0.iter().rposition(|f| (f.1, f.2) == handle).unwrap();
     let shadow = fills
         .0
         .iter()

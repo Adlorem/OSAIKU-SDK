@@ -9,6 +9,9 @@ pub const START_TIMEOUT: u64 = 5000;
 pub const WATCHDOG: u64 = 3000;
 /// Control-plane operations can wait behind a bounded storage continuation.
 pub const MANAGER_WATCHDOG: u64 = 15000;
+/// How much of the time without a heartbeat may be explained by waiting for a
+/// processor. Past it even a process that was never given one is ended.
+pub const WAIT_LIMIT: u64 = 30_000;
 pub const MAX_ATTEMPTS: u8 = 3;
 pub const MAX_CALLS: u16 = 128;
 pub const SLOTS: usize = 8;
@@ -205,6 +208,8 @@ pub struct Instance {
     pub phase: Phase,
     pub failure: Failure,
     deadline: u64,
+    observed: u64,
+    waited: u64,
     window: u64,
     calls: u16,
     hid: bool,
@@ -222,6 +227,8 @@ impl Instance {
             phase: Phase::Starting,
             failure: Failure::None,
             deadline: now.saturating_add(START_TIMEOUT),
+            observed: now,
+            waited: 0,
             window: now,
             calls: 0,
             hid: false,
@@ -314,6 +321,7 @@ impl Instance {
             }
             op::READY if self.phase == Phase::Initializing => {
                 self.phase = Phase::Ready;
+                self.waited = 0;
                 self.deadline = now.saturating_add(if role == Role::Manager {
                     MANAGER_WATCHDOG
                 } else {
@@ -321,6 +329,7 @@ impl Instance {
                 });
             }
             op::HEARTBEAT if self.phase == Phase::Ready => {
+                self.waited = 0;
                 self.deadline = now.saturating_add(if role == Role::Manager {
                     MANAGER_WATCHDOG
                 } else {
@@ -355,6 +364,25 @@ impl Instance {
             _ => return Err(Error::Permission),
         }
         Ok(())
+    }
+    /// What the owner sees at each supervision turn, before it wakes the
+    /// process: `waiting` is a process that is ready but has no processor. The
+    /// deadlines measure what a process does with its time, so this time is not
+    /// counted: on a busy computer every call of a driver can wait, and a driver
+    /// that works slowly is not one that hangs. A process that spins is running
+    /// in between, and one that blocks is not ready; both still expire.
+    pub fn observe(&mut self, now: u64, waiting: bool) {
+        let elapsed = now.saturating_sub(self.observed);
+        self.observed = self.observed.max(now);
+        if waiting {
+            let excused = elapsed.min(WAIT_LIMIT - self.waited);
+            self.waited += excused;
+            self.deadline = self.deadline.saturating_add(excused);
+        }
+    }
+    /// Milliseconds excused since the last heartbeat, for the owner's report.
+    pub fn waited(&self) -> u64 {
+        self.waited
     }
     pub fn poll(&mut self, now: u64, live: bool) -> bool {
         if matches!(self.phase, Phase::Stopped | Phase::Quarantined) {

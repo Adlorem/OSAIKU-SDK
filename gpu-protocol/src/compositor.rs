@@ -48,6 +48,19 @@ pub const fn grip_valid(word: u64) -> bool {
 /// with [`MOTION_CAPABILITY`].
 pub const MOVING_WINDOW: u32 = 26;
 pub const WINDOW_SCALE: u64 = 1 << 16;
+/// Draw the window in `slot`, which stands against the display's right edge, on
+/// its way out of that edge over the finished scene, which is not changed: the
+/// part of its picture inside `rect`, with the opacity `args[0]`, 1..=255, where
+/// `window` is the place of the whole picture. Both end at the same column. If
+/// `rect` begins right of `window`, the picture takes its `args[1]` leftmost
+/// pixels there to fade in from nothing. What shows through it is blurred as
+/// op 7 does, by `width` and `height`, and `clip` is the one of
+/// [`MOVING_WINDOW`]. Only for a renderer that answered with
+/// [`SLIDE_CAPABILITY`]; without it the window is in its place, or gone, at once.
+pub const SLIDING_WINDOW: u32 = 27;
+/// Returned in result[1] of a successful initialization by a renderer that
+/// draws [`SLIDING_WINDOW`].
+pub const SLIDE_CAPABILITY: u64 = 0x534c_4944;
 /// Op 14 consumed the request but could not materialize this layered publication.
 /// No new revision was imported. Ask the same producer for a fresh window.
 pub const REPUBLISH_WINDOW: [u64; 4] = [0, 0, u64::MAX, 0];
@@ -81,7 +94,10 @@ impl Command {
         length: 0,
     };
     pub fn deferred(self) -> bool {
-        matches!(self.op, 6 | 7 | 8 | 9 | 12 | 13 | MOVING_WINDOW)
+        matches!(
+            self.op,
+            6 | 7 | 8 | 9 | 12 | 13 | MOVING_WINDOW | SLIDING_WINDOW
+        )
     }
     pub fn validate(self, viewport: (u32, u32)) -> Result<(), Error> {
         if self.width > 4160 || self.height > 4160 || self.slot >= 12 {
@@ -167,6 +183,19 @@ impl Command {
                     && (1..=255).contains(&self.args[1])
                     && self.args[2] <= 64
                     && grip_valid(self.args[3])
+            }
+            SLIDING_WINDOW => {
+                self.slot < 8
+                    && rectangle(self.rect)
+                    && rectangle(self.window)
+                    && (self.rect[1], self.rect[3]) == (self.window[1], self.window[3])
+                    && self.rect[0] >= self.window[0]
+                    && self.rect[0] + self.rect[2] == self.window[0] + self.window[2]
+                    && (self.clip == [0; 4] || rectangle(self.clip))
+                    && blur_valid(self.width, self.height)
+                    && (1..=255).contains(&self.args[0])
+                    && self.args[1] <= 4096
+                    && self.args[2..] == [0; 2]
             }
             14 => {
                 self.slot < 8
