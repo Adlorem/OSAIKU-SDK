@@ -35,7 +35,7 @@ pub mod status {
     pub const WAIT: u32 = 2;
     /// The buffer has another size than `width * height * 4`.
     pub const SIZE: u32 = 3;
-    /// The operator has not turned the pictures on, or they have ended.
+    /// The adapter does not draw now, see [`crate::cards::State`].
     pub const UNAVAILABLE: u32 = 4;
     /// Another application takes the pictures now.
     pub const BUSY: u32 = 5;

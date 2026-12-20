@@ -1,6 +1,7 @@
 //! Finished pictures of a secondary GPU. Request GPU_RENDER in the
-//! application manifest. The operator turns the pictures on in Device
-//! Manager, for one application at a time and at most until restart.
+//! application manifest. The driver of that adapter starts with the system, and
+//! one application at a time gets its pictures. [`crate::gpu_cards`] says which
+//! adapter that is and why it may have none.
 //!
 //! The driver of that adapter decides what it draws. [`Frames::wish`] names the
 //! size that the window needs, and some drivers follow it. The host asks for
@@ -51,7 +52,8 @@ pub enum Next {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
-    /// The operator has not turned the pictures on, or they have ended.
+    /// The adapter does not draw now: it starts, it is switched off, or it has
+    /// failed.
     Unavailable,
     /// Another application takes the pictures.
     Busy,

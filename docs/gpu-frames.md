@@ -2,9 +2,36 @@
 
 `osaiku_runtime::gpu_frames` hands finished pictures of a secondary GPU to one
 application. Request `GPU_RENDER` in the signed manifest (mask value `16` in
-`[package].permissions`). The operator turns the pictures on in Device Manager
-after a successful hardware test. They stay on until the operator turns them
-off or the computer restarts.
+`[package].permissions`). Since system 2026121641 the driver of that GPU starts
+with the computer and draws when an application asks. Somebody can switch the
+card off in Device Manager. On an earlier system the pictures have to be turned
+on there after every start.
+
+## Which cards there are
+
+[`gpu_cards`](../runtime/src/gpu_cards.rs) lists the graphics cards of the
+computer. Never expect a card at a certain place.
+
+```rust
+use osaiku_runtime::gpu_cards::{self, State, Transport};
+
+/// The card whose pictures this application can take now.
+fn second_card(system: &mut impl Transport) -> Option<u64> {
+    let cards = gpu_cards::list(system).ok()?;
+    let ready = |c: &&gpu_cards::Card| !c.desktop && c.state == State::Ready;
+    cards.as_slice().iter().find(ready).map(|c| c.device)
+}
+```
+
+- `desktop` marks the card that shows the desktop. Use the
+  [3D interface](gpu-3d.md) there.
+- `state` says why another card cannot draw: it starts, it is switched off, it
+  has failed, or it has no driver.
+- `kind` and `name` are for people. Do not choose a way of drawing by them.
+- `Error::Busy` means that the system reads its drivers now. Keep your last list
+  and ask again later. A system before 2026121641 answers `Unavailable`.
+
+## Pictures
 
 The driver decides what it draws. An application cannot send its own scene yet.
 Use the [3D interface](gpu-3d.md) of the desktop renderer for that.
@@ -45,8 +72,8 @@ you allocate.
 - **Ownership** is exclusive. A second application gets `Error::Busy`. Call
   `close()` when your window is hidden. The host also releases the pictures
   when the process exits.
-- **The end** arrives as `Error::Unavailable`. Show that the pictures are off
-  and ask again once a second, because the operator can turn them back on.
+- **The end** arrives as `Error::Unavailable`. Show that the card does not draw
+  and ask again every few seconds, because somebody can switch it on again.
 - **Times** in `Frame` come from the driver and only inform. Measure your own
   frame rate from accepted window frames.
 
