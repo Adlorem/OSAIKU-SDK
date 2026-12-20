@@ -2,6 +2,7 @@
 //! client and are absent from the public renderer wire representation.
 pub use osaiku_gpu_protocol::compositor::{
     ENABLE_NV12_LAYERS, MOTION_CAPABILITY, MOVING_WINDOW, NV12_LAYER_CAPABILITY, REPUBLISH_WINDOW,
+    SLIDE_CAPABILITY, SLIDING_WINDOW,
 };
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -50,5 +51,5 @@ impl Command {
 }
 const _: () = assert!(core::mem::size_of::<Command>() == 144);
 pub fn deferred(c: &Command) -> bool {
-    c.data.is_null() && c.len == 0 && matches!(c.op, 6 | 7 | 8 | 9 | 12 | 13 | MOVING_WINDOW)
+    c.data.is_null() && c.len == 0 && c.wire().deferred()
 }

@@ -6,7 +6,8 @@ pub const ELEMENT_ID: u64 = 0x3107;
 pub const FILE_OPEN_ELEMENT_ID: u64 = 0x3108;
 /// Bounded viewport cache, independent of the directory's total size.
 pub const ROWS: usize = 28;
-pub const ITEM_HEIGHT: u32 = 36;
+/// A row of the list and the space below it.
+pub const ITEM_HEIGHT: u32 = 50;
 pub const MAX_ITEMS: u64 = (osaiku_ui::virtual_list::MAX_EXTENT / ITEM_HEIGHT) as u64;
 pub fn cache_first(scroll: u32, total: u64) -> u64 {
     u64::from(scroll / ITEM_HEIGHT)
@@ -370,6 +371,7 @@ impl View {
         fold(&self.devices.revision.to_le_bytes());
         fold(&self.devices.ports.to_le_bytes());
         fold(&self.devices.preparation.to_le_bytes());
+        fold(&self.devices.clipboard.to_le_bytes());
         for word in self.location.words() {
             fold(&word.to_le_bytes());
         }

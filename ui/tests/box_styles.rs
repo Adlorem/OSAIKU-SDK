@@ -427,8 +427,11 @@ fn outline_none_omits_only_the_focus_ring() {
     assert_eq!(restored, ringed);
 }
 
+/// A thin translucent handle in the middle of the gutter, and no track: the
+/// rows and what is behind them show around it and through it.
 #[test]
-fn scrollbar_is_drawn_like_a_value_bar() {
+fn a_scroll_bar_is_only_its_handle_in_every_theme() {
+    use osaiku_ui::{paint::HANDLE_LEAST, theme::Theme};
     let mut markup = String::from(r#"<main id="r"><div id="list">"#);
     for i in 0..20 {
         write!(markup, r#"<span id="s{i}">Row</span>"#).unwrap();
@@ -442,18 +445,35 @@ fn scrollbar_is_drawn_like_a_value_bar() {
     let (width, height) = (120, 100);
     let scene = Scene::from_document(&view, width, height).unwrap();
     let bar = scene.scrollbar(index(&view, "list")).unwrap();
-    let mut calls = Calls::default();
-    scene.paint(&mut calls);
-    // The dark theme's translucent `track` under its opaque `accent` thumb.
-    assert!(calls.0.iter().any(|c| c.contains(" ffffff 31 ")));
-    assert!(calls.0.iter().any(|c| c.contains(" 96ff 255 ")));
+    let handle = bar.handle();
+    assert_eq!((bar.track.x, bar.track.width), (112, 8));
+    assert_eq!((handle.x, handle.width), (114, 4));
+    assert_eq!((handle.y, handle.height), (bar.thumb.y, 100 * 100 / 400));
+    for (theme, color) in [
+        (Theme::Dark, " ffffff 110 "),
+        (Theme::Light, " 0 89 "),
+        (Theme::Contrast, " ffffff 255 "),
+    ] {
+        let mut calls = Calls::default();
+        let scene = Scene::from_document(&view, width, height).unwrap();
+        scene.with_theme(theme).paint(&mut calls);
+        assert!(calls.0.iter().any(|c| c.contains(color)), "{theme:?}");
+    }
     let image = pixels(&view, width, height, height);
     let at = |x: i32, y: i32| image[(y as u32 * width + x as u32) as usize];
-    let thumb = bar.thumb;
-    // Fully rounded: the thumb's corner is only partly covered, its middle is
-    // solid accent.
-    assert_eq!(at(thumb.x, thumb.y + thumb.height as i32 / 2), 0xff00_96ff);
-    assert!(at(thumb.x, thumb.y) >> 24 < 0xff);
+    let middle = handle.y + handle.height as i32 / 2;
+    for x in bar.track.x..bar.track.right() {
+        let seen = x >= handle.x && x < handle.right();
+        assert_eq!(at(x, middle) != 0, seen, "{x}");
+        assert_eq!(at(x, handle.bottom() + 3), 0, "a track at {x}");
+    }
+    assert_eq!(at(handle.x, middle) >> 24, 110);
+    // Rounded, and never too small to take.
+    assert!(at(handle.x, handle.y) >> 24 < 110);
+    let long = osaiku_ui::paint::Scrollbar::new(bar.track, 100_000, 100_000).unwrap();
+    assert_eq!(long.thumb.height, HANDLE_LEAST);
+    assert_eq!(long.thumb.bottom(), bar.track.bottom());
+    assert!(osaiku_ui::paint::Scrollbar::new(bar.track, 100, 0).is_none());
 }
 
 #[test]

@@ -111,16 +111,19 @@ pub struct Devices {
     pub revision: u64,
     pub ports: u32,
     /// Installed volume: 0 idle/ready, 1 physical claims, 2 namespace, 3 failed.
-    pub preparation: u32,
+    pub preparation: u16,
+    /// 1 while a copied or cut item waits to be pasted.
+    pub clipboard: u16,
 }
 impl Devices {
     pub const EMPTY: Self = Self {
         revision: 0,
         ports: 0,
         preparation: 0,
+        clipboard: 0,
     };
     pub fn canonical(self) -> bool {
-        (self.ports == 0 || self.revision != 0) && self.preparation <= 3
+        (self.ports == 0 || self.revision != 0) && self.preparation <= 3 && self.clipboard <= 1
     }
     pub fn contains(self, port: u64) -> bool {
         (1..=32).contains(&port) && self.canonical() && self.ports & (1 << (port - 1)) != 0

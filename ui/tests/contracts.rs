@@ -471,16 +471,15 @@ fn scroll_track_is_painted_last_and_clicks_round_trip_in_the_recipe() {
     let bar = scene.scrollbar(1).unwrap();
     let mut capture = Capture(Vec::new());
     scene.paint(&mut capture);
-    // The rounded track, then the rounded thumb, are the final fills.
+    // The rounded handle is the final fill; nothing else of the bar is seen.
     let fills = &capture.0;
     let color_run = |end: usize| {
         let color = fills[end - 1].1;
         fills[..end].iter().rposition(|(_, c)| *c != color).unwrap() + 1
     };
-    let thumb = color_run(fills.len());
-    let track = color_run(thumb);
-    assert_eq!(hull(&fills[thumb..]), bar.thumb);
-    assert_eq!(hull(&fills[track..thumb]), bar.track);
+    let handle = color_run(fills.len());
+    assert_eq!(hull(&fills[handle..]), bar.handle());
+    assert!(fills[..handle].iter().all(|(r, _)| *r != bar.track));
     let event = input::pointer_event(
         &view,
         &scene,
