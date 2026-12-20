@@ -239,3 +239,52 @@ fn block_and_input_admissions_are_separate() {
         .authorize(Role::Driver, &Message::new(op::BLOCK_FETCH, scope()), 20)
         .unwrap();
 }
+/// Seen on a busy computer: every call of a driver waited 70 to 80 ms for a
+/// processor, several drivers missed three seconds at once and were all ended.
+#[test]
+fn waiting_for_a_processor_is_not_hanging() {
+    // Ready nine tenths of the time, it works in between, but slowly.
+    let mut i = ready(Role::Driver);
+    for now in (20..20_000).step_by(10) {
+        i.observe(now, now % 100 != 0);
+        assert!(!i.poll(now, true), "{now}");
+    }
+    assert!(i.waited() > 10_000);
+    i.authorize(Role::Driver, &Message::new(op::HEARTBEAT, scope()), 20_000)
+        .unwrap();
+    assert_eq!(i.waited(), 0);
+    // A blocked one is not waiting for a processor, however busy the others are.
+    for now in (20_000..20_000 + WATCHDOG).step_by(10) {
+        i.observe(now, false);
+        assert!(!i.poll(now, true));
+    }
+    assert!(i.poll(20_000 + WATCHDOG, true));
+    assert_eq!(i.failure, Failure::Watchdog);
+}
+#[test]
+fn a_spinning_process_and_one_that_never_runs_still_end() {
+    // It takes its whole share, half of the processor, and never reports.
+    let mut spinning = ready(Role::Driver);
+    let mut now = 20;
+    while !spinning.poll(now, true) {
+        now += 10;
+        spinning.observe(now, now % 20 == 0);
+    }
+    assert!((2 * WATCHDOG..2 * WATCHDOG + 100).contains(&now), "{now}");
+    let mut forgotten = ready(Role::Driver);
+    let mut now = 20;
+    while !forgotten.poll(now, true) {
+        now += 10;
+        forgotten.observe(now, true);
+    }
+    assert!(
+        (WAIT_LIMIT..WAIT_LIMIT + WATCHDOG + 100).contains(&now),
+        "{now}"
+    );
+    // Start-up has the same excuse and the same end.
+    let mut starting = Instance::admitted(Role::Driver, scope(), 1, 1, 0);
+    starting.observe(START_TIMEOUT, true);
+    assert!(!starting.poll(START_TIMEOUT, true));
+    assert!(starting.poll(2 * START_TIMEOUT, true));
+    assert_eq!(starting.failure, Failure::StartTimeout);
+}

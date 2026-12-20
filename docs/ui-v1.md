@@ -138,8 +138,8 @@ offsets off the text or off character boundaries, and `overflow` on an area.
 
 Paint draws the lines at `text_area::line_height`, a tab to the next multiple
 of four digit widths, the selection behind the text (the `selected` token while
-focused, `track` otherwise), a two-pixel caret only while focused, and the strip
-in the scrollbar look. `text_area::boundaries`, `offset_at` and `runs` are the
+focused, `track` otherwise), a two-pixel caret only while focused, and the
+handle of the strip in the scrollbar look. `text_area::boundaries`, `offset_at` and `runs` are the
 placement paint and input share. A press on the lines sends `CARET` with the
 offset under the pointer; `input::Pointer` keeps the area until release and
 sends `SELECT` with each new offset. A press or drag on the strip sends `VALUE`
@@ -333,9 +333,11 @@ scroll-track presses using the same layout. `input::Pointer` additionally retain
 thumb capture through press/move/release/cancel. It preserves the grab offset,
 clamps motion outside the track, and follows repaint revisions of the same
 window. Changed track geometry or owner/window/incarnation cancels capture.
-Native wheel reports are not implemented. The track is drawn like a styled
-`ui-value-bar`: eight pixels wide and fully rounded, the `track` token under
-an `accent` thumb, in the active theme.
+Native wheel reports are not implemented. A scroll bar looks the same in every
+list and text area and in the desktop's start menu: only its handle is drawn,
+four pixels wide and fully rounded in the middle of the track, in the
+translucent `Theme::handle` colour of the active theme. The track itself takes
+the pointer but is not seen, and a handle is at least 24 pixels high.
 
 Backgrounds carry straight ARGB in `Style`; six-digit CSS colors get alpha 255.
 `Painter::fill_alpha` receives RGB and independent coverage. Native adapters
@@ -653,10 +655,11 @@ separate. Rules never leak from one view into another.
 
 Palette names: `text`, `muted`, `surface`, `card`, `line`, `track`, `selected`,
 `accent`, `secondary`, `danger`, `warning`, `input`, `input-focus`, `grid`,
-`accent-fill`, `content`. `content` is a window's content pane, the list and
-the details beside it, set deeper than the `surface` of its toolbars and
-sidebar (Files uses it). A document naming it needs a system with this
-palette: an older one refuses the unknown token.
+`accent-fill`, `content`, `soft`. `content` is a window's content pane, the
+list and the details beside it, set deeper than the `surface` of its toolbars
+and sidebar. `soft` is text beside the main one, such as a row's other columns:
+quieter than `text`, but meant to be read (Files uses it). A document naming
+either needs a system with this palette: an older one refuses the unknown token.
 `Theme::Dark` preserves the current System Manager palette. `Theme::Contrast`
 is the system contrast profile. Tokens are resolved once per painted node,
 not per pixel. There is no runtime CSS parser, global mutable stylesheet or

@@ -164,11 +164,46 @@ pub struct Semantic<'a> {
     pub visible_bounds: Rect,
     pub clipped: bool,
 }
+/// A vertical scroll bar as the pointer takes it: wider than it looks. Only its
+/// handle is painted ([`Scrollbar::handle`]), there is no track to see.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Scrollbar {
     pub track: Rect,
     pub thumb: Rect,
     pub maximum: u32,
+}
+/// The painted width of a scroll bar's handle, fully rounded, and the least
+/// height it has however long the contents are.
+pub const HANDLE_WIDTH: u32 = 4;
+pub const HANDLE_LEAST: u32 = 24;
+impl Scrollbar {
+    /// The bar that takes the pointer in `track`, beside a viewport of its
+    /// height that shows `extent` pixels from `scroll` on. None while all of
+    /// them are in view.
+    pub fn new(track: Rect, extent: u32, scroll: u32) -> Option<Self> {
+        let maximum = extent.checked_sub(track.height).filter(|m| *m != 0)?;
+        let height = (u64::from(track.height).pow(2) / u64::from(extent)) as u32;
+        let height = height.clamp(HANDLE_LEAST.min(track.height), track.height);
+        let travel = u64::from(track.height - height) * u64::from(scroll.min(maximum));
+        Some(Self {
+            track,
+            thumb: Rect {
+                y: track.y + (travel / u64::from(maximum)) as i32,
+                height,
+                ..track
+            },
+            maximum,
+        })
+    }
+    /// What is painted: the middle of the thumb.
+    pub fn handle(&self) -> Rect {
+        let width = HANDLE_WIDTH.min(self.thumb.width);
+        Rect {
+            x: self.thumb.x + ((self.thumb.width - width) / 2) as i32,
+            width,
+            ..self.thumb
+        }
+    }
 }
 impl<'a> Scene<'a> {
     /// Use an already validated immutable publication layout.
@@ -775,36 +810,30 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
         }
         // Tracks overlay descendants; painting them during parent traversal
         // allowed a child surface to hide the only pointer scroll control.
-        // They take the `ui-value-bar` look: a rounded track and accent thumb.
         for i in 0..self.layout().len {
             if Layout::popup_of(self.view, i) != layer {
                 continue;
             }
             if let Some(bar) = self.scrollbar(i) {
                 let clip = self.layout().nodes[i].clip;
-                if !painter.visible(bar.track.intersect(clip)) {
-                    continue;
+                if painter.visible(bar.handle().intersect(clip)) {
+                    self.handle(painter, bar.handle(), clip);
                 }
-                let track = self.theme.color(theme::TRACK, 0);
-                let radius = (bar.track.width / 2) as u8;
-                fill_box(
-                    painter,
-                    bar.track,
-                    radius,
-                    track & 0x00ff_ffff,
-                    (track >> 24) as u8,
-                    clip,
-                );
-                fill_box(
-                    painter,
-                    bar.thumb,
-                    radius,
-                    self.color(theme::ACCENT, 0) & 0x00ff_ffff,
-                    255,
-                    clip,
-                );
             }
         }
+    }
+    /// The handle of a scroll bar, rounded along its thin side.
+    fn handle(&self, painter: &mut impl Painter, r: Rect, clip: Rect) {
+        let color = self.theme.handle();
+        let radius = (r.width.min(r.height) / 2) as u8;
+        fill_box(
+            painter,
+            r,
+            radius,
+            color & 0x00ff_ffff,
+            (color >> 24) as u8,
+            clip,
+        );
     }
     /// The shown lines of a `ui-text-area`: the selection behind them, the
     /// caret while focused, and the position strip when the text is longer.
@@ -900,35 +929,25 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
             }
             start = end + 1;
         }
-        if let (Some(track), Some(thumb)) = (g.track, g.thumb(n.value)) {
-            let tint = self.theme.color(theme::TRACK, 0);
-            let radius = (track.width / 2) as u8;
-            let outer = self.layout().nodes[i].clip;
-            fill_box(
-                painter,
-                track,
-                radius,
-                tint & 0x00ff_ffff,
-                (tint >> 24) as u8,
-                outer,
-            );
-            let accent = self.color(theme::ACCENT, 0) & 0x00ff_ffff;
-            fill_box(painter, thumb, radius, accent, 255, outer);
+        // Its strips take the pointer; the handles in their middle are seen.
+        let outer = self.layout().nodes[i].clip;
+        if let Some(thumb) = g.thumb(n.value) {
+            let side = (thumb.width - HANDLE_WIDTH) / 2;
+            let seen = Rect {
+                x: thumb.x + side as i32,
+                width: HANDLE_WIDTH,
+                ..thumb
+            };
+            self.handle(painter, seen, outer);
         }
-        if let (Some(side), Some(thumb)) = (g.horizontal_track, g.horizontal_thumb(n.scroll_x)) {
-            let tint = self.theme.color(theme::TRACK, 0);
-            let radius = (side.height / 2) as u8;
-            let outer = self.layout().nodes[i].clip;
-            fill_box(
-                painter,
-                side,
-                radius,
-                tint & 0x00ff_ffff,
-                (tint >> 24) as u8,
-                outer,
-            );
-            let accent = self.color(theme::ACCENT, 0) & 0x00ff_ffff;
-            fill_box(painter, thumb, radius, accent, 255, outer);
+        if let Some(thumb) = g.horizontal_thumb(n.scroll_x) {
+            let side = (thumb.height - HANDLE_WIDTH) / 2;
+            let seen = Rect {
+                y: thumb.y + side as i32,
+                height: HANDLE_WIDTH,
+                ..thumb
+            };
+            self.handle(painter, seen, outer);
         }
     }
     pub fn scrollbar(&self, index: usize) -> Option<Scrollbar> {
@@ -952,22 +971,7 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
             width: 8,
             height,
         };
-        let thumb_height = ((u64::from(height) * u64::from(height) / u64::from(p.content_height))
-            as u32)
-            .max(8)
-            .min(height);
-        let maximum = p.content_height - height;
-        let offset =
-            (u64::from(height - thumb_height) * u64::from(p.scroll_y) / u64::from(maximum)) as i32;
-        Some(Scrollbar {
-            track,
-            thumb: Rect {
-                y: track.y + offset,
-                height: thumb_height,
-                ..track
-            },
-            maximum,
-        })
+        Scrollbar::new(track, p.content_height, p.scroll_y)
     }
     fn chart(
         &self,
