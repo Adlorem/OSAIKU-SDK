@@ -10,8 +10,8 @@ pub const MAX: usize = 8;
 pub const NAME: usize = 48;
 const CARD: usize = 16 + NAME;
 pub const BYTES: usize = 16 + MAX * CARD;
-const REQUEST: &[u8; 8] = b"OSAGCQ01";
-const RESPONSE: &[u8; 8] = b"OSAGCR01";
+const REQUEST: &[u8; 8] = b"OSAGLQ01";
+const RESPONSE: &[u8; 8] = b"OSAGLR01";
 const DESKTOP: u8 = 1;
 
 /// Whose memory the card draws in. Its driver says so, not its place.
@@ -227,6 +227,19 @@ mod tests {
         (later[24], later[25]) = (9, 9);
         let seen = Cards::decode(&later).unwrap().cards[0];
         assert_eq!((seen.kind, seen.state), (Kind::Unknown, State::Idle));
+    }
+
+    #[test]
+    fn no_other_packet_of_this_call_has_the_same_mark() {
+        // The call carries copies, pictures and this list. Only its selector
+        // tells them apart, so a mix-up has to be visible in the packet.
+        let own = [&request()[..8], &Cards::new([]).encode()[..8]].map(<[u8]>::to_vec);
+        assert_ne!(own[0], own[1]);
+        for source in [include_str!("copy.rs"), include_str!("frames.rs")] {
+            for mark in &own {
+                assert!(!source.contains(core::str::from_utf8(mark).unwrap()));
+            }
+        }
     }
 
     #[test]
