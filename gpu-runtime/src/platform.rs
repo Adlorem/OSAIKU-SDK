@@ -485,56 +485,17 @@ impl<T: Transport> Platform<T> {
         self.exchange(op::IRQ, &[u64::from(enable)], 1)
             .map(|r| r.args[0])
     }
-    pub fn display_snapshot(
-        &mut self,
-        peer: crate::protocol::backend::Peer,
-        tokens: [u64; 3],
-    ) -> Result<[u64; 6], isize> {
-        if !self.ready
-            || !peer.valid()
-            || peer.device != self.scope.device
-            || peer.connection != self.scope.connection
-            || tokens.contains(&0)
-            || tokens[0] == tokens[1]
-            || tokens[0] == tokens[2]
-            || tokens[1] == tokens[2]
-        {
-            return Err(-8);
-        }
-        let r = self.exchange(
-            op::DISPLAY_CONTROL,
-            &[
-                wire::display::SNAPSHOT,
-                peer.client,
-                peer.renderer,
-                peer.session,
-                peer.generation,
-                tokens[0],
-                tokens[1],
-                tokens[2],
-            ],
-            6,
-        )?;
-        if r.args[..3].iter().any(|s| !(1..=4).contains(s)) {
-            self.failed = true;
-            return Err(-5);
-        }
-        Ok(r.args[..6].try_into().unwrap())
-    }
-    pub fn cursor_backing(&mut self, a: &Allocation) -> Result<bool, isize> {
+    /// Both shapes of the pointer, drawn by the kernel.
+    pub fn cursor_backing(&mut self, a: &Allocation) -> Result<(), isize> {
         if !self.ready || a.scope != self.scope || a.bytes() != 8 * 4096 {
             return Err(-8);
         }
-        let r = self.exchange(
+        self.exchange(
             op::DISPLAY_CONTROL,
             &[wire::display::CURSOR_BACKING, a.handle],
-            1,
-        )?;
-        if r.args[0] > 1 {
-            self.failed = true;
-            return Err(-5);
-        }
-        Ok(r.args[0] == 1)
+            0,
+        )
+        .map(|_| ())
     }
     /// # Safety
     /// All CPU writers and writable GPU aliases of this opaque object have
@@ -708,31 +669,138 @@ impl<T: Transport> Platform<T> {
         )
         .map(|_| ())
     }
-    /// Versioned kernel display owner. No physical address or MMIO receipt is
-    /// accepted from the backend; page lists refer to broker allocation tokens.
-    pub fn display_control(
+    /// The version of the screen that this kernel works with.
+    pub fn screen_version(&mut self) -> Result<u64, isize> {
+        self.exchange(op::DISPLAY_CONTROL, &[wire::display::PROBE], 1)
+            .map(|r| r.args[0])
+    }
+    fn screen(
         &mut self,
         action: u64,
-        peer: Option<crate::protocol::backend::Peer>,
-        buffer: u64,
-        value: u64,
+        peer: crate::protocol::backend::Peer,
+        rest: &[u64],
+        refresh: Option<wire::Refresh>,
+        reply: usize,
     ) -> Result<[u64; 16], isize> {
-        use wire::display;
-        let mut args = [0; 8];
-        args[0] = action;
-        if action > display::INITIALIZE {
-            let p = peer
-                .filter(|p| {
-                    p.valid()
-                        && p.device == self.scope.device
-                        && p.connection == self.scope.connection
-                })
-                .ok_or(-8isize)?;
-            args[1..6].copy_from_slice(&[p.client, p.renderer, p.session, p.generation, buffer]);
-            args[6] = value;
+        if !self.ready
+            || !peer.valid()
+            || peer.device != self.scope.device
+            || peer.connection != self.scope.connection
+            || rest.len() > wire::Refresh::AT - 5
+        {
+            return Err(-8);
         }
-        self.exchange(op::DISPLAY_CONTROL, &args, 16)
+        let mut args = [0; wire::Refresh::AT + wire::Refresh::WORDS];
+        args[..5].copy_from_slice(&[
+            action,
+            peer.client,
+            peer.renderer,
+            peer.session,
+            peer.generation,
+        ]);
+        args[5..5 + rest.len()].copy_from_slice(rest);
+        if let Some(refresh) = refresh {
+            args[wire::Refresh::AT..].copy_from_slice(&refresh.encode());
+        }
+        self.exchange(op::DISPLAY_CONTROL, &args, reply)
             .map(|m| m.args)
+    }
+    fn turn(&mut self, reply: Result<[u64; 16], isize>) -> Result<wire::Turn, isize> {
+        wire::Turn::decode(&reply?).ok_or_else(|| {
+            self.failed = true;
+            -5
+        })
+    }
+    /// BEGIN, BIND or RELEASE of the buffer.
+    pub fn screen_buffer(
+        &mut self,
+        action: u64,
+        peer: crate::protocol::backend::Peer,
+        buffer: u64,
+    ) -> Result<(), isize> {
+        self.screen(action, peer, &[buffer], None, 0).map(|_| ())
+    }
+    pub fn screen_queue(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+        buffer: u64,
+        serial: u64,
+        fence: u64,
+    ) -> Result<(), isize> {
+        self.screen(
+            wire::display::QUEUE,
+            peer,
+            &[buffer, serial, fence],
+            None,
+            0,
+        )
+        .map(|_| ())
+    }
+    /// Must be asked before any register of the frame is written. `late` tells
+    /// how often its drawing was not ready and how long ago last.
+    pub fn screen_arm(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+        (buffer, serial, fence): (u64, u64, u64),
+        late: [u64; 2],
+        refresh: Option<wire::Refresh>,
+    ) -> Result<wire::Turn, isize> {
+        let reply = self.screen(
+            wire::display::ARM,
+            peer,
+            &[buffer, serial, fence, late[0], late[1]],
+            refresh,
+            wire::Turn::WORDS,
+        );
+        self.turn(reply)
+    }
+    /// # Safety
+    /// The screen has taken this frame over, as its registers say, never
+    /// because of a queued command or of the time that has passed.
+    pub unsafe fn screen_shown(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+        (buffer, serial, fence): (u64, u64, u64),
+        written: u64,
+        refresh: Option<wire::Refresh>,
+    ) -> Result<wire::Turn, isize> {
+        let reply = self.screen(
+            wire::display::SHOWN,
+            peer,
+            &[buffer, serial, fence, written],
+            refresh,
+            wire::Turn::WORDS,
+        );
+        self.turn(reply)
+    }
+    /// # Safety
+    /// The screen reads only the picture of the firmware, as its registers say.
+    pub unsafe fn screen_restored(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+    ) -> Result<(), isize> {
+        self.screen(wire::display::RESTORED, peer, &[], None, 0)
+            .map(|_| ())
+    }
+    /// Where the pointer is now. `done` is the last place that the screen has
+    /// and how long that took.
+    pub fn screen_pointer(
+        &mut self,
+        done: [u64; 2],
+        refresh: Option<wire::Refresh>,
+    ) -> Result<wire::Turn, isize> {
+        if !self.ready {
+            return Err(-8);
+        }
+        let mut args = [0; wire::Refresh::AT + wire::Refresh::WORDS];
+        args[..3].copy_from_slice(&[wire::display::POINTER, done[0], done[1]]);
+        if let Some(refresh) = refresh {
+            args[wire::Refresh::AT..].copy_from_slice(&refresh.encode());
+        }
+        let reply = self
+            .exchange(op::DISPLAY_CONTROL, &args, wire::Turn::WORDS)
+            .map(|m| m.args);
+        self.turn(reply)
     }
     pub fn display_pages(
         &mut self,
