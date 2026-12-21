@@ -218,9 +218,9 @@ def pack(config, base, key, driver=False):
             raise ValueError("include_public_key must be boolean")
         rules = []
         for r in config["matches"]:
-            fields(r, ("bus", "vendor", "device", "class", "subclass", "protocol", "interface", "revision_min", "revision_max") if gpu is not None else ("bus", "vendor", "device", "class", "subclass", "protocol", "interface"),
+            fields(r, ("bus", "vendor", "device", "device_last", "class", "subclass", "protocol", "interface", "revision_min", "revision_max") if gpu is not None else ("bus", "vendor", "device", "class", "subclass", "protocol", "interface"),
                       ("bus", "vendor", "device", "class", "revision_min", "revision_max") if gpu is not None else ("bus",))
-            rules.append(struct.pack("<7HBB16x", {"pci": 1, "usb": 2, "i8042": 3}[r["bus"]], *(r.get(f, 65535) for f in ("vendor", "device", "class", "subclass", "protocol", "interface")), r.get("revision_min", 0), r.get("revision_max", 0)))
+            rules.append(struct.pack("<7HBBH14x", {"pci": 1, "usb": 2, "i8042": 3}[r["bus"]], *(r.get(f, 65535) for f in ("vendor", "device", "class", "subclass", "protocol", "interface")), r.get("revision_min", 0), r.get("revision_max", 0), r.get("device_last", 0)))
         dependencies = []
         for r in config.get("dependencies", []):
             fields(r, ("publisher", "id", "release", "digest"), ("publisher", "id", "release", "digest"))

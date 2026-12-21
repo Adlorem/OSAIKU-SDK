@@ -121,6 +121,20 @@ renderer_budget = {memory=262144, stack=16384, threads=1, instances=1}''')
         self.run_tool('driver-key', '--public-key', 'public', '--classes', 64, '--output', 'gpu.osadkey')
         self.assertEqual(struct.unpack('<Q', (self.root / 'gpu.osadkey').read_bytes()[32:])[0], 64)
 
+    def test_gpu_range_of_devices(self):
+        text = self.gpu_manifest().replace('device = 39876', 'device = 7680\ndevice_last = 8063')
+        (self.root / 'range.toml').write_text(text)
+        self.run_tool('driver-pack', 'range.toml', '--key', 'private', '--output', 'range.osadrv')
+        data = (self.root / 'range.osadrv').read_bytes()
+        self.assertEqual(data.count(struct.pack('<7HBBH14x', 1, 32902, 7680, 3, 65535, 65535, 65535, 0, 5, 8063)), 1)
+        for last in (7680, 7679, 8704, 65535, 65536):
+            (self.root / 'bad.toml').write_text(text.replace('8063', str(last)))
+            self.run_tool('driver-pack', 'bad.toml', '--key', 'private', '--output', 'bad.osadrv', ok=False)
+            self.assertFalse((self.root / 'bad.osadrv').exists())
+        # Only for packages that declare a GPU.
+        (self.root / 'bad.toml').write_text(self.manifest.replace('class = 3', 'class = 3\ndevice_last = 7'))
+        self.run_tool('driver-pack', 'bad.toml', '--key', 'private', '--output', 'bad.osadrv', ok=False)
+
     def test_gpu_bad_role_budget_or_revision_leaves_no_package(self):
         for bad in [self.gpu_manifest().replace('revision_min = 0', 'revision_min = 6'),
                     self.gpu_manifest().replace('renderer_budget = {memory=262144,', 'renderer_budget = {memory=262144, dma=4096,'),

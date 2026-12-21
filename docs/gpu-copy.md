@@ -82,8 +82,8 @@ on a fresh channel. An application cannot infer channel reuse from its fence.
 An allocation, read, write or free can trigger teardown and return
 `Error::Busy` even after completion. Retry only the refused operation on
 a later event-loop turn. Keep a separate state for the final read and each
-free. The [VRAM Test example](../examples/vram-test/src/transfer.rs) shows
-the full sequence, including the final read and byte comparison.
+free. After the last fence completes, read the destination and compare
+every byte with the source before freeing the buffers.
 
 ## Measure a copy on 2026121606 or later
 
@@ -107,11 +107,11 @@ lie outside those intervals. Divide useful bytes copied, counted once, by
 the sum of valid durations in seconds. This measures the effective copy
 rate for the current layout. It cannot establish peak VRAM bandwidth.
 
-[VRAM Test](../examples/vram-test/src/transfer.rs) warms up once, then
-times three 64 KiB copies and checks each result against a new pattern.
-It also records elapsed host time from submission through the successful
-poll. Upload and readback are outside both intervals. A missing sample
-prevents reporting a full three-copy result for that clock.
+For a repeatable measurement, warm up once, then time three 64 KiB
+copies. Use a fresh pattern for each copy and check every result.
+Record host time separately from submission through the successful
+poll. Exclude upload and readback from both intervals. Report a rate
+for a clock only when all three samples for that clock are available.
 
 ## Contract and limits
 

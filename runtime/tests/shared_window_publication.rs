@@ -24,6 +24,8 @@ mod window_buffer {
         pub pinned: BTreeSet<u64>,
         pub released: Vec<u64>,
         pub sealed: BTreeMap<u64, Vec<u8>>,
+        /// The memory of the window ends here, if it is not zero.
+        pub most: u64,
     }
     thread_local! {pub static STATE: RefCell<State> = RefCell::new(State::default());}
     pub struct Buffer {
@@ -36,9 +38,12 @@ mod window_buffer {
         pub fn create(bytes: usize) -> Result<Self, isize> {
             let id = STATE.with(|s| {
                 let mut s = s.borrow_mut();
+                if s.most != 0 && s.next == s.most {
+                    return Err(-10isize);
+                }
                 s.next += 1;
-                s.next
-            });
+                Ok(s.next)
+            })?;
             Ok(Self {
                 id,
                 generation: 0,
@@ -319,6 +324,65 @@ fn alternating_shared_buffers_reuse_pixels_and_resize_retires_old_sizes() {
         assert_eq!(s.next, 3);
         assert_eq!(s.released, [1, 2]);
     });
+}
+
+#[test]
+fn a_moving_window_draws_into_a_third_buffer_and_then_waits_for_one() {
+    for (most, frames) in [(0, 3), (3, 3), (2, 2)] {
+        window_buffer::STATE.with(|s| {
+            *s.borrow_mut() = window_buffer::State {
+                most,
+                ..Default::default()
+            }
+        });
+        let mut pool = shared::Pool::new();
+        let mut tracker = DirtyTracker::new();
+        let mut bases = Vec::new();
+        let mut asked = 0;
+        // Nothing is released: one frame is on screen, and others follow it.
+        let mut exchange = |req: &Request, data: &mut [u8], receipt: &mut Receipt| {
+            asked += 1;
+            if req.operation == BEGIN_SHARED {
+                let shared = unsafe { data.as_ptr().cast::<SharedOffer>().read_unaligned() };
+                bases.push(shared.base.revision);
+                window_buffer::STATE.with(|s| s.borrow_mut().pinned.insert(shared.buffer.id));
+            }
+            accept(req, receipt);
+            SYSCALL_OK
+        };
+        for revision in 1..=frames {
+            publish(&mut pool, &mut tracker, revision, 64, &mut exchange).unwrap();
+        }
+        // No failure, and the host hears nothing of it.
+        for _ in 0..3 {
+            let next = publish(&mut pool, &mut tracker, frames + 1, 64, &mut exchange);
+            assert_eq!(next, Err(RasterError::Deferred));
+        }
+        // The first frame has left the screen. Its buffer is complete again,
+        // although it has missed every frame since.
+        window_buffer::STATE.with(|s| s.borrow_mut().pinned.remove(&1));
+        publish(&mut pool, &mut tracker, frames + 1, 64, &mut exchange).unwrap();
+        assert_eq!(asked, 2 * (frames + 1));
+        // A frame that was put off still follows the last one.
+        assert_eq!(bases, (0..=frames).collect::<Vec<_>>());
+        window_buffer::STATE.with(|s| {
+            let s = s.borrow();
+            assert_eq!((s.next, s.released.len()), (frames, 0));
+            assert!(s.sealed.values().all(|pixels| *pixels == s.sealed[&1]));
+        });
+    }
+    // Without any memory the reason stays visible.
+    window_buffer::STATE.with(|s| {
+        *s.borrow_mut() = window_buffer::State {
+            next: 7,
+            most: 7,
+            ..Default::default()
+        }
+    });
+    let (mut pool, mut tracker) = (shared::Pool::new(), DirtyTracker::new());
+    let refused = publish(&mut pool, &mut tracker, 1, 64, &mut |_, _, _| SYSCALL_OK);
+    let lost = RasterError::Publish(PublishError::Transport(-10));
+    assert_eq!(refused, Err(lost));
 }
 
 #[test]

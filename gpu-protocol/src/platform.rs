@@ -10,6 +10,10 @@ pub const ALLOC_NO_SPACE: isize = -28;
 /// (compositord); the kernel funds it from the frames held at handoff.
 pub const ALLOC_WRITABLE: u64 = 1;
 pub const ALLOC_DISPLAY: u64 = 2;
+/// Pages of a picture that [`op::PICTURE`] has opened, alone and for reading.
+/// args[2] is its session and args[3] the first page. They are not charged to
+/// the backend, and the returned CPU address is never mapped.
+pub const ALLOC_PICTURE: u64 = 4;
 /// GPU platform protocol (id 11) feature bit: the kernel accepts ALLOC_DISPLAY
 /// and funds it from a display-owner grant. A backend that sends the flag must
 /// require this bit in its manifest, so an older kernel refuses the package at
@@ -21,6 +25,23 @@ pub const FEATURE_PENDING_WINDOW: u64 = 2;
 pub const FEATURE_RANGE_SYNC: u64 = 4;
 /// RECEIVE_WAIT can distinguish a latched device interrupt from its timeout.
 pub const FEATURE_IRQ_NOTICE: u64 = 8;
+/// [`op::PICTURE`] and [`ALLOC_PICTURE`]: pictures that another GPU of this
+/// computer has finished. The pages belong to the kernel.
+pub const FEATURE_PICTURES: u64 = 16;
+/// Retired. Windows could have such pictures as a layer, on a screen that the
+/// kernel drove. A system offers this or [`FEATURE_SCREEN_OWNER`], so it refuses
+/// a driver of the other kind before it runs.
+pub const FEATURE_PICTURE_LAYERS: u64 = 32;
+/// The driver owns the registers of its screen, see [`display`]. Windows can
+/// have pictures as a layer.
+pub const FEATURE_SCREEN_OWNER: u64 = 64;
+/// What this system offers to the drivers of a GPU.
+pub const SYSTEM_FEATURES: u64 = FEATURE_DISPLAY_GRANT
+    | FEATURE_PENDING_WINDOW
+    | FEATURE_RANGE_SYNC
+    | FEATURE_IRQ_NOTICE
+    | FEATURE_PICTURES
+    | FEATURE_SCREEN_OWNER;
 pub const SYNC_PEER_WRITES: u64 = 1;
 pub const HANDOFF_VERSION: u64 = 1;
 /// Backend attests retirement of firmware GT work and coherent WB RAM access.
@@ -66,29 +87,180 @@ pub mod op {
     pub const PUBLICATION_DROP: u64 = 17;
     pub const PUBLICATION_ALIVE: u64 = 18;
     pub const DISPLAY: u64 = 19;
-    /// Kernel-owned scanout, independently recoverable after backend death.
+    /// The screen of a driver that owns its registers, see [`super::display`].
     pub const DISPLAY_CONTROL: u64 = 20;
+    /// Pictures of another GPU, see [`super::picture`].
+    pub const PICTURE: u64 = 21;
 }
+/// args[0] of [`op::PICTURE`]. No action names a process, a device or an
+/// address that the kernel has not given out, and a refusal is a reply.
+pub mod picture {
+    /// This backend and its renderer can read such pictures.
+    pub const OFFER: u64 = 1;
+    /// args[1..5] name the renderer of the application like a grant, args[5]
+    /// the number of the picture that the application keeps now. The reply has
+    /// its session, first page, pages, width and height, or only zeros if the
+    /// application does not keep it. The picture does not change before CLOSE.
+    pub const OPEN: u64 = 2;
+    /// args[1] is the session and args[2] the number. No GPU work that was
+    /// accepted reads the picture any more.
+    pub const CLOSE: u64 = 3;
+    /// Whether the pictures of the session args[1] still come. Pages of a
+    /// session that has ended should be released.
+    pub const ALIVE: u64 = 4;
+    /// Like OFFER, and windows may have such pictures as a layer. The desktop
+    /// then asks with NEWEST for each of its scenes.
+    pub const LAYERS: u64 = 5;
+    /// args[1..5] name the renderer of the application like OPEN. The reply is
+    /// that of OPEN for the newest picture that the application shows in a
+    /// layer, with its number behind it. The same one can be opened again
+    /// until there is a newer one.
+    pub const NEWEST: u64 = 6;
+}
+/// args[0] of [`op::DISPLAY_CONTROL`]. The driver programs the screen. The
+/// kernel knows the buffers and the order of the frames, so that it can show
+/// its own picture without the driver. args[1..5] name the renderer of the
+/// desktop and args[5] the token of a buffer, except where noted.
+/// Numbers 1, 5 to 7 and 9 to 12 belonged to a screen that the kernel drove.
 pub mod display {
-    pub const VERSION: u64 = 3;
+    pub const VERSION: u64 = 4;
+    /// The only argument. The reply is the version.
     pub const PROBE: u64 = 0;
-    pub const INITIALIZE: u64 = 1;
     pub const BEGIN: u64 = 2;
+    /// args[6] is the first page and args[7] the allocation behind it.
     pub const PAGES: u64 = 3;
+    /// The translation of the driver leads to the pages of the buffer.
     pub const BIND: u64 = 4;
-    pub const PRESENT: u64 = 5;
-    pub const POLL: u64 = 6;
-    pub const RESTORE: u64 = 7;
+    /// That translation is gone. Not for a buffer that is shown or queued.
     pub const RELEASE: u64 = 8;
-    /// Wait for this exact accepted presentation. Kernel parks the caller;
-    /// success still requires the hardware receipt, never elapsed time alone.
-    pub const WAIT: u64 = 9;
-    pub const ENQUEUE: u64 = 10;
-    pub const WAIT_QUEUED: u64 = 11;
-    /// Three token states observed under one display-owner lock; not a lease.
-    pub const SNAPSHOT: u64 = 12;
-    /// Private immutable cursor backing; pixels/position come only from kernel.
+    /// args[1] is an allocation of eight pages. The kernel draws both shapes
+    /// of the pointer into it, 64 by 64 pixels each.
     pub const CURSOR_BACKING: u64 = 13;
+    /// The driver has accepted frame args[6], drawn with fence args[7].
+    pub const QUEUE: u64 = 14;
+    /// Asks whether frame args[6] with fence args[7] may go to the screen now.
+    /// args[6] is zero for a frame that was not queued. args[8] and args[9]
+    /// tell how often its drawing was not ready and when last.
+    /// The answer is a [`super::Turn`].
+    pub const ARM: u64 = 15;
+    /// The screen shows frame args[6] with fence args[7] since a vertical
+    /// blank. args[8] is the time its registers were written.
+    /// The answer is a [`super::Turn`].
+    pub const SHOWN: u64 = 16;
+    /// The screen shows the picture of the firmware again. No token.
+    pub const RESTORED: u64 = 17;
+    /// The only action without a renderer. args[1] is the last place of the
+    /// pointer that the screen has, args[2] how long that took.
+    /// The answer is a [`super::Turn`].
+    pub const POINTER: u64 = 18;
+}
+/// Counters of the screen around one look at the clock, for the rhythm of the
+/// desktop. Times are microseconds of the clock of the processor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Refresh {
+    pub before: u64,
+    pub after: u64,
+    pub count_before: u32,
+    pub count_after: u32,
+    pub stamp_before: u32,
+    pub stamp_after: u32,
+    pub current: u32,
+}
+impl Refresh {
+    /// args[10..15] of ARM, SHOWN and POINTER. All zero without a look.
+    pub const AT: usize = 10;
+    pub const WORDS: usize = 5;
+    pub fn encode(self) -> [u64; Self::WORDS] {
+        [
+            self.before,
+            self.after,
+            u64::from(self.count_before) | (u64::from(self.count_after) << 32),
+            u64::from(self.stamp_before) | (u64::from(self.stamp_after) << 32),
+            u64::from(self.current),
+        ]
+    }
+    pub fn decode(args: &[u64; 16]) -> Option<Self> {
+        let a = &args[Self::AT..Self::AT + Self::WORDS];
+        (a[0] != 0 && a[1] >= a[0] && a[4] <= u64::from(u32::MAX)).then(|| Self {
+            before: a[0],
+            after: a[1],
+            count_before: a[2] as u32,
+            count_after: (a[2] >> 32) as u32,
+            stamp_before: a[3] as u32,
+            stamp_after: (a[3] >> 32) as u32,
+            current: a[4] as u32,
+        })
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pointer {
+    pub sequence: u64,
+    pub x: i32,
+    pub y: i32,
+    pub pressed: bool,
+    pub visible: bool,
+    /// The pointer may appear once a frame after this one is shown. Earlier
+    /// frames still have a pointer drawn into them.
+    pub after: u64,
+    /// When it moved, in microseconds of the clock of the processor.
+    pub since: u64,
+}
+/// What the kernel tells a driver whenever it reports progress of its screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Turn {
+    /// ARM only: the frame may go to the screen.
+    pub go: bool,
+    /// ARM only: ask again at this time if it may not. Zero means soon.
+    pub not_before: u64,
+    /// The desktop wants to know the rhythm of the screen.
+    pub refresh: bool,
+    pub pointer: Option<Pointer>,
+}
+impl Turn {
+    pub const WORDS: usize = 9;
+    pub fn encode(self) -> [u64; Self::WORDS] {
+        let p = self.pointer.unwrap_or_default();
+        [
+            u64::from(self.go),
+            self.not_before,
+            u64::from(self.refresh),
+            p.sequence,
+            u64::from(p.x as u32),
+            u64::from(p.y as u32),
+            u64::from(p.pressed) | (u64::from(p.visible) << 1),
+            p.after,
+            p.since,
+        ]
+    }
+    pub fn decode(args: &[u64; 16]) -> Option<Self> {
+        let a = args;
+        let word = |v: u64| u32::try_from(v).ok().map(|v| v as i32);
+        if a[0] > 1 || a[2] > 1 || a[6] > 3 || (a[0] == 1 && a[1] != 0) {
+            return None;
+        }
+        let pointer = if a[3] == 0 {
+            if a[4..9] != [0; 5] {
+                return None;
+            }
+            None
+        } else {
+            Some(Pointer {
+                sequence: a[3],
+                x: word(a[4])?,
+                y: word(a[5])?,
+                pressed: a[6] & 1 != 0,
+                visible: a[6] & 2 != 0,
+                after: a[7],
+                since: a[8],
+            })
+        };
+        Some(Self {
+            go: a[0] == 1,
+            not_before: a[1],
+            refresh: a[2] == 1,
+            pointer,
+        })
+    }
 }
 pub mod cache {
     pub const WRITE_BACK: u64 = 0;
@@ -149,7 +321,7 @@ impl Message {
             return Err(super::Error::Reserved);
         }
         let n = |at| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
-        if !(op::INFO..=op::DISPLAY_CONTROL).contains(&n(8)) {
+        if !(op::INFO..=op::PICTURE).contains(&n(8)) {
             return Err(super::Error::Version);
         }
         let scope = Scope {
@@ -180,52 +352,24 @@ impl Message {
         let used = match self.operation {
             op::DISPLAY_CONTROL => {
                 let a = self.args;
-                if a[0] > display::CURSOR_BACKING {
-                    return Err(super::Error::Version);
+                let named = !a[1..5].contains(&0);
+                let frame = named && a[5] != 0 && a[7] != 0;
+                let (valid, used) = match a[0] {
+                    display::PROBE => (true, 1),
+                    display::CURSOR_BACKING => (a[1] != 0, 2),
+                    display::RESTORED => (named, 5),
+                    display::BEGIN | display::BIND | display::RELEASE => (named && a[5] != 0, 6),
+                    display::PAGES => (frame, 8),
+                    display::QUEUE => (frame && a[6] != 0, 8),
+                    display::ARM => (frame, Refresh::AT + Refresh::WORDS),
+                    display::SHOWN => (frame && a[6] != 0, Refresh::AT + Refresh::WORDS),
+                    display::POINTER => (a[3..Refresh::AT] == [0; 7], Refresh::AT + Refresh::WORDS),
+                    _ => return Err(super::Error::Version),
+                };
+                if !valid {
+                    return Err(super::Error::Identity);
                 }
-                if a[0] == display::CURSOR_BACKING {
-                    if a[1] == 0 {
-                        return Err(super::Error::Identity);
-                    }
-                    2
-                } else if a[0] <= display::INITIALIZE {
-                    1
-                } else {
-                    if a[1..5].contains(&0) || (a[0] != display::RESTORE && a[5] == 0) {
-                        return Err(super::Error::Identity);
-                    }
-                    match a[0] {
-                        display::SNAPSHOT => {
-                            if a[5..8].contains(&0) || a[5] == a[6] || a[5] == a[7] || a[6] == a[7]
-                            {
-                                return Err(super::Error::Identity);
-                            }
-                            8
-                        }
-                        display::PAGES => {
-                            if a[7] == 0 {
-                                return Err(super::Error::Identity);
-                            }
-                            8
-                        }
-                        display::PRESENT
-                        | display::WAIT
-                        | display::ENQUEUE
-                        | display::WAIT_QUEUED => {
-                            if a[6] == 0 {
-                                return Err(super::Error::Identity);
-                            }
-                            7
-                        }
-                        display::RESTORE => {
-                            if a[5] != 0 {
-                                return Err(super::Error::Reserved);
-                            }
-                            6
-                        }
-                        _ => 6,
-                    }
-                }
+                used
             }
             op::DISPLAY => {
                 let a = self.args;
@@ -281,13 +425,23 @@ impl Message {
                 2
             }
             op::ALLOCATE => {
-                if !(1..=MAX_PAGES).contains(&self.args[0])
-                    || self.args[1] & !(ALLOC_WRITABLE | ALLOC_DISPLAY) != 0
-                {
+                if !(1..=MAX_PAGES).contains(&self.args[0]) {
                     return Err(super::Error::Budget);
                 }
-                2
+                match self.args[1] {
+                    ALLOC_PICTURE if self.args[2] != 0 => 4,
+                    flags if flags & !(ALLOC_WRITABLE | ALLOC_DISPLAY) == 0 => 2,
+                    _ => return Err(super::Error::Budget),
+                }
             }
+            op::PICTURE => match self.args[0] {
+                picture::OFFER | picture::LAYERS => 1,
+                picture::OPEN if !self.args[1..6].contains(&0) => 6,
+                picture::CLOSE if !self.args[1..3].contains(&0) => 3,
+                picture::ALIVE if self.args[1] != 0 => 2,
+                picture::NEWEST if !self.args[1..5].contains(&0) => 5,
+                _ => return Err(super::Error::Identity),
+            },
             op::SYNC => {
                 let [handle, offset, bytes, mode, ..] = self.args;
                 if handle == 0 {
@@ -378,6 +532,46 @@ pub fn contains(start: u64, bytes: u64) -> bool {
         })
 }
 #[cfg(test)]
+mod picture_tests {
+    use super::*;
+    #[test]
+    fn every_action_has_its_own_exact_arguments() {
+        let scope = Scope {
+            attempt: 1,
+            selection: 1,
+            device: 1,
+            connection: 1,
+            digest: [1; 32],
+        };
+        for (action, used) in [
+            (picture::OFFER, 0),
+            (picture::OPEN, 5),
+            (picture::CLOSE, 2),
+            (picture::ALIVE, 1),
+            (picture::LAYERS, 0),
+            (picture::NEWEST, 4),
+        ] {
+            let mut m = Message::new(op::PICTURE, scope);
+            m.args[0] = action;
+            m.args[1..=used].fill(3);
+            assert_eq!(m.request(), Ok(()), "{action}");
+            assert_eq!(Message::decode(&m.encode()), Ok(m));
+            for at in 1..=used {
+                let mut less = m;
+                less.args[at] = 0;
+                assert!(less.request().is_err(), "{action} {at}");
+            }
+            m.args[used + 1] = 1;
+            assert!(m.request().is_err(), "{action}");
+        }
+        for action in [0, 7] {
+            let mut m = Message::new(op::PICTURE, scope);
+            m.args[0] = action;
+            assert!(m.request().is_err());
+        }
+    }
+}
+#[cfg(test)]
 mod allocate_flag_tests {
     use super::*;
     #[test]
@@ -400,8 +594,22 @@ mod allocate_flag_tests {
             m.args[1] = flags;
             assert!(m.request().is_ok(), "flags {flags}");
         }
-        m.args[1] = 4;
+        m.args[1] = 8;
         assert!(m.request().is_err());
+        // Pages of a picture need its session and allow nothing else.
+        m.args[1] = ALLOC_PICTURE;
+        assert!(m.request().is_err());
+        (m.args[2], m.args[3]) = (7, 2048);
+        assert!(m.request().is_ok());
+        for flags in [
+            0,
+            ALLOC_PICTURE | ALLOC_WRITABLE,
+            ALLOC_PICTURE | ALLOC_DISPLAY,
+        ] {
+            m.args[1] = flags;
+            assert!(m.request().is_err(), "flags {flags}");
+        }
+        (m.args[2], m.args[3]) = (0, 0);
         m.args[1] = ALLOC_WRITABLE;
         m.args[0] = MAX_PAGES + 1;
         assert!(m.request().is_err());

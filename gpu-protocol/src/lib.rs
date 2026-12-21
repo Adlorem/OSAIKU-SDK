@@ -3,6 +3,7 @@
 //! Wire records use explicit little-endian fields; no Rust pointers cross IPC.
 pub mod backend;
 pub mod buffer;
+pub mod cards;
 pub mod channel;
 pub mod compositor;
 pub mod control;

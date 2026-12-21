@@ -15,6 +15,17 @@ pub mod op {
     pub const TAKE: u32 = 1;
     /// Let another application use the pictures.
     pub const CLOSE: u32 = 2;
+    /// Keep the newest picture for a drawing of this process, without a copy.
+    /// The reply has its number, which [`crate::render::PICTURE`] draws. It
+    /// does not change until the next request of this process.
+    pub const KEEP: u32 = 3;
+    /// The window of this process has a layer ([`crate::render::PICTURE`]), and
+    /// the desktop shows every new picture there by itself, until another
+    /// request. The reply describes the newest one.
+    pub const FLOW: u32 = 4;
+    /// The same layer keeps its picture. Only for another size a new one is
+    /// drawn.
+    pub const STILL: u32 = 5;
 }
 
 pub mod status {
@@ -24,11 +35,13 @@ pub mod status {
     pub const WAIT: u32 = 2;
     /// The buffer has another size than `width * height * 4`.
     pub const SIZE: u32 = 3;
-    /// The operator has not turned the pictures on, or they have ended.
+    /// The adapter does not draw now, see [`crate::cards::State`].
     pub const UNAVAILABLE: u32 = 4;
     /// Another application takes the pictures now.
     pub const BUSY: u32 = 5;
     pub const CLOSED: u32 = 6;
+    /// The GPU of the desktop cannot read these pictures. They can be taken.
+    pub const COPY: u32 = 7;
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -46,17 +59,53 @@ pub struct Reply {
     pub copy_ns: u32,
     /// From the start of the copy to the interrupt, or zero without one.
     pub signal_us: u32,
+    /// How many pictures the desktop has shown in the layer of this process.
+    /// Only for `op::FLOW` and `op::STILL`.
+    pub shown: u64,
 }
 
+/// What an application asks for. A wish for a size goes with every request but
+/// `op::CLOSE`. A driver that draws only one size ignores it, and the reply
+/// names the size that counts. Hosts before protocol 1.1 refuse a request with a wish.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Request {
+    pub op: u32,
+    /// Width and height in pixels.
+    pub size: Option<(u32, u32)>,
+}
+impl Request {
+    pub fn encode(self) -> [u8; BYTES] {
+        let (width, height) = self.size.unwrap_or((0, 0));
+        let mut out = [0; BYTES];
+        out[..8].copy_from_slice(REQUEST);
+        out[8..12].copy_from_slice(&self.op.to_le_bytes());
+        out[12..16].copy_from_slice(&width.to_le_bytes());
+        out[16..20].copy_from_slice(&height.to_le_bytes());
+        out
+    }
+    pub fn decode(bytes: &[u8; BYTES]) -> Option<Self> {
+        let size = (u32_at(bytes, 12), u32_at(bytes, 16));
+        let request = Self {
+            op: u32_at(bytes, 8),
+            size: (size != (0, 0)).then_some(size),
+        };
+        let valid = match request {
+            Self {
+                op: op::TAKE | op::KEEP | op::FLOW | op::STILL,
+                size: Some((width, height)),
+            } => width != 0 && height != 0,
+            Self { op, size: None } => (op::TAKE..=op::STILL).contains(&op),
+            _ => false,
+        };
+        (valid && request.encode() == *bytes).then_some(request)
+    }
+}
+/// A request without a wish.
 pub fn request(op: u32) -> [u8; BYTES] {
-    let mut out = [0; BYTES];
-    out[..8].copy_from_slice(REQUEST);
-    out[8..12].copy_from_slice(&op.to_le_bytes());
-    out
+    Request { op, size: None }.encode()
 }
 pub fn requested(bytes: &[u8; BYTES]) -> Option<u32> {
-    let op = u32_at(bytes, 8);
-    (matches!(op, op::TAKE | op::CLOSE) && *bytes == request(op)).then_some(op)
+    Request::decode(bytes).map(|r| r.op)
 }
 
 impl Reply {
@@ -71,6 +120,7 @@ impl Reply {
         out[36..40].copy_from_slice(&self.copy_ns.to_le_bytes());
         out[40..44].copy_from_slice(&self.signal_us.to_le_bytes());
         out[48..56].copy_from_slice(&self.device.to_le_bytes());
+        out[56..64].copy_from_slice(&self.shown.to_le_bytes());
         out
     }
     pub fn decode(bytes: &[u8; BYTES]) -> Option<Self> {
@@ -83,11 +133,14 @@ impl Reply {
             copy_ns: u32_at(bytes, 36),
             signal_us: u32_at(bytes, 40),
             device: u64_at(bytes, 48),
+            shown: u64_at(bytes, 56),
         };
         let valid = match reply.status {
             status::READY => reply.size().is_some() && reply.number != 0 && reply.device != 0,
             status::SIZE => reply.size().is_some() && reply.device != 0,
-            status::WAIT | status::UNAVAILABLE | status::BUSY | status::CLOSED => true,
+            status::WAIT | status::UNAVAILABLE | status::BUSY | status::CLOSED | status::COPY => {
+                true
+            }
             _ => false,
         };
         (valid && reply.encode() == *bytes).then_some(reply)
@@ -105,11 +158,35 @@ mod tests {
 
     #[test]
     fn packets_have_one_exact_form() {
-        for op in [op::TAKE, op::CLOSE] {
+        for op in [op::TAKE, op::CLOSE, op::KEEP, op::FLOW, op::STILL] {
             assert_eq!(requested(&request(op)), Some(op));
         }
         assert_eq!(requested(&request(0)), None);
-        assert_eq!(requested(&request(3)), None);
+        assert_eq!(requested(&request(6)), None);
+        for op in [op::KEEP, op::FLOW, op::STILL] {
+            let size = Some((1896, 791));
+            let request = Request { op, size };
+            assert_eq!(Request::decode(&request.encode()), Some(request));
+        }
+        let wish = Request {
+            op: op::TAKE,
+            size: Some((1320, 517)),
+        };
+        assert_eq!(Request::decode(&wish.encode()), Some(wish));
+        assert_eq!(requested(&wish.encode()), Some(op::TAKE));
+        for at in 0..BYTES {
+            let mut bytes = wish.encode();
+            bytes[at] ^= 0x80;
+            assert_ne!(Request::decode(&bytes), Some(wish), "{at}");
+        }
+        for (op, size) in [
+            (op::CLOSE, (64, 64)),
+            (op::TAKE, (0, 9)),
+            (op::TAKE, (9, 0)),
+        ] {
+            let size = Some(size);
+            assert_eq!(Request::decode(&Request { op, size }.encode()), None);
+        }
         let reply = Reply {
             status: status::READY,
             device: 0x1_0100,
@@ -119,6 +196,7 @@ mod tests {
             draw_us: 1,
             copy_ns: 2,
             signal_us: 3,
+            shown: 4,
         };
         assert_eq!(Reply::decode(&reply.encode()), Some(reply));
         assert_eq!(reply.size(), Some(921_600));

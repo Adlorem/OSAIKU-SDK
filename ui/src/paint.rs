@@ -67,6 +67,12 @@ pub trait Painter {
     ) {
         crate::image::tinted_runs(self, at, image, color, alpha, clip);
     }
+    /// A picture (a `picture-` image set) at `at`: opaque, whatever its own
+    /// alpha says. An adapter that keeps a window's surface marks its pixels
+    /// with `image::PICTURE_ALPHA`; the others draw it as an image.
+    fn picture(&mut self, at: Rect, image: &'static crate::image::Image, clip: Rect) {
+        self.image(at, image, clip);
+    }
 }
 
 /// A background, marker or bar: square corners keep the single rectangle
@@ -630,6 +636,8 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                         };
                         if set.name.starts_with(crate::image::TINT_PREFIX) {
                             painter.tinted_image(at, image, color, 255, p.clip);
+                        } else if set.name.starts_with(crate::image::PICTURE_PREFIX) {
+                            painter.picture(at, image, p.clip);
                         } else {
                             painter.image(at, image, p.clip);
                         }

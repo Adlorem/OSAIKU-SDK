@@ -101,6 +101,57 @@ fn exact_device_revision_and_distinct_families_are_required() {
 }
 
 #[test]
+fn a_bounded_range_of_devices_matches_its_cards_and_nothing_beside_them() {
+    let one = fixture::package("nvidia-turing", 0x1e00, (0xa1, 0xa1));
+    let ranged = |first: u16, last: u16| {
+        let mut b = one.clone();
+        b[MATCH + 4..MATCH + 6].copy_from_slice(&first.to_le_bytes());
+        b[MATCH + 16..MATCH + 18].copy_from_slice(&last.to_le_bytes());
+        resign(&mut b);
+        b
+    };
+    let matches = |bytes: &[u8], device, revision| {
+        let parsed = driver::parse(bytes).unwrap();
+        let identity = [0x8086, device, 3, 0, 0, 5];
+        driver::matches_revision(parsed.manifest(), 1, identity, Some(revision))
+    };
+    let family = ranged(0x1e00, 0x1f7f);
+    for device in 0..=u16::MAX {
+        let inside = (0x1e00..=0x1f7f).contains(&device);
+        assert_eq!(matches(&family, device, 0xa1), inside, "{device:x}");
+        assert_eq!(matches(&one, device, 0xa1), device == 0x1e00);
+    }
+    assert!(!matches(&family, 0x1e87, 0xa0) && !matches(&family, 0x1e87, 0xa2));
+    // The range is only one of devices.
+    let parsed = driver::parse(&family).unwrap();
+    for (vendor, class) in [(0x8086, 4), (0x8086, 0x1e87), (0x8087, 3), (0x1e87, 3)] {
+        let identity = [vendor, 0x1e87, class, 0, 0, 5];
+        let found = driver::matches_revision(parsed.manifest(), 1, identity, Some(0xa1));
+        assert!(!found, "{vendor:x} {class:x}");
+    }
+    // Up to 1024 devices, and never the wildcard.
+    assert!(driver::parse(&ranged(0x1e00, 0x1e00 + 1023)).is_ok());
+    assert!(driver::parse(&ranged(0xfff0, 0xfffe)).is_ok());
+    for (first, last) in [
+        (0x1e00, 0x1e00),
+        (0x1e00, 0x1dff),
+        (0x1e00, 1),
+        (0x1e00, 0x1e00 + 1024),
+        (0xfff0, 0xffff),
+        (0xffff, 0),
+    ] {
+        let bytes = ranged(first, last);
+        assert!(driver::parse(&bytes).is_err(), "{first:x}..={last:x}");
+    }
+    for at in [18, 24, 31] {
+        let mut bytes = family.clone();
+        bytes[MATCH + at] = 1;
+        resign(&mut bytes);
+        assert!(driver::parse(&bytes).is_err(), "byte {at}");
+    }
+}
+
+#[test]
 fn malformed_roles_revisions_budgets_and_optional_protocols_are_refused() {
     let bytes = fixture::package("intel-cometlake", 0x9bc4, (0, 5));
     for (at, value) in [

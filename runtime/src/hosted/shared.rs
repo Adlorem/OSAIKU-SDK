@@ -1,7 +1,20 @@
-//! CPU rendering directly into a retained two-buffer window pool. The kernel
-//! revokes write access at seal; old displayed generations remain pinned.
+//! CPU rendering directly into a retained window pool. The kernel revokes write
+//! access at seal; old displayed generations remain pinned. So one buffer is on
+//! screen, another one on its way there, and a window that keeps moving draws
+//! into a third one meanwhile.
 use super::RasterError;
 use crate::{abi::*, surface::*, window_buffer::Buffer};
+/// Pixel buffers of one window. Without two of them it cannot change at all.
+const NEEDED: usize = 2;
+const MOST: usize = 3;
+/// A window whose buffers are all in use waits a moment. As a failure it made
+/// the host and the application repeat the request without a pause.
+fn refusal(code: isize) -> RasterError {
+    match code {
+        SYSCALL_ERR_BUSY => RasterError::Deferred,
+        code => RasterError::Publish(PublishError::Transport(code)),
+    }
+}
 struct Slot {
     target: Target,
     buffer: Buffer,
@@ -60,20 +73,18 @@ impl Pool {
         let n = if let Some(n) = chosen {
             n
         } else {
-            if self
+            let held = self
                 .slots
                 .iter()
                 .flatten()
                 .filter(|s| s.target == target && s.buffer.len() == bytes)
-                .count()
-                >= 2
-            {
+                .count();
+            let vacant = self.slots.iter().position(Option::is_none);
+            // The last buffer never takes the place of another window.
+            if held >= MOST || held >= NEEDED && vacant.is_none() {
                 return Err(SYSCALL_ERR_BUSY);
             }
-            let n = self
-                .slots
-                .iter()
-                .position(Option::is_none)
+            let n = vacant
                 .or_else(|| {
                     self.slots
                         .iter()
@@ -90,7 +101,11 @@ impl Pool {
             }
             self.slots[n] = Some(Slot {
                 target,
-                buffer: Buffer::create(bytes)?,
+                // Without memory for a spare one the window waits for its own.
+                buffer: Buffer::create(bytes).map_err(|code| match held {
+                    0..NEEDED => code,
+                    _ => SYSCALL_ERR_BUSY,
+                })?,
                 used: self.clock,
                 pending: None,
             });
@@ -120,13 +135,16 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
         .geometry
         .content_extent()
         .map_err(|e| RasterError::Publish(PublishError::Content(e)))?;
-    let previous = tracker.base.take().filter(|p| {
-        p.frame.geometry == offer.geometry && p.handle.revision < offer.request.revision
-    });
     let bytes = extent
         .bytes()
         .map_err(|e| RasterError::Publish(PublishError::Content(e)))? as usize;
-    let slot_index = pool.acquire(offer.geometry.target, bytes).map_err(error)?;
+    let slot_index = pool
+        .acquire(offer.geometry.target, bytes)
+        .map_err(refusal)?;
+    // Only now, so that a frame that has to wait keeps the last one as its base.
+    let previous = tracker.base.take().filter(|p| {
+        p.frame.geometry == offer.geometry && p.handle.revision < offer.request.revision
+    });
     metadata
         .prepare(
             scene,

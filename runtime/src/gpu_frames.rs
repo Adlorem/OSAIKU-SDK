@@ -1,12 +1,19 @@
 //! Finished pictures of a secondary GPU. Request GPU_RENDER in the
-//! application manifest. The operator turns the pictures on in Device
-//! Manager, for one application at a time and at most until restart.
+//! application manifest. The driver of that adapter starts with the system, and
+//! one application at a time gets its pictures. [`crate::gpu_cards`] says which
+//! adapter that is and why it may have none.
 //!
-//! The driver of that adapter decides what it draws and at which size. The
-//! host asks it for the next picture only after this application took the
-//! last one, so calling [`Frames::take`] sets the pace. Each picture is a
-//! copy: nothing of the device is mapped and no pixel changes later.
-use osaiku_gpu_protocol::frames::{op, request, status, Reply, BYTES};
+//! The driver of that adapter decides what it draws. [`Frames::wish`] names the
+//! size that the window needs, and some drivers follow it. The host asks for
+//! the next picture only after this application took the last one, so calling
+//! [`Frames::take`] sets the pace. Each picture is a copy: nothing of the
+//! device is mapped and no pixel changes later.
+//!
+//! A window that the GPU of the desktop draws needs no copy: after
+//! [`Frames::keep`] that GPU reads the picture where the other one has left it.
+//! With [`Frames::layer`] the window is not even drawn again: the desktop puts
+//! each new picture into its layer.
+use osaiku_gpu_protocol::frames::{op, status, Reply, Request, BYTES};
 
 /// One picture that was copied to the caller.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -23,6 +30,9 @@ pub struct Frame {
     pub copy_ns: u32,
     /// From the start of that copy to the interrupt, if one arrived.
     pub signal_us: Option<u32>,
+    /// How many pictures the desktop has shown in the layer of this window.
+    /// Zero without a layer.
+    pub shown: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,6 +40,8 @@ pub enum Next {
     Frame(Frame),
     /// Nothing new yet. The pixels were not changed.
     Wait,
+    /// The GPU of the desktop cannot read these pictures, so take them.
+    Copy,
     /// Pictures exist, but with another size than the buffer.
     Size {
         device: u64,
@@ -40,7 +52,8 @@ pub enum Next {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
-    /// The operator has not turned the pictures on, or they have ended.
+    /// The adapter does not draw now: it starts, it is switched off, or it has
+    /// failed.
     Unavailable,
     /// Another application takes the pictures.
     Busy,
@@ -84,22 +97,71 @@ impl Transport for Native {
 pub struct Frames<T = Native> {
     transport: T,
     open: bool,
+    wish: Option<(u32, u32)>,
+    /// The host does not know wishes.
+    plain: bool,
 }
 impl<T: Transport> Frames<T> {
     pub const fn new(transport: T) -> Self {
         Self {
             transport,
             open: false,
+            wish: None,
+            plain: false,
         }
+    }
+
+    /// Ask for pictures of this size from now on. A driver may have only one
+    /// size, so the answers of [`Frames::take`] still decide: after
+    /// `Next::Size` use a buffer of that size. A picture that was drawn for an
+    /// earlier wish never arrives.
+    pub fn wish(&mut self, width: u32, height: u32) {
+        self.wish = (width != 0 && height != 0).then_some((width, height));
     }
 
     /// Take the newest picture, as rows without gaps of opaque ARGB pixels
     /// with blue in the lowest byte. Call it again later after `Wait`. An
     /// empty buffer only asks for the size.
     pub fn take(&mut self, pixels: &mut [u32]) -> Result<Next, Error> {
+        let bytes = size_of_val(pixels);
         let reply = self.send(op::TAKE, pixels)?;
+        self.next(reply, |size| size == bytes)
+    }
+
+    /// Keep the newest picture where it is, for [`crate::gpu_painter::picture`]
+    /// in the next frames of this window. The one before it is given back. A
+    /// kept picture does not change until the next call of `keep`, `take` or
+    /// `close`.
+    pub fn keep(&mut self) -> Result<Next, Error> {
+        self.in_place(op::KEEP)
+    }
+
+    /// The window has a layer for the pictures, from
+    /// [`crate::gpu_painter::layer`]. While they `run`, the desktop shows each
+    /// new one there, without another frame of the window and without another
+    /// call. Otherwise the last one stays, and a new one is drawn only for
+    /// another [`Frames::wish`].
+    ///
+    /// `Next::Frame` describes the newest finished picture and counts what the
+    /// desktop has shown. Draw the window with the layer after the first one.
+    /// Call this again only to change something or to read the count.
+    pub fn layer(&mut self, run: bool) -> Result<Next, Error> {
+        self.in_place(if run { op::FLOW } else { op::STILL })
+    }
+
+    fn in_place(&mut self, op: u32) -> Result<Next, Error> {
+        match self.send(op, &mut []) {
+            Ok(reply) if reply.status == status::COPY => Ok(Next::Copy),
+            Ok(reply) => self.next(reply, |_| true),
+            // An older host takes this request for a broken one.
+            Err(Error::Transport(crate::abi::SYSCALL_ERR_INVALID_BUFFER)) => Ok(Next::Copy),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn next(&mut self, reply: Reply, fits: impl Fn(usize) -> bool) -> Result<Next, Error> {
         let next = match reply.status {
-            status::READY if reply.size() == Some(size_of_val(pixels)) => Next::Frame(Frame {
+            status::READY if reply.size().is_some_and(fits) => Next::Frame(Frame {
                 device: reply.device,
                 width: reply.width,
                 height: reply.height,
@@ -107,6 +169,7 @@ impl<T: Transport> Frames<T> {
                 draw_us: reply.draw_us,
                 copy_ns: reply.copy_ns,
                 signal_us: (reply.signal_us != 0).then_some(reply.signal_us),
+                shown: reply.shown,
             }),
             status::WAIT => Next::Wait,
             status::SIZE => Next::Size {
@@ -138,8 +201,19 @@ impl<T: Transport> Frames<T> {
 
     fn send(&mut self, op: u32, pixels: &mut [u32]) -> Result<Reply, Error> {
         use crate::abi::*;
-        let mut record = request(op);
-        match self.transport.exchange(&mut record, pixels) {
+        let size = self
+            .wish
+            .filter(|_| op != op::CLOSE && !(op == op::TAKE && self.plain));
+        let mut record = Request { op, size }.encode();
+        let mut code = self.transport.exchange(&mut record, pixels);
+        if code == SYSCALL_ERR_INVALID_BUFFER && size.is_some() && op == op::TAKE {
+            // An older host takes a request with a wish for a broken one.
+            let plain = Request { op, size: None };
+            record = plain.encode();
+            code = self.transport.exchange(&mut record, pixels);
+            self.plain = code == SYSCALL_OK;
+        }
+        match code {
             SYSCALL_OK => Reply::decode(&record).ok_or(Error::Protocol),
             SYSCALL_ERR_PERMISSION_DENIED => Err(Error::PermissionDenied),
             // A host without this call refuses the mailbox arguments.
@@ -166,6 +240,7 @@ mod tests {
             draw_us: 40,
             copy_ns: 50,
             signal_us: 0,
+            shown: 0,
         };
         for (status, length, expected) in [
             (
@@ -179,6 +254,7 @@ mod tests {
                     draw_us: 40,
                     copy_ns: 50,
                     signal_us: None,
+                    shown: 0,
                 })),
             ),
             (status::READY, 4095, Err(Error::Protocol)),
@@ -207,6 +283,138 @@ mod tests {
             crate::abi::SYSCALL_ERR_PERMISSION_DENIED
         });
         assert_eq!(denied.take(&mut []), Err(Error::PermissionDenied));
+    }
+
+    #[test]
+    fn a_wish_is_repeated_and_an_older_host_is_asked_without_it() {
+        for old in [false, true] {
+            let (mut asked, mut count) = ([(0, None); 5], 0);
+            let mut frames = Frames::new(|record: &mut [u8; BYTES], _: &mut [u32]| {
+                let request = Request::decode(record).unwrap();
+                asked[count] = (request.op, request.size);
+                count += 1;
+                if old && request.size.is_some() {
+                    return crate::abi::SYSCALL_ERR_INVALID_BUFFER;
+                }
+                let (width, height) = request.size.unwrap_or((576, 320));
+                *record = Reply {
+                    status: if request.op == op::CLOSE {
+                        status::CLOSED
+                    } else {
+                        status::SIZE
+                    },
+                    device: 9,
+                    width,
+                    height,
+                    ..Reply::default()
+                }
+                .encode();
+                0
+            });
+            let size = |width, height| {
+                Ok(Next::Size {
+                    device: 9,
+                    width,
+                    height,
+                })
+            };
+            assert_eq!(frames.take(&mut []), size(576, 320));
+            frames.wish(1320, 517);
+            let expected = if old { size(576, 320) } else { size(1320, 517) };
+            assert_eq!(frames.take(&mut []), expected);
+            assert_eq!(frames.take(&mut []), expected);
+            frames.close().unwrap();
+            let wish = (op::TAKE, Some((1320, 517)));
+            let plain = (op::TAKE, None);
+            let end = (op::CLOSE, None);
+            if old {
+                // Once is enough to know it.
+                assert_eq!(asked[..count], [plain, wish, plain, plain, end]);
+            } else {
+                assert_eq!(asked[..count], [plain, wish, wish, end]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_picture_has_a_number_and_no_pixels() {
+        let answer = |status| Reply {
+            status,
+            device: 9,
+            width: 1896,
+            height: 791,
+            number: 0x1_0000_0002,
+            ..Reply::default()
+        };
+        let next = |code: isize, status: u32| {
+            let mut frames = Frames::new(move |record: &mut [u8; BYTES], pixels: &mut [u32]| {
+                assert!(pixels.is_empty());
+                assert_eq!(
+                    Request::decode(record),
+                    Some(Request {
+                        op: op::KEEP,
+                        size: Some((1896, 791)),
+                    })
+                );
+                *record = answer(status).encode();
+                code
+            });
+            frames.wish(1896, 791);
+            frames.keep()
+        };
+        let Ok(Next::Frame(frame)) = next(0, status::READY) else {
+            panic!();
+        };
+        assert_eq!((frame.width, frame.height), (1896, 791));
+        let draw = crate::gpu_painter::picture(frame.number, [8, 60, 1896, 791]);
+        assert_eq!((draw.params[1], draw.params[2]), (2, 1));
+        assert_eq!(next(0, status::WAIT), Ok(Next::Wait));
+        assert_eq!(next(0, status::COPY), Ok(Next::Copy));
+        assert_eq!(next(0, status::BUSY), Err(Error::Busy));
+        assert_eq!(next(0, status::UNAVAILABLE), Err(Error::Unavailable));
+        // A host that does not know the request. It is not repeated.
+        let unknown = crate::abi::SYSCALL_ERR_INVALID_BUFFER;
+        assert_eq!(next(unknown, status::READY), Ok(Next::Copy));
+        assert_eq!(next(-77, status::READY), Err(Error::Transport(-77)));
+    }
+
+    #[test]
+    fn a_layer_runs_or_rests_and_counts_what_was_shown() {
+        for (run, op) in [(true, op::FLOW), (false, op::STILL)] {
+            let ask = |code: isize, status: u32| {
+                let mut frames =
+                    Frames::new(move |record: &mut [u8; BYTES], pixels: &mut [u32]| {
+                        assert!(pixels.is_empty());
+                        let size = Some((1896, 791));
+                        assert_eq!(Request::decode(record), Some(Request { op, size }));
+                        *record = Reply {
+                            status,
+                            device: 9,
+                            width: 1896,
+                            height: 791,
+                            number: 12,
+                            shown: 10,
+                            ..Reply::default()
+                        }
+                        .encode();
+                        code
+                    });
+                frames.wish(1896, 791);
+                frames.layer(run)
+            };
+            let Ok(Next::Frame(frame)) = ask(0, status::READY) else {
+                panic!();
+            };
+            assert_eq!((frame.number, frame.shown), (12, 10));
+            assert_eq!(ask(0, status::WAIT), Ok(Next::Wait));
+            assert_eq!(ask(0, status::COPY), Ok(Next::Copy));
+            assert_eq!(ask(0, status::UNAVAILABLE), Err(Error::Unavailable));
+            let unknown = crate::abi::SYSCALL_ERR_INVALID_BUFFER;
+            assert_eq!(ask(unknown, status::READY), Ok(Next::Copy));
+        }
+        let layer = crate::gpu_painter::layer([8, 60, 1896, 791]);
+        assert_eq!(layer.params, [255, 0, 0, 1, 0, 0, 0, 0]);
+        assert_eq!((layer.rect, layer.clip), ([8, 60, 1896, 791], layer.rect));
     }
 
     #[test]

@@ -35,6 +35,19 @@ pub struct PublishedSource {
     pub scene_target_us: u64,
     pub peer: crate::protocol::backend::Peer,
 }
+/// A finished picture of another GPU. Its pages belong to the kernel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Picture {
+    /// Pages of one session stay the same memory until the session ends.
+    pub session: u64,
+    /// The first page in that session, and how many the picture has. There can
+    /// be one more behind it, for a sampler that reads ahead of the last row.
+    pub first: u64,
+    pub pages: u64,
+    /// Rows without gaps, four bytes for each pixel with blue first.
+    pub width: u32,
+    pub height: u32,
+}
 #[derive(Debug)]
 pub struct Allocation {
     scope: Scope,
@@ -44,6 +57,7 @@ pub struct Allocation {
     bytes: u64,
 }
 impl Allocation {
+    /// Never readable for the pages of a picture.
     pub fn cpu(&self) -> u64 {
         self.cpu
     }
@@ -254,7 +268,122 @@ impl<T: Transport> Platform<T> {
         }
         let flags = if writable { wire::ALLOC_WRITABLE } else { 0 }
             | if display { wire::ALLOC_DISPLAY } else { 0 };
-        let r = self.exchange(op::ALLOCATE, &[pages, flags], 4)?;
+        self.reserve(&[pages, flags])
+    }
+    /// Read a part of an opened picture. `release` gives these pages back and
+    /// never frees them. The kernel refuses a session that has ended.
+    pub fn allocate_picture(
+        &mut self,
+        session: u64,
+        first: u64,
+        pages: u64,
+    ) -> Result<Allocation, isize> {
+        if !self.ready || session == 0 {
+            return Err(-8);
+        }
+        self.reserve(&[pages, wire::ALLOC_PICTURE, session, first])
+    }
+    /// From now on applications may keep pictures for the renderer of this
+    /// package, and with `layers` also have them as a layer of their window.
+    pub fn offer_pictures(&mut self, layers: bool) -> Result<(), isize> {
+        if !self.ready {
+            return Err(-8);
+        }
+        let action = match layers {
+            true => wire::picture::LAYERS,
+            false => wire::picture::OFFER,
+        };
+        self.exchange(op::PICTURE, &[action], 0).map(|_| ())
+    }
+    /// The picture that this application keeps now, if it has this number.
+    pub fn open_picture(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+        number: u64,
+    ) -> Result<Option<Picture>, isize> {
+        if number == 0 {
+            return Err(-8);
+        }
+        let found = self.find_picture(peer, wire::picture::OPEN, number)?;
+        Ok(found.map(|(_, picture)| picture))
+    }
+    /// The newest picture that this application shows in a layer of its window,
+    /// with its number.
+    pub fn newest_picture(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+    ) -> Result<Option<(u64, Picture)>, isize> {
+        self.find_picture(peer, wire::picture::NEWEST, 0)
+    }
+    fn find_picture(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+        action: u64,
+        number: u64,
+    ) -> Result<Option<(u64, Picture)>, isize> {
+        if !self.ready
+            || !peer.valid()
+            || peer.device != self.scope.device
+            || peer.connection != self.scope.connection
+        {
+            return Err(-8);
+        }
+        let args = [
+            action,
+            peer.client,
+            peer.renderer,
+            peer.session,
+            peer.generation,
+            number,
+        ];
+        let newest = action == wire::picture::NEWEST;
+        let reply = self.exchange(op::PICTURE, &args, 5 + usize::from(newest))?;
+        let [session, first, pages, width, height, named, ..] = reply.args;
+        if [session, first, pages, width, height, named] == [0; 6] {
+            return Ok(None);
+        }
+        let number = if newest { named } else { number };
+        let sides = 1..=16384;
+        if session == 0
+            || number == 0
+            || !sides.contains(&width)
+            || !sides.contains(&height)
+            || first.checked_add(pages).is_none()
+            || ![0, 1].contains(&pages.wrapping_sub((width * height * 4).div_ceil(wire::PAGE)))
+        {
+            self.failed = true;
+            return Err(-5);
+        }
+        let picture = Picture {
+            session,
+            first,
+            pages,
+            width: width as u32,
+            height: height as u32,
+        };
+        Ok(Some((number, picture)))
+    }
+    /// # Safety
+    /// No accepted GPU work reads this picture any more. Its pages may stay
+    /// mapped, and the other GPU writes there again.
+    pub unsafe fn close_picture(&mut self, session: u64, number: u64) -> Result<(), isize> {
+        self.exchange(op::PICTURE, &[wire::picture::CLOSE, session, number], 0)
+            .map(|_| ())
+    }
+    /// Whether more pictures of this session can follow.
+    pub fn pictures_alive(&mut self, session: u64) -> Result<bool, isize> {
+        let alive = self
+            .exchange(op::PICTURE, &[wire::picture::ALIVE, session], 1)?
+            .args[0];
+        if alive > 1 {
+            self.failed = true;
+            return Err(-5);
+        }
+        Ok(alive == 1)
+    }
+    fn reserve(&mut self, args: &[u64]) -> Result<Allocation, isize> {
+        let pages = args[0];
+        let r = self.exchange(op::ALLOCATE, args, 4)?;
         let a = r.args;
         let bytes = pages * wire::PAGE;
         if a[0] == 0
@@ -356,56 +485,17 @@ impl<T: Transport> Platform<T> {
         self.exchange(op::IRQ, &[u64::from(enable)], 1)
             .map(|r| r.args[0])
     }
-    pub fn display_snapshot(
-        &mut self,
-        peer: crate::protocol::backend::Peer,
-        tokens: [u64; 3],
-    ) -> Result<[u64; 6], isize> {
-        if !self.ready
-            || !peer.valid()
-            || peer.device != self.scope.device
-            || peer.connection != self.scope.connection
-            || tokens.contains(&0)
-            || tokens[0] == tokens[1]
-            || tokens[0] == tokens[2]
-            || tokens[1] == tokens[2]
-        {
-            return Err(-8);
-        }
-        let r = self.exchange(
-            op::DISPLAY_CONTROL,
-            &[
-                wire::display::SNAPSHOT,
-                peer.client,
-                peer.renderer,
-                peer.session,
-                peer.generation,
-                tokens[0],
-                tokens[1],
-                tokens[2],
-            ],
-            6,
-        )?;
-        if r.args[..3].iter().any(|s| !(1..=4).contains(s)) {
-            self.failed = true;
-            return Err(-5);
-        }
-        Ok(r.args[..6].try_into().unwrap())
-    }
-    pub fn cursor_backing(&mut self, a: &Allocation) -> Result<bool, isize> {
+    /// Both shapes of the pointer, drawn by the kernel.
+    pub fn cursor_backing(&mut self, a: &Allocation) -> Result<(), isize> {
         if !self.ready || a.scope != self.scope || a.bytes() != 8 * 4096 {
             return Err(-8);
         }
-        let r = self.exchange(
+        self.exchange(
             op::DISPLAY_CONTROL,
             &[wire::display::CURSOR_BACKING, a.handle],
-            1,
-        )?;
-        if r.args[0] > 1 {
-            self.failed = true;
-            return Err(-5);
-        }
-        Ok(r.args[0] == 1)
+            0,
+        )
+        .map(|_| ())
     }
     /// # Safety
     /// All CPU writers and writable GPU aliases of this opaque object have
@@ -579,31 +669,138 @@ impl<T: Transport> Platform<T> {
         )
         .map(|_| ())
     }
-    /// Versioned kernel display owner. No physical address or MMIO receipt is
-    /// accepted from the backend; page lists refer to broker allocation tokens.
-    pub fn display_control(
+    /// The version of the screen that this kernel works with.
+    pub fn screen_version(&mut self) -> Result<u64, isize> {
+        self.exchange(op::DISPLAY_CONTROL, &[wire::display::PROBE], 1)
+            .map(|r| r.args[0])
+    }
+    fn screen(
         &mut self,
         action: u64,
-        peer: Option<crate::protocol::backend::Peer>,
-        buffer: u64,
-        value: u64,
+        peer: crate::protocol::backend::Peer,
+        rest: &[u64],
+        refresh: Option<wire::Refresh>,
+        reply: usize,
     ) -> Result<[u64; 16], isize> {
-        use wire::display;
-        let mut args = [0; 8];
-        args[0] = action;
-        if action > display::INITIALIZE {
-            let p = peer
-                .filter(|p| {
-                    p.valid()
-                        && p.device == self.scope.device
-                        && p.connection == self.scope.connection
-                })
-                .ok_or(-8isize)?;
-            args[1..6].copy_from_slice(&[p.client, p.renderer, p.session, p.generation, buffer]);
-            args[6] = value;
+        if !self.ready
+            || !peer.valid()
+            || peer.device != self.scope.device
+            || peer.connection != self.scope.connection
+            || rest.len() > wire::Refresh::AT - 5
+        {
+            return Err(-8);
         }
-        self.exchange(op::DISPLAY_CONTROL, &args, 16)
+        let mut args = [0; wire::Refresh::AT + wire::Refresh::WORDS];
+        args[..5].copy_from_slice(&[
+            action,
+            peer.client,
+            peer.renderer,
+            peer.session,
+            peer.generation,
+        ]);
+        args[5..5 + rest.len()].copy_from_slice(rest);
+        if let Some(refresh) = refresh {
+            args[wire::Refresh::AT..].copy_from_slice(&refresh.encode());
+        }
+        self.exchange(op::DISPLAY_CONTROL, &args, reply)
             .map(|m| m.args)
+    }
+    fn turn(&mut self, reply: Result<[u64; 16], isize>) -> Result<wire::Turn, isize> {
+        wire::Turn::decode(&reply?).ok_or_else(|| {
+            self.failed = true;
+            -5
+        })
+    }
+    /// BEGIN, BIND or RELEASE of the buffer.
+    pub fn screen_buffer(
+        &mut self,
+        action: u64,
+        peer: crate::protocol::backend::Peer,
+        buffer: u64,
+    ) -> Result<(), isize> {
+        self.screen(action, peer, &[buffer], None, 0).map(|_| ())
+    }
+    pub fn screen_queue(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+        buffer: u64,
+        serial: u64,
+        fence: u64,
+    ) -> Result<(), isize> {
+        self.screen(
+            wire::display::QUEUE,
+            peer,
+            &[buffer, serial, fence],
+            None,
+            0,
+        )
+        .map(|_| ())
+    }
+    /// Must be asked before any register of the frame is written. `late` tells
+    /// how often its drawing was not ready and how long ago last.
+    pub fn screen_arm(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+        (buffer, serial, fence): (u64, u64, u64),
+        late: [u64; 2],
+        refresh: Option<wire::Refresh>,
+    ) -> Result<wire::Turn, isize> {
+        let reply = self.screen(
+            wire::display::ARM,
+            peer,
+            &[buffer, serial, fence, late[0], late[1]],
+            refresh,
+            wire::Turn::WORDS,
+        );
+        self.turn(reply)
+    }
+    /// # Safety
+    /// The screen has taken this frame over, as its registers say, never
+    /// because of a queued command or of the time that has passed.
+    pub unsafe fn screen_shown(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+        (buffer, serial, fence): (u64, u64, u64),
+        written: u64,
+        refresh: Option<wire::Refresh>,
+    ) -> Result<wire::Turn, isize> {
+        let reply = self.screen(
+            wire::display::SHOWN,
+            peer,
+            &[buffer, serial, fence, written],
+            refresh,
+            wire::Turn::WORDS,
+        );
+        self.turn(reply)
+    }
+    /// # Safety
+    /// The screen reads only the picture of the firmware, as its registers say.
+    pub unsafe fn screen_restored(
+        &mut self,
+        peer: crate::protocol::backend::Peer,
+    ) -> Result<(), isize> {
+        self.screen(wire::display::RESTORED, peer, &[], None, 0)
+            .map(|_| ())
+    }
+    /// Where the pointer is now. `done` is the last place that the screen has
+    /// and how long that took.
+    pub fn screen_pointer(
+        &mut self,
+        done: [u64; 2],
+        refresh: Option<wire::Refresh>,
+    ) -> Result<wire::Turn, isize> {
+        if !self.ready {
+            return Err(-8);
+        }
+        let mut args = [0; wire::Refresh::AT + wire::Refresh::WORDS];
+        args[..3].copy_from_slice(&[wire::display::POINTER, done[0], done[1]]);
+        if let Some(refresh) = refresh {
+            args[wire::Refresh::AT..].copy_from_slice(&refresh.encode());
+        }
+        let reply = self
+            .exchange(op::DISPLAY_CONTROL, &args, wire::Turn::WORDS)
+            .map(|m| m.args);
+        self.turn(reply)
     }
     pub fn display_pages(
         &mut self,

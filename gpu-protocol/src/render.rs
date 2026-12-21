@@ -17,6 +17,16 @@ pub const NO_ASSET: Handle = Handle {
     reserved: 0,
 };
 
+/// Draw the picture that this application keeps ([`crate::frames::op::KEEP`]).
+/// params[1] and params[2] are the low and the high half of its number. It
+/// fills `rect`, without scaling if that has its size, and it is opaque.
+///
+/// With params[3] = 1 and no number, `rect` becomes a layer instead. Whatever
+/// was drawn there is gone, and later commands appear above it. The desktop
+/// shows the newest picture in it ([`crate::frames::op::FLOW`]): in its middle,
+/// never scaled, on black, and without another frame of this window.
+pub const PICTURE: u32 = 12;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Length,
@@ -80,7 +90,7 @@ impl Draw {
             }
             return Ok(());
         }
-        if !(3..=6).contains(&self.operation) && self.operation != 11 {
+        if !(3..=6).contains(&self.operation) && !matches!(self.operation, 11 | PICTURE) {
             return Err(Error::Operation);
         }
         if !rectangle(self.rect)
@@ -140,7 +150,14 @@ impl Draw {
                 && self.color == 0
                 && self.shape == [0; 4]
                 && self.params[3..] == [0; 5] => {}
-            3..=6 | 11 => return Err(Error::Geometry),
+            PICTURE
+                if self.params[0] == 255
+                    && self.params[3] <= 1
+                    && ((self.params[1] | self.params[2]) == 0) == (self.params[3] == 1)
+                    && self.color == 0
+                    && self.shape == [0; 4]
+                    && self.params[4..] == [0; 4] => {}
+            3..=6 | 11 | PICTURE => return Err(Error::Geometry),
             _ => return Err(Error::Operation),
         }
         Ok(())
@@ -347,4 +364,51 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 }
 fn u64_at(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_has_a_number_or_is_a_layer() {
+        let draw = |params| Draw {
+            operation: PICTURE,
+            color: 0,
+            rect: [0, 0, 4, 4],
+            clip: [0, 0, 64, 64],
+            shape: [0; 4],
+            params,
+            asset: NO_ASSET,
+            offset: 0,
+            length: 0,
+        };
+        let scope = Scope {
+            session: 1,
+            generation: 2,
+            sequence: 3,
+        };
+        let mut wire = [0; MAX_BYTES];
+        let mut fits = |params| {
+            let found = encode(scope, 64, 64, &[draw(params)], &mut wire);
+            match found {
+                Ok(_) => true,
+                Err(Error::Geometry) => false,
+                Err(error) => panic!("{error:?}"),
+            }
+        };
+        assert!(fits([255, 7, 0, 0, 0, 0, 0, 0]));
+        assert!(fits([255, 0, 7, 0, 0, 0, 0, 0]));
+        assert!(fits([255, 0, 0, 1, 0, 0, 0, 0]));
+        for wrong in [
+            [255, 0, 0, 0, 0, 0, 0, 0],
+            [255, 7, 0, 1, 0, 0, 0, 0],
+            [255, 0, 7, 1, 0, 0, 0, 0],
+            [255, 0, 0, 2, 0, 0, 0, 0],
+            [254, 0, 0, 1, 0, 0, 0, 0],
+            [255, 0, 0, 1, 1, 0, 0, 0],
+        ] {
+            assert!(!fits(wrong), "{wrong:?}");
+        }
+    }
 }

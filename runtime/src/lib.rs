@@ -23,6 +23,7 @@ pub mod file_export;
 pub mod file_manager;
 pub mod files;
 pub mod gpu_3d;
+pub mod gpu_cards;
 pub mod gpu_client;
 pub mod gpu_compositor;
 pub mod gpu_copy;
