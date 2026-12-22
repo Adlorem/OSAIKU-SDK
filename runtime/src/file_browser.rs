@@ -53,6 +53,12 @@ pub struct Picker {
     pub name_len: u64,
     /// The name the application suggests for a new file.
     pub name: [u8; 64],
+    pub asker_len: u64,
+    /// The application that asks, as its window is called; empty if unknown.
+    pub asker: [u8; 64],
+    /// How many files were opened for this request that the application cannot
+    /// use. The window says so when it grows.
+    pub refused: u64,
 }
 impl Picker {
     pub const EMPTY: Self = Self {
@@ -60,6 +66,9 @@ impl Picker {
         token: 0,
         name_len: 0,
         name: [0; 64],
+        asker_len: 0,
+        asker: [0; 64],
+        refused: 0,
     };
     pub fn canonical(&self) -> bool {
         self.mode <= picker_mode::SAVE_AVAILABLE
@@ -67,6 +76,12 @@ impl Picker {
             && self.name_len <= 64
             && self.name[self.name_len as usize..].iter().all(|b| *b == 0)
             && core::str::from_utf8(&self.name[..self.name_len as usize]).is_ok()
+            && self.asker_len <= 64
+            && self.asker[self.asker_len as usize..]
+                .iter()
+                .all(|b| *b == 0)
+            && core::str::from_utf8(&self.asker[..self.asker_len as usize]).is_ok()
+            && (self.refused == 0 || self.mode == picker_mode::OPEN_IN_WINDOW)
     }
     /// The window shows the save/open bar.
     pub fn is_bound_to_window(&self) -> bool {

@@ -3,8 +3,10 @@
 //! one application at a time gets its pictures. [`crate::gpu_cards`] says which
 //! adapter that is and why it may have none.
 //!
-//! The driver of that adapter decides what it draws. [`Frames::wish`] names the
-//! size that the window needs, and some drivers follow it. The host asks for
+//! What it draws is the scene that the application sends with
+//! [`crate::gpu_3d::Card`], or a picture of the driver itself if the driver or
+//! the system takes no scene. [`Frames::wish`] names the size that the window
+//! needs, and some drivers follow it. The host asks for
 //! the next picture only after this application took the last one, so calling
 //! [`Frames::take`] sets the pace. Each picture is a copy: nothing of the
 //! device is mapped and no pixel changes later.
@@ -48,6 +50,19 @@ pub enum Next {
         width: u32,
         height: u32,
     },
+}
+
+/// What the card did with a request of a scene.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Sent {
+    /// Taken, with the number of the scene for `begin`.
+    Taken(u64),
+    /// The card has not read the packet before. Send this one again later.
+    Wait,
+    /// The driver of this card draws its own pictures. Take them.
+    Plain,
+    /// The card has refused a packet of this scene. Begin another one.
+    Refused,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -149,6 +164,51 @@ impl<T: Transport> Frames<T> {
         self.in_place(if run { op::FLOW } else { op::STILL })
     }
 
+    /// Draw an own scene on the card from now on, with packets of
+    /// [`Frames::scene`]. The card forgets the resources of an earlier one.
+    /// [`crate::gpu_3d::Card`] does all of this.
+    pub fn begin(&mut self) -> Result<Sent, Error> {
+        self.scene_request(op::BEGIN, &mut [])
+    }
+    /// Check a scene after its last submission, also while the window stands
+    /// still. A refusal may arrive after the host queued the packet. A driver
+    /// that has restarted has no scene. Older hosts answer `Sent::Plain`.
+    pub fn scene_status(&mut self) -> Result<Sent, Error> {
+        self.scene_request(op::CHECK, &mut [])
+    }
+    /// One packet of the scene, as words without gaps. `Sent::Wait` means that
+    /// the card has not read the one before, and nothing of this one was read.
+    pub fn scene(&mut self, packet: &mut [u32]) -> Result<Sent, Error> {
+        if packet.is_empty() || size_of_val(packet) > osaiku_gpu_protocol::frames::PACKET_BYTES {
+            return Err(Error::Protocol);
+        }
+        self.scene_request(op::SCENE, packet)
+    }
+    fn scene_request(&mut self, op: u32, packet: &mut [u32]) -> Result<Sent, Error> {
+        let reply = match self.send(op, packet) {
+            Ok(reply) => reply,
+            // An older host does not know the request.
+            Err(Error::Transport(crate::abi::SYSCALL_ERR_INVALID_BUFFER)) => {
+                return Ok(Sent::Plain)
+            }
+            Err(error) => return Err(error),
+        };
+        let sent = match reply.status {
+            status::READY => Sent::Taken(reply.number),
+            status::WAIT => Sent::Wait,
+            status::PLAIN => Sent::Plain,
+            status::REFUSED => Sent::Refused,
+            status::UNAVAILABLE => {
+                self.open = false;
+                return Err(Error::Unavailable);
+            }
+            status::BUSY => return Err(Error::Busy),
+            _ => return Err(Error::Protocol),
+        };
+        self.open = true;
+        Ok(sent)
+    }
+
     fn in_place(&mut self, op: u32) -> Result<Next, Error> {
         match self.send(op, &mut []) {
             Ok(reply) if reply.status == status::COPY => Ok(Next::Copy),
@@ -203,7 +263,7 @@ impl<T: Transport> Frames<T> {
         use crate::abi::*;
         let size = self
             .wish
-            .filter(|_| op != op::CLOSE && !(op == op::TAKE && self.plain));
+            .filter(|_| !matches!(op, op::CLOSE | op::CHECK) && !(op == op::TAKE && self.plain));
         let mut record = Request { op, size }.encode();
         let mut code = self.transport.exchange(&mut record, pixels);
         if code == SYSCALL_ERR_INVALID_BUFFER && size.is_some() && op == op::TAKE {

@@ -196,7 +196,8 @@ impl Snapshot {
                 ..Element::default()
             };
             if disclose {
-                out.value = u32::from(n.value);
+                // Work without a measure has no value to disclose.
+                out.value = u32::from(n.value.min(10001));
                 let text = &source.labels
                     [e.label_offset as usize..(e.label_offset + e.label_len) as usize];
                 let start = self.label_len as usize;

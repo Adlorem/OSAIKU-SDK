@@ -3,12 +3,15 @@
 use crate::{
     font, input,
     layout::{Layout, Rect},
-    state, Document, Kind,
+    state,
+    text_size::{length, Size, NOTE},
+    Document, Kind,
 };
 
 pub const ACTION: u32 = crate::symbol("ui-tooltip");
 pub const DELAY_MS: u64 = 500;
-pub const FONT: u16 = 16;
+pub const FONT: Size = NOTE;
+/// Of standard text; it grows with [`FONT`].
 pub const LINE_HEIGHT: u32 = 22;
 pub const PAD: u32 = 12;
 
@@ -238,7 +241,7 @@ impl<'a> Iterator for Lines<'a> {
             if c.is_whitespace() {
                 space = i;
             }
-            advance += font::ui_text_glyph(c, FONT).map_or(0, |g| g.advance());
+            advance += font::ui_text_glyph(c, FONT.px()).map_or(0, |g| g.advance());
             if (advance + 32) / 64 > self.width {
                 end = if space > 0 {
                     space
@@ -258,8 +261,8 @@ impl<'a> Iterator for Lines<'a> {
 pub fn bounds(anchor: Rect, viewport: Rect, text: &str) -> Rect {
     let mx = 8.min(viewport.width / 2);
     let my = 8.min(viewport.height / 2);
-    let width = 360.min(viewport.width.saturating_sub(2 * mx));
-    let height = (lines(text, width.saturating_sub(2 * PAD)).count() as u32 * LINE_HEIGHT
+    let width = length(360).min(viewport.width.saturating_sub(2 * mx));
+    let height = (lines(text, width.saturating_sub(2 * PAD)).count() as u32 * length(LINE_HEIGHT)
         + 2 * PAD)
         .min(viewport.height.saturating_sub(2 * my));
     let x = anchor.x.clamp(

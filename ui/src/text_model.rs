@@ -26,11 +26,25 @@ impl Write for Text {
         Ok(())
     }
 }
+/// Write `text` as it is, or its beginning with an ellipsis, so that it is no
+/// wider than `width` pixels at font size `size`. For a text whose place is
+/// known before the layout; `Layout::shorten` does the same after it.
+pub fn fitting(out: &mut impl Write, text: &str, size: u16, width: u32) -> fmt::Result {
+    use crate::font::{ui_font_text_end, ui_font_text_width};
+    if ui_font_text_end(text, size, width) == text.len() {
+        return out.write_str(text);
+    }
+    // Side by side the two may be a pixel wider than one by one.
+    let room = width.saturating_sub(ui_font_text_width("…", size) + 1);
+    out.write_str(text[..ui_font_text_end(text, size, room)].trim_end())?;
+    out.write_str("…")
+}
 pub trait Model {
     fn text(&self, key: u32, out: &mut Text) -> fmt::Result;
     fn flag(&self, key: u32) -> Option<bool>;
     /// `bind:value` of a `ui-value-bar`: 0..=10000 basis points, `Some(None)`
-    /// when unavailable. Models without values refuse such bindings.
+    /// when unavailable, or `crate::busy`. Models without values refuse such
+    /// bindings.
     fn value(&self, _key: u32) -> Option<Option<u16>> {
         None
     }
@@ -38,7 +52,7 @@ pub trait Model {
 /// The node value a model binds, or None to refuse the binding.
 fn bound_value(model: &impl Model, key: u32) -> Option<u16> {
     match model.value(key)? {
-        Some(v) if v <= 10000 => Some(v),
+        Some(v) if v <= 10000 || crate::busy_turn(v).is_some() => Some(v),
         Some(_) => None,
         None => Some(10001),
     }
@@ -65,18 +79,14 @@ pub fn matches_scrolled(
         || template.len != document.len
         || template.point_len != 0
         || document.point_len != 0
-        || template.state_style_len != document.state_style_len
-        || template.state_styles != document.state_styles
-        || template.decoration_len != document.decoration_len
-        || template.decorations != document.decorations
-        || template.list_len != document.list_len
-        || template.lists != document.lists
+        || !crate::text_size::same_looks(template, document)
+        || !crate::text_size::same_lists(template, document)
     {
         return false;
     }
     let mut text = Text::EMPTY;
     for i in 0..template.len as usize {
-        let mut expected = template.nodes[i];
+        let mut expected = crate::text_size::sized(template.nodes[i]);
         let actual = document.nodes[i];
         if expected.bindings[2] != 0 {
             return false;
@@ -214,5 +224,6 @@ fn bind_copied(
             }
         }
     }
+    crate::text_size::apply(out);
     out.validate()
 }

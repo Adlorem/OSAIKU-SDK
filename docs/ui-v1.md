@@ -43,7 +43,7 @@ comments between rules are supported.
 | ui-text-area | Focusable multi-line text the application edits: caret, selection, position strip |
 | table, tr, th, td | Table, row, column header, cell |
 | ui-virtual-list, template, ui-list-item | Scroll viewport, single row prototype, selectable row |
-| ui-chart | Percent history, timestamped series with missing readings |
+| ui-chart | Percent history, timestamped series with missing readings; `axes="none"` draws only the line, its shade and a mark on the latest sample |
 | ui-value-bar | Percent meter; unavailable is distinct from zero |
 | ui-slider | Percent control; a press or drag sends `VALUE`, `bind:value` places the thumb |
 | ui-switch | On/off switch: on while selected (`bind:selected`); with an action a press activates it |
@@ -63,7 +63,12 @@ true by presence, including `disabled="false"`; bindings supply dynamic values.
 | bind:series | Value::Series | ui-chart |
 | bind:hidden / disabled / selected | Value::Bool | Any node |
 
-Percent is 0–10000 basis points; None/10001 is unavailable. Series contain at
+Percent is 0–10000 basis points; None/10001 is unavailable. A ring or value bar
+also takes `osaiku_ui::busy(turn)`, for work that has no measure: three tenths
+of the ring with round ends at that turn, or a part of the bar that goes from
+one end to the other and back. Nothing moves by itself: the application sends a
+new turn (ten-thousandths of a round) with each frame. An observer reads such a
+value as unavailable. Series contain at
 most 60 points with strictly increasing epoch-relative milliseconds. Gaps need
 unavailable samples to break the line; spacing is proportional to elapsed time.
 The shared chart paints a 0–100% scale and seconds relative to its latest sample
@@ -107,9 +112,12 @@ or later in the 1.x series. WINDOW 1.1 hosts cannot decode wire kind 18.
 `ui-ring` draws the largest circle that fits its content box (120x120 by
 default), a tenth of its diameter thick: the whole circle in the `track`
 token, then `bind:value` as an arc clockwise from the top in the element's
-`color` (the theme `accent` by default, faded while disabled). An unavailable
-value shows the track alone. The ring is a row that centres its children
-vertically, so a column inside it (a figure over a caption, with
+`color` (the theme `accent` by default, faded while disabled). In a window of
+the light theme a ring on a dark ground, its own or one around it, takes both
+from the dark theme. An unavailable value shows the track alone. A selected
+ring (`bind:selected`) glows in its colour: like a shadow, the glow reaches five thirteenths of the diameter past
+the ring and is cut only by a scrolling or clipping ancestor. The ring is a row
+that centres its children vertically, so a column inside it (a figure over a caption, with
 `text-align: center`) sits in the hole. `ring::geometry` places the circle.
 
 `ui-text-input` renders bounded literal text and participates in focus, clipping
@@ -120,6 +128,12 @@ keyboard/command route. `editing::replace_selection`, append and backspace
 validate UTF-8 boundaries and capacity before mutation and scrub removed bytes.
 They do not grant filesystem access or disclose content to an agent. Document
 keeps its existing 32-byte keyboard/save contract when using this control.
+A focused field shows a caret after its last character, where those helpers
+edit; a text longer than the field then shows its end. While nothing is typed an
+application may show a hint in the field and bind `selected` to say so: the
+caret stands before the hint. A field with something to act on is a
+`.text-field`, 36 px tall with 18 px text. A search is a `.search-box` that holds
+a `ui-icon.search-icon` and a `ui-text-input.search-input`.
 The text-only `text_model` binder formats bounded labels without a
 Document-sized stack temporary. Its `matches` verifier checks a submitted
 recipe against a trusted template/model while allowing focus and scroll state.
@@ -175,6 +189,8 @@ know the text box. Notepad (`apps/notepad`) is the reference application.
 them on `menu-close` (a press outside or Escape) and reports a chosen item's
 action, `flag` answers the bindings and `place` anchors the open popup under
 its title from the layout. Up and Down move between the items of an open menu.
+Titles and items are 36 px tall with 18 px text, keys 16 px; the bar is 44 px, as
+a `.tab-band` under tabs.
 
 `Key::Shortcut(action)` still reaches the one visible, enabled control with
 that action. When none is visible and no menu or dialog is open, a single
@@ -189,8 +205,37 @@ Ctrl+- and Ctrl+0 `zoom-in`/`zoom-out`/`zoom-reset`), beside the existing
 Ctrl+S `save`, Ctrl+Shift+S `save-as` and Ctrl+O `open`. Ctrl+A is
 `edit::SELECT_ALL`; Ctrl+Shift with the arrows still resizes the window.
 
-Status bars use `.status-bar` with `.status-item` texts. Document tabs use the
-existing `.tab` buttons.
+Status bars use `.status-bar` with `.status-item` texts. Tabs of documents
+or devices are a `.tab-strip`, below; `.tab` is a plain underlined button.
+
+### Tabs
+
+```html
+<nav class="tab-strip" id="tabs">
+  <ui-list-item class="tab-item" id="tab-0" action="tab-0" bind:selected="tab-0-selected" bind:hidden="tab-0-hidden">
+    <ui-icon class="tab-icon" id="tab-0-icon" src="tint-page"></ui-icon>
+    <span class="tab-title" id="tab-0-name" bind:text="tab-0-title"></span>
+    <button class="tab-close" id="tab-0-close" action="tab-0-close">×</button>
+  </ui-list-item>
+  <button class="tab-add" id="new-tab" action="new">+</button>
+</nav>
+<section class="tab-band" id="band"></section>
+```
+
+The chosen tab has the colour of the `.tab-band` right below the strip, which
+holds what belongs to it: a toolbar, a menu bar, a state. **A tab closes when it
+holds a `.tab-close`**; leave it out, or bind its `hidden`, and it stays. The
+icon and `.tab-add` are optional too. A tab is 240 px wide and gives way when the
+strip is full. `tabs::Tabs::<N>::named("tab")` derives the names above for up to
+ten places: `press` turns an action into `Press::Select(i)` or `Press::Close(i)`,
+`flag` and `title` answer the bindings, and `tabs::after_closing` says which tab
+is chosen next. The application owns the tabs and asks about unsaved work
+itself. One that lays its bound view out before it sends it can call `make_room`,
+which leaves the closing mark only on the chosen one of very narrow tabs, and
+`shorten`, which ends a title without room in an ellipsis. A strip that is
+disabled for a while binds `selected` on the title and the icon too: the chosen
+one then stays bright. Notepad closes its tabs; Disk Info
+has one per disk, which do not close.
 
 Wire major 5 adds TextInput/TextBox. Wire major 7 adds box decoration,
 alignment and chart-area opacity (see below). Wire major 9 adds virtual lists.
@@ -274,12 +319,12 @@ tokens; `var(--name)` follows at most eight references and rejects missing
 values/cycles. Aliases resolve within the view before computing styles. A `theme(name)` value retains its SDK palette reference for runtime painting.
 
 Implemented properties: `display: block|flex`, `flex-direction: row|column`,
-`flex-grow: 0|1`, `width: auto|Npx|N%`, `height: auto|Npx`, `padding`, `gap`,
-`font-size` (pixels), `color` (#RRGGBB), `background-color` (#RRGGBB or #RRGGBBAA),
+`flex-wrap: nowrap|wrap` (a row's), `flex-grow: 0|1`, `flex-shrink: 0|1` (0 unless set), `width: auto|Npx|N%|fit-content`, `height: auto|Npx`, `padding`, `gap`,
+`font-size` (`text(name)` or pixels), `text-size-adjust: auto|none`, `color` (#RRGGBB), `background-color` (#RRGGBB or #RRGGBBAA),
 `background-image` (`none` or `theme(preset)`, below),
 `overflow: visible|hidden|auto`, and the box/alignment properties below.
 Dimensions: 0–4096; padding/gap: 0–256; font size: 12, 14, 16, 18, 20, 22, 24,
-28 or 32 px (see Text below). Dimensions include padding and border (SDK
+28 or 32 px, or a name (see Text sizes below). Dimensions include padding and border (SDK
 border-box default). Zero is not auto. Text is one line, clipped;
 shaping/wrapping is pending.
 
@@ -308,11 +353,61 @@ ellipsis, ×, ←, →, ↑, ↓, ↻, ✓, ▼, ■, ° and ›) is drawn as `?
 (`font::ui_font_glyph`) remains only for the native cell-grid presentation
 path and its pinned hash.
 
+### Text sizes
+
+A style names what a text is for, and a program that measures a text uses the
+same name from `osaiku_ui::text_size`:
+
+| CSS | Rust | px | For |
+|---|---|---|---|
+| `text(body)` | `BODY` | 16 | lists, buttons, fields, paths: nearly everything |
+| `text(heading)` | `HEADING` | 18 | titles of windows, cards and dialogs |
+| `text(note)` | `NOTE` | 14 | captions, table headings, secondary facts |
+| `text(large)` | `LARGE` | 20 | the first heading of a page |
+| `text(figure)` | `FIGURE` | 24 | a measured value that is the point of a view |
+| `text(sign)` | `SIGN` | 32 | one sign in place of a picture, a code to copy |
+| `text(tiny)` | `TINY` | 12 | marks, and views without room for more |
+
+A person who sees poorly may have all of them larger. `text_size::select(level)`
+sets one of four `LEVELS` for the process, as `language::select` sets the
+language; the host stores and announces it. A view gets its sizes while it is
+bound (`text_model::bind_into`, `Document::bind_into`), so bind again after a
+change. Heights, widths in pixels, padding, gaps, corners, rows of a virtual list
+and the `@media` width grow by the same step, so what fits at the standard level
+fits at every other in a window as much larger, and a smaller window changes to
+its narrow layout earlier. Percentages and thin lines stay. Pictures are never
+scaled: a larger place shows the largest one built that fits it.
+
+What a program places or measures itself follows with `BODY.px()` for a text and
+`text_size::length(48)` for a length; `text_size::chosen(size)` is for a size the
+person picked, such as an editor's zoom. Both sides of
+`text_model::matches` have to use the same level.
+
+Two ways keep a size as it is:
+
+- `font-size: 18px` never changes, though the place around it grows;
+- `text-size-adjust: none` keeps an element and everything in it, texts and
+  lengths, as drawn. On `main` that is the whole window. Use it where larger text
+  would break the layout; an element inside takes part again with `auto`. A
+  rule for narrow windows can say something else than the one for wide windows,
+  and what an element inherits is found for each of the two widths on its own.
+
+A program that shortens a text by itself finds the end of what fits with
+`font::ui_font_text_end(text, size, width)`, in one pass over the text.
+
 The root fills the content viewport. Column flow stacks natural heights;
 flexible children share remaining height, preserving navigation/footer around
 scrolling content. Row flow shares remaining width among auto-width children
-after fixed/percentage widths and gaps; `align-items` places a row's children
-on its vertical axis. `@media (max-width: Npx)` uses content
+after fixed/percentage widths and gaps. A `fit-content` child is as wide as its
+text, or as what it holds, and never wider than its parent: a label's pill, a
+button as wide as its words; `align-items` places a row's children
+on its vertical axis. With `flex-wrap: wrap` a child without room beside the
+ones before it starts the next line; `gap` stands between the lines too, each
+line aligns its own children, and a child without a width is as wide as its
+content. Only a row wraps, and `flex-grow` does nothing in it. In a row that does
+not wrap, children with `flex-shrink: 1` give way once there is no room for all:
+each in proportion to its width, while the others keep theirs. Without it a row
+runs over. `@media (max-width: Npx)` uses content
 width, including equality. One threshold per view, multiple matching rules;
 other conditions/nested media are rejected.
 
@@ -337,7 +432,13 @@ Native wheel reports are not implemented. A scroll bar looks the same in every
 list and text area and in the desktop's start menu: only its handle is drawn,
 four pixels wide and fully rounded in the middle of the track, in the
 translucent `Theme::handle` colour of the active theme. The track itself takes
-the pointer but is not seen, and a handle is at least 24 pixels high.
+the pointer but is not seen, and a handle is at least 24 pixels high. A
+scrolling node that ends at its parent's inner right edge has the parent's
+right padding and border beside it. When there are at least eight pixels from
+where its contents end (a virtual list's rows keep clear of the gutter, other
+contents run under it) to the edge the parent shows, the track spans them, so
+the handle stands as far from the contents as from that edge.
+`Scene::scrollbar_clip` is where such a bar is seen and taken.
 
 Backgrounds carry straight ARGB in `Style`; six-digit CSS colors get alpha 255.
 `Painter::fill_alpha` receives RGB and independent coverage. Native adapters
@@ -346,9 +447,11 @@ material. Background alpha does not reduce text or child-control opacity.
 
 Selection and disabled decoration are authored with state selectors rather than
 forced painter colors. The focus indicator remains a one-pixel border using
-the resolved text color; it follows the element's corner radius. `outline:
-none` omits it (`auto` restores it); an element without the ring should show
-focus through its own `:focus` rule, for example a background. All supported
+the resolved text color; it follows the element's corner radius. Light text, as
+on a button filled with the accent, would make a light line: on a light ground
+around the element the line is dark instead. `outline: none` omits it (`auto`
+restores it); an element without the ring should show focus through its own
+`:focus` rule, for example a background. All supported
 properties may appear in state rules; state-dependent size/font/overflow/border
 changes also affect layout, hit testing and semantic bounds. Arbitrary template
 replacement, per-corner radii, configurable outline geometry and hover/pressed
@@ -366,7 +469,7 @@ tracking are **not implemented**.
 | `align-items` | `flex-start`/`start`, `center`, `flex-end`/`end`, `stretch` | Children of a flex row; `stretch` fills auto-height children |
 | `fill-opacity` | `0`–`1` (three decimals) or `N%` | Area under each `ui-chart` series, in the series color |
 | `outline` | `none`, `auto` | Focus indicator; `none` omits it (wire major 10) |
-| `background-image` | `none`, `theme(navy)`, `theme(mountains)`, `theme(dusk)`, `theme(origami)` | A shared background preset over the background color, in the box shape (wire major 11) |
+| `background-image` | `none`, `theme(black)`, `theme(lake)`, `theme(waves)`, `theme(paper)` | A shared background preset over the background color, in the box shape (wire major 11) |
 
 The radius is clamped to half the shorter side, so a large radius makes a pill
 or, on a square box, a circle (status dots, count badges). Borders are part of
@@ -447,7 +550,7 @@ in the top byte. The host passes its sets with `Scene::with_images`; painting
 picks the largest size that fits the icon's content box, centred. An unknown
 name, or a box smaller than every size, keeps the square mark.
 `Painter::image(at, image, clip)` receives exactly the image's size; its
-default emits one `fill_alpha` per row run of equal pixels, skipping
+default emits one `fill_alpha` per run of equal pixels, rows alike together, skipping
 transparent ones, and a recipe planner may keep the image as one primitive and
 compose its pixels later with the same result. OSAIKU's shell icons are
 generated by `tools/icons/generate-icons.py` from `abi/ui/icons`.
@@ -643,10 +746,57 @@ is the reference: 32px buttons with 14px centered text, 8px radius and 1px borde
 The common classes include `tab`, `card`, `panel`, `caption`, `table-head`,
 `toolbar`, `list-row`, `muted`, `danger`, `warning` and `secondary`.
 
+`chip` is a filled pill as wide as its words: something granted, a state, a
+count. It is 32 px tall with 16 px text in the accent; `chip-small` is 24 px
+tall, for a row or a heading. `chip-neutral` is quiet, and filled with the
+accent while it is selected; `chip-success`, `chip-warning` and `chip-error` say
+how something stands. It is a text, or a row that holds one beside a dot or an
+icon. `chips` holds any number of them in lines 8 px apart:
+
+```html
+<section class="chips">
+  <p class="chip">Read selected files</p>
+  <p class="chip chip-neutral">GPU</p>
+</section>
+```
+
+`action` is a button on a card or beside one: 36 px tall, as wide as its
+words, without a border. `action-toggle` is filled with the accent while it is
+selected, `action-primary` always, for the one thing the window is about, and
+`action-quiet` only while it has the focus, for tools that stand in a row.
+
+A `button` holds words alone. With a mark it is a list item, `action-line`:
+
+```html
+<ui-list-item id="open" class="action action-line" action="open">
+  <ui-icon id="open-icon" class="action-icon" src="tint-open"></ui-icon>
+  <span id="open-label" class="action-label" bind:text="open"></span>
+</ui-list-item>
+<ui-list-item id="stop" class="action action-line action-square" action="stop">
+  <ui-icon id="stop-icon" class="action-icon" src="tint-stop"></ui-icon>
+  <span id="stop-name" class="action-name" bind:text="stop"></span>
+</ui-list-item>
+```
+
+The mark is 20 px and takes the button's colour, so neither it nor the word gets
+one of its own. `action-square` has room for a mark alone, 36 px each way, and
+`action-round` is a circle of 52 px for what the window does most, with a mark
+of 28 px, `action-icon-large`. A button cannot carry a hint of its own
+([`ui-tooltip`](tooltips.md) is a separate help icon): only a mark that everybody
+knows stands without its word. `action-name` keeps that word for who reads the
+window without seeing it, such as the assistant, in one pixel of the button's
+clear edge. While such a toggle is disabled bind `selected` false: its mark is
+dimmed, but the accent under it is not.
+
+`Layout::shorten` ends any text wider than its place in an ellipsis, by the
+layout of the bound view.
+`text_model::fitting` does it for a text whose width is known before the layout,
+such as a name in a row that shares its room with others.
+
 Application CSS normally describes layout. It remains a higher cascade origin
 than SDK defaults, independently of selector specificity. Overrides are per
 property, including state and responsive rules. A smaller native button needs
-only `button { height:24px; font-size:12px; }`; its remaining native skin survives.
+only `button { height:24px; font-size:text(tiny); }`; its remaining native skin survives.
 A literal color intentionally stays unchanged across themes. To customize a
 semantic color while following system preferences, use `color:theme(secondary)`
 or `:root { --series:theme(secondary); }` with `color:var(--series)`.
@@ -655,11 +805,20 @@ separate. Rules never leak from one view into another.
 
 Palette names: `text`, `muted`, `surface`, `card`, `line`, `track`, `selected`,
 `accent`, `secondary`, `danger`, `warning`, `input`, `input-focus`, `grid`,
-`accent-fill`, `content`, `soft`. `content` is a window's content pane, the
+`accent-fill`, `content`, `soft`, `accent-text`, `pane`, `row`, `row-lit`,
+`button`, `button-dim`, `rule`, `field`, `field-edge`. `content` is a window's content pane, the
 list and the details beside it, set deeper than the `surface` of its toolbars
 and sidebar. `soft` is text beside the main one, such as a row's other columns:
-quieter than `text`, but meant to be read (Files uses it). A document naming
-either needs a system with this palette: an older one refuses the unknown token.
+quieter than `text`, but meant to be read (Files uses it). `accent-text` is small
+text in the accent's hue, such as what the current step is doing. The eight
+after it are the start menu's layers for a window built like it (Files): a
+`pane` holds a group under its heading and `rule`, `row`s and `button`s stand
+on it, a picked row is `row-lit`, a button with nothing to act on `button-dim`,
+and a search box is a `field` with a `field-edge`. On the dark base they are
+translucent, so they keep the hue of what lies below. A document
+naming one of them needs a system with this palette: an older one refuses the
+unknown token. So does an older host with a busy value, a `fit-content` width, a
+row that wraps or a child that shrinks.
 `Theme::Dark` preserves the current System Manager palette. `Theme::Contrast`
 is the system contrast profile. Tokens are resolved once per painted node,
 not per pixel. There is no runtime CSS parser, global mutable stylesheet or

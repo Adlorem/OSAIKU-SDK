@@ -315,7 +315,7 @@ fn wrapped_overlay_is_last_inside_viewport_and_does_not_change_layout() {
     assert!(start > p.text.iter().position(|(_, t, _)| t == "Dalej").unwrap());
     for (r, t, clip) in &p.text[start..] {
         assert_eq!(r.intersect(*clip), *r);
-        assert!(font::ui_font_text_width(t, tooltip::FONT) <= r.width);
+        assert!(font::ui_font_text_width(t, tooltip::FONT.px()) <= r.width);
     }
     for (x, y) in [(0, 0), (390, 0), (390, 170), (0, 170)] {
         let b = tooltip::bounds(

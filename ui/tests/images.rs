@@ -150,8 +150,8 @@ fn default_image_runs_skip_transparent_pixels_and_respect_the_clip() {
         ..at
     };
     clipped.image(at, &IMAGES[0].images[1], Rect { width: 1, ..at });
-    // Four rows of one visible column, one run each.
-    assert_eq!(clipped.fills.len(), 4);
+    // Four rows of one visible column, and nothing beside it.
+    assert_eq!(clipped.fills.iter().map(|(r, ..)| r.height).sum::<u32>(), 4);
     assert!(clipped
         .fills
         .iter()

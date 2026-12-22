@@ -21,7 +21,7 @@ fn native_defaults_match_manager_and_local_overrides_are_property_wise() {
     let button = doc.nodes[1].style;
     assert_eq!(
         (button.height, button.font_size, button.text_align),
-        (32, 16, 1)
+        (32, 14, 1)
     );
     let decoration = doc.decoration(button);
     assert_eq!(

@@ -1,31 +1,83 @@
-main { color: theme(text); font-size: 18px; background-color: theme(surface); }
+main { color: theme(text); font-size: text(body); background-color: theme(surface); }
 ui-virtual-list { width:100%; flex-grow:1; overflow:auto; }
-button { height: 32px; font-size: 16px; color: theme(text); text-align: center; vertical-align: middle; border-radius: 8px; border-width: 1px; border-color: theme(line); }
+button { height: 32px; font-size: text(note); color: theme(text); text-align: center; vertical-align: middle; border-radius: 8px; border-width: 1px; border-color: theme(line); }
 button:selected { background-color: theme(selected); }
 ui-text-input { height: 48px; padding: 8px; color: theme(text); background-color: theme(input); border-radius: 8px; border-width: 1px; border-color: theme(line); }
 ui-text-input:focus { background-color: theme(input-focus); }
-ui-text-area { padding: 8px; font-size: 18px; color: theme(text); background-color: theme(input); border-width: 1px; border-color: theme(line); outline: none; }
+.action { width: fit-content; height: 36px; font-size: text(body); border-width: 0 14px; border-color: #00000000; background-color: theme(row-lit); }
+.action:focus { color: theme(text); }
+.action:disabled { color: theme(muted); background-color: theme(button-dim); }
+.action-toggle { background-color: theme(row); }
+.action-toggle:selected { color: #ffffff; background-color: theme(accent-fill); }
+.action-primary { color: #ffffff; background-color: theme(accent-fill); }
+.action-primary:focus { color: #ffffff; }
+.action-primary:disabled { color: theme(muted); background-color: theme(button-dim); }
+.action-quiet { background-color: #00000000; }
+.action-quiet:focus { background-color: theme(row-lit); }
+.action-quiet:disabled { background-color: #00000000; }
+/* A list item as such a button: a mark, or a mark and a word. */
+.action-line { gap: 8px; align-items: center; border-radius: 8px; }
+.action-label { width: fit-content; height: 24px; vertical-align: middle; }
+.action-icon { width: 20px; height: 20px; }
+.action-icon-large { width: 28px; height: 28px; }
+.action-square { width: 36px; padding: 8px; gap: 0px; border-width: 0px; }
+.action-round { width: 52px; height: 52px; padding: 12px; gap: 0px; border-width: 0px; border-radius: 26px; }
+/* The word of a button that shows only its mark, for who cannot see the mark.
+   Whoever reads a window skips what has no size: it has a pixel in the button's
+   clear edge, and its letters begin beside that. */
+.action-name { width: 1px; height: 1px; border-width: 0 0 0 1px; border-color: #00000000; overflow: hidden; }
+.text-field { height: 36px; padding: 5px; font-size: text(body); vertical-align: middle; border-color: theme(field-edge); background-color: theme(field); }
+.text-field:focus { color: theme(text); background-color: theme(field); }
+.search-box { flex-direction: row; width: 240px; height: 40px; align-items: center; border-width: 1px; border-color: theme(field-edge); border-radius: 8px; overflow: hidden; background-color: theme(field); }
+.search-icon { width: 39px; height: 20px; color: theme(soft); }
+.search-input { height: 24px; padding: 0px; font-size: text(body); vertical-align: middle; border-width: 0px; border-radius: 0px; background-color: #00000000; outline: none; }
+.search-input:focus { color: theme(text); background-color: #00000000; }
+.search-input:selected { color: theme(soft); }
+ui-text-area { padding: 8px; font-size: text(body); color: theme(text); background-color: theme(input); border-width: 1px; border-color: theme(line); outline: none; }
 ui-text-area:focus { color: theme(text); background-color: theme(input); border-color: theme(accent); }
-.menu-bar { flex-direction: row; height: 32px; padding: 2px; gap: 2px; border-width: 0 0 1px 0; border-color: theme(line); }
-.menu-title { width: 88px; height: 28px; font-size: 16px; color: theme(text); border-width: 0px; border-radius: 6px; background-color: #00000000; outline: none; }
+.menu-bar { flex-direction: row; height: 44px; padding: 4px; gap: 2px; border-width: 0 8px; border-color: #00000000; }
+.menu-title { width: fit-content; height: 36px; font-size: text(body); color: theme(text); border-width: 0 12px; border-color: #00000000; border-radius: 8px; background-color: #00000000; outline: none; }
 .menu-title:selected { background-color: theme(selected); }
 .menu-title:focus { color: theme(text); background-color: theme(selected); }
-.menu-popup { width: 280px; padding: 4px; gap: 2px; background-color: theme(card); border-width: 1px; border-color: theme(line); border-radius: 8px; }
-.menu-entry { height: 32px; padding: 6px; gap: 8px; align-items: center; border-radius: 4px; }
+.menu-popup { width: 280px; padding: 6px; gap: 2px; background-color: theme(card); border-width: 1px; border-color: theme(line); border-radius: 8px; }
+.menu-entry { height: 36px; padding: 6px; gap: 8px; align-items: center; border-radius: 6px; }
 .menu-entry:focus { color: theme(text); background-color: theme(selected); }
 .menu-entry:selected { color: theme(accent); }
-.menu-entry-label { height: 20px; font-size: 16px; vertical-align: middle; }
-.menu-entry-keys { width: 112px; height: 18px; font-size: 14px; color: theme(muted); text-align: right; vertical-align: middle; }
-.menu-entry-switch { width: 26px; height: 14px; }
+.menu-entry-label { height: 24px; font-size: text(body); vertical-align: middle; }
+.menu-entry-keys { width: fit-content; height: 20px; font-size: text(note); color: theme(soft); vertical-align: middle; }
+.menu-entry-keys:disabled { color: theme(muted); }
+.menu-entry-switch { width: 36px; height: 20px; }
 .menu-separator { height: 1px; color: theme(grid); }
 .status-bar { flex-direction: row; height: 26px; padding: 4px; gap: 8px; border-width: 1px 0 0 0; border-color: theme(line); }
-.status-item { height: 18px; font-size: 14px; color: theme(muted); vertical-align: middle; }
-.tab { height: auto; font-size: 18px; color: theme(muted); border-radius: 0px; border-width: 0px; background-color: #00000000; }
+.status-item { height: 18px; font-size: text(note); color: theme(muted); vertical-align: middle; }
+.tab { height: auto; font-size: text(body); color: theme(muted); border-radius: 0px; border-width: 0px; background-color: #00000000; }
 .tab:selected { color: theme(text); border-width: 0 0 2px 0; border-color: theme(accent); background-color: #00000000; }
+.tab-strip { flex-direction: row; height: 44px; align-items: stretch; }
+.tab-item { flex-direction: row; width: 240px; flex-shrink: 1; gap: 10px; align-items: center; border-width: 0 0 0 12px; border-color: #00000000; overflow: hidden; }
+.tab-item:selected { background-color: theme(pane); }
+.tab-item:focus { color: theme(text); }
+.tab-icon { width: 20px; height: 20px; }
+.tab-icon:selected { color: theme(text); }
+.tab-title { height: 26px; font-size: text(body); vertical-align: middle; }
+.tab-title:selected { color: theme(text); }
+/* The font's marks stand low in their line: the clear edge lifts them. */
+.tab-close { width: 36px; height: 36px; font-size: text(sign); border-width: 0 0 4px 0; border-color: #00000000; border-radius: 6px; background-color: #00000000; }
+.tab-close:focus { color: theme(text); background-color: theme(row-lit); }
+.tab-add { width: 44px; height: 44px; font-size: text(sign); border-width: 0 0 4px 0; border-color: #00000000; border-radius: 0px; background-color: #00000000; }
+.tab-add:focus { color: theme(text); background-color: theme(row); }
+.tab-band { background-color: theme(pane); }
 .card { padding: 16px; gap: 10px; background-color: theme(card); border-radius: 12px; border-width: 1px; border-color: theme(line); }
 .panel { padding: 16px; gap: 8px; background-color: theme(card); border-radius: 12px; border-width: 1px; border-color: theme(line); }
-h2 { font-size: 20px; }
-.caption { font-size: 16px; color: theme(muted); }
+h2 { font-size: text(body); }
+.caption { font-size: text(note); color: theme(muted); }
+.chips { flex-direction: row; flex-wrap: wrap; gap: 8px; }
+.chip { flex-direction: row; width: fit-content; height: 32px; gap: 8px; align-items: center; font-size: text(note); color: #ffffff; text-align: center; vertical-align: middle; border-radius: 16px; border-width: 0 12px; border-color: #00000000; background-color: theme(accent-fill); }
+.chip-small { height: 24px; gap: 6px; border-radius: 12px; border-width: 0 10px; }
+.chip-neutral { color: theme(text); background-color: theme(row-lit); }
+.chip-neutral:selected { color: #ffffff; background-color: theme(accent-fill); }
+.chip-success { background-color: #15803d; }
+.chip-warning { background-color: #b45309; }
+.chip-error { background-color: #b91c1c; }
 .muted { color: theme(muted); }
 .danger { color: theme(danger); }
 .warning { color: theme(warning); }
@@ -35,14 +87,14 @@ tr { height: 36px; padding: 8px; align-items: stretch; border-width: 0 0 1px 0; 
 tr:selected { background-color: theme(selected); border-radius: 8px; }
 .virtual-row { height:36px; padding:8px; border-width:0 0 1px 0; border-color:theme(line); }
 .virtual-row:selected { background-color:theme(selected); border-radius:8px; }
-.table-head { font-size: 16px; color: theme(muted); }
+.table-head { font-size: text(note); color: theme(muted); }
 td { vertical-align: middle; }
 th { vertical-align: middle; }
 ui-value-bar { height: 8px; border-radius: 4px; background-color: theme(track); color: theme(accent); }
 ui-slider { height: 18px; color: theme(accent); }
 ui-switch { width: 44px; height: 24px; color: theme(accent); }
 ui-ring { width: 120px; height: 120px; flex-direction: row; align-items: center; color: theme(accent); }
-ui-tooltip { width:24px; height:24px; font-size:16px; text-align:center; vertical-align:middle; color:theme(muted); border-radius:12px; border-width:1px; border-color:theme(line); }
+ui-tooltip { width:24px; height:24px; font-size:text(note); text-align:center; vertical-align:middle; color:theme(muted); border-radius:12px; border-width:1px; border-color:theme(line); }
 :focus { color: theme(accent); }
 :disabled { color: theme(muted); }
 .toolbar { border-width: 0 0 1px 0; border-color: theme(line); }

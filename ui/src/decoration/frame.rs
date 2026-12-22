@@ -69,8 +69,8 @@ pub fn content_bounds(title: u32, width: u32, height: u32) -> Option<Bounds> {
     Some(Bounds::new(0, title, width, height.checked_sub(title)?))
 }
 /// How many host slots a frame composes: content, drag, title, close, badge,
-/// the twelve resize regions, then minimize, maximize and maximize's mark.
-pub const SLOTS: usize = 20;
+/// the twelve resize regions, then minimize, maximize and the three marks.
+pub const SLOTS: usize = 22;
 /// The window controls sit flush against each other from the right edge:
 /// minimize, maximize, close. Each is `Metrics::control` wide. A frame too
 /// narrow for all of them keeps close alone.
@@ -155,9 +155,12 @@ pub fn slots(metrics: Metrics, width: u32, height: u32) -> Option<[HostSlot; SLO
         pair_width,
         pair_height,
     );
-    // An outlined square, five-sixteenths of the control tall, centred in
-    // the maximize control. Drawn by its border, so no glyph is needed.
-    let mark = (pair_height * 5 / 16)
+    // The three marks are equally wide: seven twentieths of the control's
+    // height, 14 px in a 40 px title bar. Maximize is an outlined square and
+    // minimize a bar, drawn by their border and fill, so neither needs a
+    // glyph. Close is a mask (`tint-frame-close`) whose cross takes seven
+    // tenths of its box, which is half the control's height.
+    let mark = (pair_height * 7 / 20)
         .max(6)
         .min(pair_width)
         .min(pair_height);
@@ -167,6 +170,22 @@ pub fn slots(metrics: Metrics, width: u32, height: u32) -> Option<[HostSlot; SLO
         inset.height + (pair_height - mark) / 2,
         mark,
         mark,
+    );
+    let bar = (pair_height / 20).max(1).min(pair_height);
+    slots[20] = slot(
+        "minimize-mark",
+        minimize_x + (pair_width - mark.min(pair_width)) / 2,
+        inset.height + (pair_height - bar) / 2,
+        if pair_height == 0 { 0 } else { mark },
+        if pair_height == 0 { 0 } else { bar },
+    );
+    let cross = (control.height / 2).min(control.width);
+    slots[21] = slot(
+        "close-mark",
+        close_x + (control.width - cross) / 2,
+        inset.height + (control.height - cross) / 2,
+        cross,
+        cross,
     );
     Some(slots)
 }

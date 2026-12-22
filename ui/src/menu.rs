@@ -22,7 +22,7 @@
 use crate::{input, layout::Layout, symbol, Document};
 
 /// FNV-1a over consecutive parts: `symbol` of their concatenation.
-const fn symbol_of(parts: &[&str]) -> u32 {
+pub(crate) const fn symbol_of(parts: &[&str]) -> u32 {
     let mut hash = 2166136261u32;
     let mut p = 0;
     while p < parts.len() {

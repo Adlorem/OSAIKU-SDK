@@ -41,6 +41,7 @@ impl Theme {
             (Some(a), SELECTED) => OPAQUE | a.selected[base],
             (Some(a), ACCENT) => OPAQUE | a.token[base],
             (Some(a), ACCENT_FILL) => OPAQUE | a.fill,
+            (Some(a), ACCENT_TEXT) => OPAQUE | a.text(base),
             _ => self.color(token, literal),
         }
     }
@@ -87,7 +88,7 @@ impl Theme {
     }
 }
 
-pub const TOKEN_COUNT: u8 = 17;
+pub const TOKEN_COUNT: u8 = 26;
 pub const TEXT: u8 = 1;
 pub const SURFACE: u8 = 3;
 pub const CARD: u8 = 4;
@@ -106,6 +107,22 @@ pub const CONTENT: u8 = 16;
 /// Text beside the main one, a row's other columns: quieter than `text`, but
 /// meant to be read, unlike `muted`.
 pub const SOFT: u8 = 17;
+/// Small text in the accent's hue, such as what the current step is doing:
+/// lighter than `accent` on the dark base, where small type needs it.
+pub const ACCENT_TEXT: u8 = 18;
+// The start menu's layers, for a window built like it: on the window's ground
+// a `pane` holds a group under its heading and `rule`; on it stand `row`s,
+// a picked one `row-lit`, and `button`s, `button-dim` with nothing to act on;
+// a search `field` has a `field-edge`. Translucent on the dark base, so they
+// keep the hue of what is below; the light base has its own.
+pub const PANE: u8 = 19;
+pub const ROW: u8 = 20;
+pub const ROW_LIT: u8 = 21;
+pub const BUTTON: u8 = 22;
+pub const BUTTON_DIM: u8 = 23;
+pub const RULE: u8 = 24;
+pub const FIELD: u8 = 25;
+pub const FIELD_EDGE: u8 = 26;
 const OPAQUE: u32 = 0xff00_0000;
 const DARK: [u32; TOKEN_COUNT as usize] = [
     OPAQUE | appearance::DARK.text,
@@ -125,7 +142,19 @@ const DARK: [u32; TOKEN_COUNT as usize] = [
     OPAQUE | appearance::ACCENTS[1].fill,
     0xff0f1821,
     0xffc6d1dd,
+    OPAQUE | appearance::ACCENTS[1].text(0),
+    // The start menu's white tints, cooled to how they look over the desktop.
+    0x1cdcf4ff,
+    0x29e8f6ff,
+    0x4de8f6ff,
+    0x25e8f6ff,
+    0x12e8f6ff,
+    0x59ffffff,
+    0x99141e28,
+    0x33ffffff,
 ];
+/// The accent that the light theme comes with.
+pub(crate) const LIGHT_ACCENT: usize = 3;
 const LIGHT: [u32; TOKEN_COUNT as usize] = [
     OPAQUE | appearance::LIGHT.text,
     0xff7b6e64,
@@ -133,22 +162,33 @@ const LIGHT: [u32; TOKEN_COUNT as usize] = [
     0xfffffdfa,
     0x24382818,
     0x1f382818,
-    OPAQUE | appearance::ACCENTS[3].selected[1],
-    OPAQUE | appearance::ACCENTS[3].token[1],
+    OPAQUE | appearance::ACCENTS[LIGHT_ACCENT].selected[1],
+    OPAQUE | appearance::ACCENTS[LIGHT_ACCENT].token[1],
     0xff2f6db5,
     0xffc23b2e,
     0xffa86a00,
     0xfffffdfa,
     0xffffffff,
     0xffe2d6ca,
-    OPAQUE | appearance::ACCENTS[3].fill,
+    OPAQUE | appearance::ACCENTS[LIGHT_ACCENT].fill,
     0xfff3eee7,
     0xff5a4c42,
+    OPAQUE | appearance::ACCENTS[LIGHT_ACCENT].text(1),
+    // Beige panes under white rows and buttons, as the light start menu has.
+    0x0f3a2a1a,
+    0xa6ffffff,
+    0x243a2a1a,
+    0xa6ffffff,
+    0x59ffffff,
+    0x333a2a1a,
+    0xccffffff,
+    0x243a2a1a,
 ];
 const CONTRAST: [u32; TOKEN_COUNT as usize] = [
     0xffffffff, 0xffcccccc, 0xff101010, 0xff000000, 0xffffffff, 0xff555555, 0xff274e91, 0xffffff00,
     0xff80dfff, 0xffff8080, 0xffffe080, 0xff000000, 0xff202020, 0xff999999, 0xff274e91, 0xff000000,
-    0xffe6e6e6,
+    0xffe6e6e6, 0xffffff00, 0xff000000, 0xff202020, 0xff3a3a3a, 0xff202020, 0xff101010, 0xffffffff,
+    0xff000000, 0xffffffff,
 ];
 
 #[cfg(feature = "compiler")]
@@ -172,6 +212,15 @@ pub(crate) fn token(value: &str) -> Option<u8> {
         "accent-fill",
         "content",
         "soft",
+        "accent-text",
+        "pane",
+        "row",
+        "row-lit",
+        "button",
+        "button-dim",
+        "rule",
+        "field",
+        "field-edge",
     ]
     .iter()
     .position(|candidate| *candidate == name)

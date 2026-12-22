@@ -204,6 +204,20 @@ fn invalid_local_resources_and_commands_never_cross_the_channel() {
     struct Bad;
     impl Scene for Bad {
         fn load(&self, gpu: &mut Encoder<'_>) -> Result {
+            const PLAIN: &str = "void main() {}";
+            for source in [
+                "",
+                "void main() { for (;;) {} }",
+                "void main() { while (true) {} }",
+                "// What this has to do.\nvoid main() {}",
+                "#define A 1\nvoid main() {}",
+                "void main() {} \\",
+                "// światło\nvoid main() {}",
+                "void main() {}\0",
+            ] {
+                assert!(gpu.program(1, PLAIN, source).is_err(), "{source}");
+                assert!(gpu.program(1, source, PLAIN).is_err(), "{source}");
+            }
             let m = Mesh {
                 attributes: &[2],
                 vertices: &[0; 8],

@@ -448,6 +448,14 @@ process-owned writable, non-executable memory. Creation is fallible and
 charged to the package memory budget. Dropping the owner releases its pages.
 Only the creating process can access a private mapping.
 
+The picker is the only way to a person's files. An application never lists, names
+or opens a file by itself, whether it opens, imports, installs or saves; it asks,
+and the person points at the file in Files. Do not build another way: the kernel
+refuses the file interfaces of Files to every other program, and in OSAIKU's own
+repository `tools/ci/file-access.py` stops a program or kernel code that goes
+round the picker. System managers ask in the same way, but get no scope: the
+system reads and checks the package that was chosen.
+
 `osaiku_runtime::picker`, syscall 398, implements compatibility protocol
 `SELECTED_FILES` (3). Version 1.1 adds SIZE (11). A read scope can query the
 selected revision's length before allocating. The successful reply carries
@@ -455,10 +463,13 @@ eight little-endian bytes. Each subsequent READ checks that revision.
 OPEN names the caller's exact live window,
 incarnation and requested selected-file READ/WRITE rights. Use a new nonzero
 sequence for each new chooser; repeating the same OPEN returns the same token.
-STATUS polls that token. The user selects **Wybierz plik dla aplikacji** in File
-Manager, reviews the target application's identity and rights, proceeds to the
-file list, opens a file, then approves **Udostępnij ten plik**. An OPEN request,
-manifest right or visible file row alone grants no access.
+STATUS polls that token. The request opens a Files window with a bar that names
+the application and holds the chosen file, **Open** (or a file name and **Save**)
+and **Cancel**. Opening a file there grants the scope at once, closes that window
+and returns to the application. Closing the window is a cancel: STATUS then
+answers 2. A Files window that was open before can take the request from its side
+panel instead, and stays open. An OPEN request, manifest right or visible file
+row alone grants no access.
 
 The token binds actual endpoint, launch context/policy, window incarnation and
 exact native object/version or USB attachment/entry. READ returns up to 4096
@@ -474,8 +485,9 @@ process's Context to this protocol.
 
 CREATE (6) uses the same window binding and requires exactly WRITE. Its payload
 is one UTF-8 filename of 1–64 bytes, without path separators, controls, `:`,
-`.`/`..`, or a trailing space/dot. In Files, navigate to the destination folder,
-choose **Select file for application**, and approve the protected create dialog.
+`.`/`..`, or a trailing space/dot. In Files the person goes to the destination
+folder, may change the name in the bar, and chooses **Save**. An existing file is
+replaced only after a confirmation; the scope is then a WRITE scope on that file.
 The scope binds that folder's mount/object/version and the exact filename.
 REPLACE publishes the complete new file atomically, only if the name is absent;
 it never overwrites a collision or first exposes an empty placeholder. Success

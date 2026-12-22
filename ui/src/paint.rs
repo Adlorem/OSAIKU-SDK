@@ -50,8 +50,9 @@ pub trait Painter {
         crate::shape::runs(self, area, shape, color, clip);
     }
     /// A pre-rasterized image at `at`, which has exactly its size. The default
-    /// emits one `fill_alpha` per row run of equal pixels; a recipe planner may
-    /// keep the image and compose its pixels later, with the same result.
+    /// emits one `fill_alpha` per run of equal pixels, with rows alike taken
+    /// together; a recipe planner may keep the image and compose its pixels
+    /// later, with the same result.
     fn image(&mut self, at: Rect, image: &'static crate::image::Image, clip: Rect) {
         crate::image::runs(self, at, image, clip);
     }
@@ -72,6 +73,25 @@ pub trait Painter {
     /// with `image::PICTURE_ALPHA`; the others draw it as an image.
     fn picture(&mut self, at: Rect, image: &'static crate::image::Image, clip: Rect) {
         self.image(at, image, clip);
+    }
+}
+
+/// Whether a colour is nearer to white than to black.
+fn light(color: u32) -> bool {
+    let [_, r, g, b] = color.to_be_bytes().map(u32::from);
+    2 * r + 5 * g + b > 8 * 128
+}
+
+/// The moving part of a bar that shows work without a measure: three tenths of
+/// it, from one end to the other and back, slower near both ends.
+fn busy_part(bar: Rect, turn: u16) -> Rect {
+    let there = i64::from(turn.min(10_000 - turn)) * 2;
+    let eased = there * there * (30_000 - 2 * there) / 100_000_000;
+    let width = bar.width * 3 / 10;
+    Rect {
+        x: bar.x + (i64::from(bar.width - width) * eased / 10_000) as i32,
+        width,
+        ..bar
     }
 }
 
@@ -175,6 +195,10 @@ pub struct Scrollbar {
 /// The painted width of a scroll bar's handle, fully rounded, and the least
 /// height it has however long the contents are.
 pub const HANDLE_WIDTH: u32 = 4;
+/// The mark where typing goes on in a `ui-text-input`, and what it keeps from
+/// the hint after it.
+const CARET_WIDTH: i32 = 2;
+const HINT_GAP: i32 = 4;
 pub const HANDLE_LEAST: u32 = 24;
 impl Scrollbar {
     /// The bar that takes the pointer in `track`, beside a viewport of its
@@ -331,6 +355,19 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
         let accent = self.accent.checked_sub(1).map(usize::from);
         self.theme.accented(token, literal, accent)
     }
+    /// The colour under what node `at` holds: its own opaque background, or
+    /// that of the nearest node around it.
+    fn ground(&self, mut at: u16) -> u32 {
+        while at != NONE {
+            let s = self.layout().style(self.view, usize::from(at));
+            let color = self.color(s.background_token, s.background);
+            if s.fill && color >> 24 == 0xff {
+                return color;
+            }
+            at = self.view.nodes[usize::from(at)].parent;
+        }
+        self.color(theme::SURFACE, 0)
+    }
     /// The host's images, found by a `ui-icon src` name. An icon whose name is
     /// missing, or whose smallest size does not fit, keeps the square mark.
     /// Under the light palette a set named `NAME.light`, when the host has
@@ -470,30 +507,53 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
             let inner = bounds.inset([crate::tooltip::PAD; 4]);
             for (line, text) in crate::tooltip::lines(text, inner.width).enumerate() {
                 let at = Rect {
-                    y: inner.y + line as i32 * crate::tooltip::LINE_HEIGHT as i32,
-                    height: crate::tooltip::LINE_HEIGHT,
+                    y: inner.y
+                        + (line as u32 * text_size::length(crate::tooltip::LINE_HEIGHT)) as i32,
+                    height: text_size::length(crate::tooltip::LINE_HEIGHT),
                     ..inner
                 };
-                painter.text(at, text, crate::tooltip::FONT, color, inner.intersect(clip));
+                painter.text(
+                    at,
+                    text,
+                    crate::tooltip::FONT.px(),
+                    color,
+                    inner.intersect(clip),
+                );
             }
         }
     }
     /// A soft drop shadow under a popup, inside the viewport.
+    ///
+    /// The popup's opaque ground is painted over it straight after, so the
+    /// shadow is left out where that ground covers every pixel: a large dialog
+    /// would otherwise blend its whole area four times for nothing. The
+    /// pixels are the same either way.
     fn popup_shadow(&self, painter: &mut impl Painter, i: usize) {
         let p = &self.layout().nodes[i];
         let s = self.layout().style(self.view, i);
         let radius = u32::from(self.view.decoration(s).radius);
-        let clip = self.layout().viewport;
-        if !painter.visible(Rect {
+        let reach = Rect {
             // Union of every grow/offset below: bottom reaches +6+4.
             // A row-band painter must not cull the last two shadow rows.
             x: p.bounds.x - 6,
             y: p.bounds.y - 2,
             width: p.bounds.width + 12,
             height: p.bounds.height + 12,
-        }) {
+        };
+        if !painter.visible(reach) {
             return;
         }
+        let area = reach.intersect(self.layout().viewport);
+        let covers = self.popup_ground(i);
+        // Rows between every edge of what the ground covers. Within one of
+        // them, the covered part is one span: the wider cover holds the rows
+        // of the narrower one.
+        let mut edges = [area.y, area.bottom(), 0, 0, 0, 0];
+        for (n, c) in covers.iter().enumerate() {
+            edges[2 + 2 * n] = c.y.clamp(area.y, area.bottom());
+            edges[3 + 2 * n] = c.bottom().clamp(area.y, area.bottom());
+        }
+        edges.sort_unstable();
         for (grow, offset, alpha) in [(6u32, 4i32, 10u8), (4, 3, 14), (2, 2, 20), (1, 1, 26)] {
             let shadow = Rect {
                 x: p.bounds.x - grow as i32,
@@ -501,8 +561,84 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                 width: p.bounds.width + 2 * grow,
                 height: p.bounds.height + 2 * grow,
             };
-            painter.fill_rounded(shadow, radius + grow, 0, alpha, clip);
+            for rows in edges.windows(2).filter(|r| r[0] < r[1]) {
+                let band = Rect {
+                    y: rows[0],
+                    height: rows[0].abs_diff(rows[1]),
+                    ..area
+                };
+                let covered = covers
+                    .iter()
+                    .find(|c| c.width != 0 && c.y <= band.y && band.bottom() <= c.bottom());
+                let Some(c) = covered else {
+                    painter.fill_rounded(shadow, radius + grow, 0, alpha, band);
+                    continue;
+                };
+                for side in [
+                    Rect {
+                        width: c.x.saturating_sub(band.x).max(0) as u32,
+                        ..band
+                    },
+                    Rect {
+                        x: c.right(),
+                        width: band.right().saturating_sub(c.right()).max(0) as u32,
+                        ..band
+                    },
+                ] {
+                    let side = side.intersect(band);
+                    if side.width != 0 && side.height != 0 {
+                        painter.fill_rounded(shadow, radius + grow, 0, alpha, side);
+                    }
+                }
+            }
         }
+    }
+    /// What the ground of popup `i` paints opaque in every pixel: its box
+    /// without the squares of its rounded corners, as wide and as tall, as far
+    /// as it is drawn. Nothing for a ground that lets anything through.
+    fn popup_ground(&self, i: usize) -> [Rect; 2] {
+        let p = &self.layout().nodes[i];
+        let s = self.layout().style(self.view, i);
+        let background = self.color(s.background_token, s.background);
+        if !s.fill || background >> 24 != 255 {
+            return [Rect::default(); 2];
+        }
+        // The painted radius is at most this one, so its corners lie inside.
+        let r = u32::from(self.view.decoration(s).radius);
+        let b = p.bounds;
+        [
+            Rect {
+                y: b.y.saturating_add(r as i32),
+                height: b.height.saturating_sub(2 * r),
+                ..b
+            },
+            Rect {
+                x: b.x.saturating_add(r as i32),
+                width: b.width.saturating_sub(2 * r),
+                ..b
+            },
+        ]
+        .map(|c| c.intersect(p.clip))
+    }
+    /// Where node `index` may be seen at all: the viewport, cut by each
+    /// ancestor that clips or scrolls. Its own box does not count, as for a
+    /// shadow; the placement a host checks always ends at that box.
+    fn clip_around(&self, index: usize) -> Rect {
+        let mut clip = self.layout().viewport;
+        let mut parent = self.view.nodes[index].parent;
+        while parent != NONE {
+            let i = usize::from(parent);
+            let style = self.layout().style(self.view, i);
+            if style.overflow != 0 {
+                let inner = self.layout().nodes[i].bounds.inset(self.view.insets(style));
+                clip = clip.intersect(inner);
+            }
+            if self.view.nodes[i].kind == Kind::Popup {
+                break;
+            }
+            parent = self.view.nodes[i].parent;
+        }
+        clip
     }
     fn paint_layer(&self, painter: &mut impl Painter, layer: Option<usize>) {
         for i in 0..self.layout().len {
@@ -512,8 +648,26 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                 || p.clip.width == 0
                 || p.clip.height == 0
                 || Layout::popup_of(self.view, i) != layer
-                || !painter.visible(p.bounds.intersect(p.clip))
             {
+                continue;
+            }
+            let glow = if crate::ring::glows(n) {
+                crate::ring::glow_reach(p.bounds)
+            } else {
+                0
+            };
+            let seen = Rect {
+                x: p.bounds.x - glow as i32,
+                y: p.bounds.y - glow as i32,
+                width: p.bounds.width + 2 * glow,
+                height: p.bounds.height + 2 * glow,
+            };
+            let around = if glow != 0 {
+                self.clip_around(i)
+            } else {
+                p.clip
+            };
+            if !painter.visible(seen.intersect(around)) {
                 continue;
             }
             let mut s = self.layout().style(self.view, i);
@@ -571,12 +725,19 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                 );
             }
             let ring = n.state & state::FOCUSED != 0 && !decoration.outline_none;
+            // Light words, as a button in the accent has, make a light line:
+            // on a light ground around the element it would be lost.
+            let ring_color = if ring && light(s.color) && light(self.ground(n.parent)) {
+                appearance::LIGHT.text
+            } else {
+                s.color
+            };
             if ring && decoration.radius != 0 {
                 painter.stroke_rounded(
                     p.bounds,
                     decoration.radius.into(),
                     [1; 4],
-                    s.color,
+                    ring_color,
                     255,
                     p.clip,
                 );
@@ -596,7 +757,7 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                         ..r
                     },
                 ] {
-                    painter.fill(edge, s.color, p.clip);
+                    painter.fill(edge, ring_color, p.clip);
                 }
             }
             let r = p.bounds.inset(self.view.insets(s));
@@ -611,7 +772,8 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                         p.clip,
                     );
                 }
-                Kind::Text | Kind::Button | Kind::Cell | Kind::TextInput => {
+                Kind::TextInput => self.text_input(painter, i, r, s, p.clip),
+                Kind::Text | Kind::Button | Kind::Cell => {
                     let text = self.text_of(i);
                     let at = aligned(r, text, s, decoration);
                     painter.text(at, text, s.font_size, color, p.clip);
@@ -693,7 +855,16 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                             p.clip,
                         );
                     }
-                    if n.value <= 10000 {
+                    if let Some(turn) = busy_turn(n.value) {
+                        fill_box(
+                            painter,
+                            busy_part(r, turn),
+                            decoration.radius,
+                            color,
+                            255,
+                            p.clip,
+                        );
+                    } else if n.value <= 10000 {
                         fill_box(
                             painter,
                             Rect {
@@ -791,9 +962,21 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                 }
                 Kind::Ring => {
                     // The track in the theme's track colour, then the arc in
-                    // the element's colour; children paint over the hole.
-                    let track = self.theme.color(theme::TRACK, 0);
+                    // the element's colour; children paint over the hole. The
+                    // light theme's colours are made for paper: on a dark
+                    // ground in its window the ring has the dark theme's.
+                    let (mut theme, mut color) = (self.theme, color);
+                    if theme == theme::Theme::Light && !light(self.ground(i as u16)) {
+                        theme = theme::Theme::Dark;
+                        let accent = self.accent.checked_sub(1).map(usize::from);
+                        let accent = accent.unwrap_or(theme::LIGHT_ACCENT);
+                        color = theme.accented(s.color_token, color, Some(accent)) & 0x00ff_ffff;
+                    }
+                    let track = theme.color(theme::TRACK, 0);
                     let dim = if p.disabled { 115 } else { 255 };
+                    if glow != 0 {
+                        crate::ring::glow(painter, r, color, around);
+                    }
                     crate::ring::paint(
                         painter,
                         r,
@@ -803,6 +986,9 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                         dim,
                         p.clip,
                     );
+                }
+                Kind::Chart if n.value == CHART_WITHOUT_AXES => {
+                    self.trend(painter, n, r, color, decoration.fill_opacity, p.clip)
                 }
                 Kind::Chart => self.chart(painter, n, r, color, decoration.fill_opacity, p.clip),
                 _ => {}
@@ -815,7 +1001,7 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                 continue;
             }
             if let Some(bar) = self.scrollbar(i) {
-                let clip = self.layout().nodes[i].clip;
+                let clip = self.scrollbar_clip(i);
                 if painter.visible(bar.handle().intersect(clip)) {
                     self.handle(painter, bar.handle(), clip);
                 }
@@ -834,6 +1020,52 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
             (color >> 24) as u8,
             clip,
         );
+    }
+    /// The text of a `ui-text-input` and, while it has the focus, a caret after
+    /// its last character: applications edit there. A selected field shows a
+    /// hint instead of a text, and the caret stands before it. A text longer
+    /// than its field shows its end, where the typing goes on.
+    fn text_input(&self, painter: &mut impl Painter, i: usize, r: Rect, s: Style, clip: Rect) {
+        let n = &self.view.nodes[i];
+        let text = self.text_of(i);
+        let decoration = self.view.decoration(s);
+        let mut at = aligned(r, text, s, decoration);
+        let mut caret = at.x;
+        if n.state & state::SELECTED != 0 {
+            at.x += HINT_GAP;
+        } else if !text.is_empty() {
+            caret += crate::font::ui_font_text_width(text, s.font_size) as i32 + 1;
+        }
+        let focused = n.state & state::FOCUSED != 0 && !self.layout().nodes[i].disabled;
+        let mut seen = clip;
+        if focused {
+            let over = (caret + CARET_WIDTH - r.right()).max(0);
+            if over != 0 {
+                at.x -= over;
+                caret -= over;
+                seen = clip.intersect(Rect {
+                    y: clip.y,
+                    height: clip.height,
+                    ..r
+                });
+            }
+        }
+        painter.text(at, text, s.font_size, s.color, seen);
+        if decoration.semibold() {
+            painter.text(Rect { x: at.x + 1, ..at }, text, s.font_size, s.color, seen);
+        }
+        if focused {
+            painter.fill(
+                Rect {
+                    x: caret,
+                    y: at.y - 1,
+                    width: CARET_WIDTH as u32,
+                    height: u32::from(s.font_size) + 2,
+                },
+                self.color(theme::TEXT, 0) & 0x00ff_ffff,
+                clip,
+            );
+        }
     }
     /// The shown lines of a `ui-text-area`: the selection behind them, the
     /// caret while focused, and the position strip when the text is longer.
@@ -965,13 +1197,108 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
         {
             return None;
         }
-        let track = Rect {
-            x: content.right() - 8,
-            y: content.y,
-            width: 8,
-            height,
+        // Where its contents end: a virtual list's rows keep clear of the
+        // gutter, other contents run under it.
+        let end = content.right()
+            - if self.view.nodes[index].kind == Kind::VirtualList {
+                8
+            } else {
+                0
+            };
+        let track = match self.outer_edge(index) {
+            // From there to the edge its parent shows, so the handle stands
+            // as far from the contents as from that edge.
+            Some((edge, _)) if edge - end >= 8 => Rect {
+                x: end,
+                y: content.y,
+                width: (edge - end) as u32,
+                height,
+            },
+            _ => Rect {
+                x: content.right() - 8,
+                y: content.y,
+                width: 8,
+                height,
+            },
         };
         Scrollbar::new(track, p.content_height, p.scroll_y)
+    }
+    /// What shows and takes a scroll bar: its node's clip, or its parent's
+    /// when the bar reaches into the parent's inset.
+    pub fn scrollbar_clip(&self, index: usize) -> Rect {
+        let own = self.layout().nodes[index];
+        match (self.scrollbar(index), self.outer_edge(index)) {
+            (Some(bar), Some((_, clip))) if bar.track.right() > own.bounds.right() => clip,
+            _ => own.clip,
+        }
+    }
+    /// A scrolling node that ends at its parent's inner right edge has the
+    /// parent's right padding and border beside it, before the edge a pane
+    /// shows: that edge, and the parent's clip, as a bar that reaches into
+    /// them is partly outside its own node.
+    fn outer_edge(&self, index: usize) -> Option<(i32, Rect)> {
+        let parent = self.view.nodes.get(index)?.parent;
+        if parent == NONE {
+            return None;
+        }
+        let parent = usize::from(parent);
+        let outer = self.layout().nodes.get(parent)?;
+        let inner = outer
+            .bounds
+            .inset(self.view.insets(self.layout().style(self.view, parent)));
+        let node = self.layout().nodes.get(index)?;
+        (node.bounds.right() == inner.right() && outer.bounds.right() > inner.right())
+            .then_some((outer.bounds.right(), outer.clip))
+    }
+    /// A chart without axes: a line of 2 px over its shade, and a square mark
+    /// on the latest sample. A missing sample breaks the line, and one that is
+    /// the latest has no mark.
+    fn trend(
+        &self,
+        painter: &mut impl Painter,
+        node: &Node,
+        r: Rect,
+        color: u32,
+        fill_opacity: u8,
+        clip: Rect,
+    ) {
+        if r.width < 12 || r.height < 12 {
+            return;
+        }
+        let clip = clip.intersect(r);
+        let points = &self.view.points
+            [node.series_start as usize..(node.series_start + node.series_len) as usize];
+        let points = &points[points.len().saturating_sub(MAX_SERIES)..];
+        let positions = trend_positions(points, r);
+        let positions = &positions[..points.len()];
+        if fill_opacity != 0 {
+            area(painter, positions, r.bottom(), color, fill_opacity, clip);
+        }
+        for (i, position) in positions.iter().enumerate() {
+            let Some((x, y)) = *position else {
+                continue;
+            };
+            let before = i.checked_sub(1).and_then(|i| positions[i]);
+            if let Some(from) = before {
+                painter.line(from, (x, y), color, clip);
+                painter.line((from.0, from.1 + 1), (x, y + 1), color, clip);
+            }
+            let (x, y, side) = if i + 1 == positions.len() {
+                (r.right() - 6, y - 2, 6)
+            } else if before.is_none() && positions[i + 1].is_none() {
+                // Nothing beside it to draw a line to.
+                (x, y, 2)
+            } else {
+                continue;
+            };
+            let mark = Rect {
+                x,
+                y,
+                width: side,
+                height: side,
+            };
+            painter.fill(mark, color, clip);
+        }
     }
     fn chart(
         &self,
@@ -1051,7 +1378,7 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
             })
         };
         if fill_opacity != 0 {
-            let mut positions = [None; 60];
+            let mut positions = [None; MAX_SERIES];
             for (slot, point) in positions.iter_mut().zip(points) {
                 *slot = position(point);
             }
@@ -1086,6 +1413,31 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
             previous = Some((x, y));
         }
     }
+}
+
+/// Where the samples of a chart without axes stand in `r`. The latest is at the
+/// right edge, and the width is what a full series would take at the pace of
+/// these: a short history grows from the right instead of being stretched.
+/// Their distances follow the timestamps. 0 % and 100 % leave room for a mark
+/// of 6 px on a line of 2 px.
+fn trend_positions(points: &[Point], r: Rect) -> [Option<(i32, i32)>; MAX_SERIES] {
+    let mut positions = [None; MAX_SERIES];
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return positions;
+    };
+    let duration = u128::from(last.time_ms.saturating_sub(first.time_ms));
+    let whole = duration * (MAX_SERIES - 1) as u128;
+    let taken = u128::from(r.width - 1) * (points.len() - 1) as u128;
+    let (right, bottom) = (r.right() - 1, r.bottom() - 4);
+    for (slot, point) in positions.iter_mut().zip(points) {
+        if point.value <= 10000 {
+            let ago = u128::from(last.time_ms.saturating_sub(point.time_ms));
+            let left = (ago * taken).checked_div(whole).unwrap_or(0);
+            let up = (r.height - 6) * u32::from(point.value) / 10000;
+            *slot = Some((right - left as i32, bottom - up as i32));
+        }
+    }
+    positions
 }
 
 /// A semantic label: an area's shown lines are cut to one leaf's bound on a
