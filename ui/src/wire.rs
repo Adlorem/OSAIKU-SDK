@@ -47,7 +47,9 @@ impl Writer<'_> {
             s.direction,
             s.overflow,
             u8::from(s.fill),
-            u8::from(s.grow),
+            // Bits 1 to 3 are newer: a reader without them refuses the view. The
+            // last two never leave a program, only its packed templates.
+            u8::from(s.grow) | u8::from(s.shrink) << 1 | s.follow << 2,
             s.text_align,
             s.decoration,
         ])
@@ -63,7 +65,11 @@ impl Writer<'_> {
             u8::from(d.border_current_color),
         ])?;
         self.u32(d.border_color)?;
-        self.bytes(&[d.border_token, u8::from(d.outline_none), d.background_image])
+        self.bytes(&[
+            d.border_token,
+            u8::from(d.outline_none) | u8::from(d.follows) << 1,
+            d.background_image,
+        ])
     }
 }
 fn flag(value: u8) -> Result<bool, Error> {
@@ -98,7 +104,7 @@ impl<'a> Reader<'a> {
         ))
     }
     fn style(&mut self) -> Result<Style, Error> {
-        let s = Style {
+        let mut s = Style {
             width: self.u16()? as i16,
             height: self.u16()?,
             padding: self.u16()?,
@@ -111,17 +117,23 @@ impl<'a> Reader<'a> {
             direction: self.u8()?,
             overflow: self.u8()?,
             fill: flag(self.u8()?)?,
-            grow: flag(self.u8()?)?,
-            text_align: self.u8()?,
-            decoration: self.u8()?,
+            ..Style::DEFAULT
         };
+        let flex = self.u8()?;
+        if flex > 15 {
+            return Err(Error::Structure);
+        }
+        (s.grow, s.shrink) = (flex & 1 != 0, flex & 2 != 0);
+        s.follow = flex >> 2;
+        s.text_align = self.u8()?;
+        s.decoration = self.u8()?;
         if !s.valid() {
             return Err(Error::Structure);
         }
         Ok(s)
     }
     fn decoration(&mut self) -> Result<Decoration, Error> {
-        Ok(Decoration {
+        let mut d = Decoration {
             radius: self.u8()?,
             border_width: self.u8()?,
             border_sides: self.u8()?,
@@ -131,9 +143,15 @@ impl<'a> Reader<'a> {
             border_current_color: flag(self.u8()?)?,
             border_color: self.u32()?,
             border_token: self.u8()?,
-            outline_none: flag(self.u8()?)?,
-            background_image: self.u8()?,
-        })
+            ..Decoration::NONE
+        };
+        let outline = self.u8()?;
+        if outline > 3 {
+            return Err(Error::Structure);
+        }
+        (d.outline_none, d.follows) = (outline & 1 != 0, outline & 2 != 0);
+        d.background_image = self.u8()?;
+        Ok(d)
     }
 }
 impl Document {

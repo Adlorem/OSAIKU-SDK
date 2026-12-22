@@ -138,11 +138,7 @@ impl Pointer {
                 let Some(bar) = scene.scrollbar(i) else {
                     continue;
                 };
-                if !bar
-                    .track
-                    .intersect(scene.layout().nodes[i].clip)
-                    .contains(x, y)
-                {
+                if !bar.track.intersect(scene.scrollbar_clip(i)).contains(x, y) {
                     continue;
                 }
                 self.capture = Some(ScrollCapture {
@@ -254,7 +250,7 @@ impl Pointer {
             .position(|n| n.id == capture.element)?;
         let bar = scene.scrollbar(index)?;
         if bar.track != capture.track
-            || bar.track.intersect(scene.layout().nodes[index].clip) != bar.track
+            || bar.track.intersect(scene.scrollbar_clip(index)) != bar.track
         {
             return None;
         }
@@ -493,11 +489,7 @@ pub fn pointer_event(
     let menu = menu_holds(view, scene, x, y);
     for i in (0..view.len as usize).rev().filter(|_| !menu) {
         if let Some(bar) = scene.scrollbar(i) {
-            if bar
-                .track
-                .intersect(scene.layout().nodes[i].clip)
-                .contains(x, y)
-            {
+            if bar.track.intersect(scene.scrollbar_clip(i)).contains(x, y) {
                 let travel = bar.track.height - bar.thumb.height;
                 let position = (y - bar.track.y - bar.thumb.height as i32 / 2).max(0) as u32;
                 let value = (u64::from(position.min(travel)) * u64::from(bar.maximum)

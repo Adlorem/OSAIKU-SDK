@@ -13,6 +13,7 @@ pub mod platform;
 pub mod render;
 pub mod resources;
 pub mod scene;
+pub mod scene3d;
 
 pub const PACKAGE_BYTES: usize = 192;
 pub const BACKEND_COMPONENT: u16 = 4;

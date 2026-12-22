@@ -168,6 +168,22 @@ pub fn ui_font_text_width(text: &str, size: u16) -> u32 {
     (total + 32) >> 6
 }
 
+/// Where to end `text` so that it is at most `width` wide, by the measure of
+/// [`ui_font_text_width`]: behind the last character that still fits. Reads
+/// each character once and nothing behind the first one that does not fit.
+pub fn ui_font_text_end(text: &str, size: u16, width: u32) -> usize {
+    let mut pen = 0u32;
+    for (at, character) in text.char_indices() {
+        if let Some(glyph) = ui_text_glyph(character, size) {
+            pen = pen.saturating_add(glyph.advance());
+        }
+        if pen.saturating_add(32) >> 6 > width {
+            return at;
+        }
+    }
+    text.len()
+}
+
 /// The glyph for `character` at `raster_height`, or `None` when the atlas has
 /// no such character or no such cell.
 pub fn ui_font_glyph(character: char, raster_height: u8) -> Option<UiFontGlyph> {

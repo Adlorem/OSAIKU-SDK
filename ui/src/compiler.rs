@@ -302,6 +302,12 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
                     }
                     src = Some(value);
                 }
+                "axes" if kind == Kind::Chart => {
+                    if value != "none" {
+                        return Err(p.error("axes accepts only none"));
+                    }
+                    n.value = CHART_WITHOUT_AXES;
+                }
                 "source" if kind == Kind::VirtualList => {
                     view.lists[n.value as usize].source = names.intern(&value, &p)?
                 }
@@ -566,7 +572,7 @@ fn css_rules(
             let selector = base.to_string();
             // SDK defaults plus the application's 96 rules, which are limited
             // separately below; rules are compile-time only.
-            if rules.len() == 160 {
+            if rules.len() == 224 {
                 return Err(p.error("style rule limit exceeded"));
             }
             rules.push(Rule {
@@ -615,11 +621,16 @@ fn matches(rule: &Rule, m: &Meta) -> bool {
 struct Computed {
     style: Style,
     decoration: Decoration,
+    wrap: bool,
+    /// `text-size-adjust`: whether the element follows larger text, inherited.
+    adjust: bool,
 }
 impl Computed {
     const DEFAULT: Self = Self {
         style: Style::DEFAULT,
         decoration: Decoration::NONE,
+        wrap: false,
+        adjust: true,
     };
 }
 /// CSS border-width with one to four values (top, right, bottom, left).
@@ -682,11 +693,15 @@ fn property(computed: &mut Computed, name: &str, value: &str) -> Option<usize> {
     let Computed {
         style: s,
         decoration: d,
+        wrap,
+        adjust,
     } = computed;
     let slot = match name {
         "width" => {
             s.width = if value == "auto" {
                 i16::MAX
+            } else if value == "fit-content" {
+                FIT_WIDTH
             } else if let Some(v) = value.strip_suffix('%') {
                 let v: i16 = v.parse().ok()?;
                 if !(1..=100).contains(&v) {
@@ -715,8 +730,25 @@ fn property(computed: &mut Computed, name: &str, value: &str) -> Option<usize> {
             3
         }
         "font-size" => {
-            s.font_size = pixels(value)?;
+            s.font_size = match value.strip_prefix("text(") {
+                Some(name) => {
+                    s.follow = text_size::TEXT;
+                    text_size::named(name.strip_suffix(')')?.trim())?.standard()
+                }
+                None => {
+                    s.follow = 0;
+                    pixels(value)?
+                }
+            };
             4
+        }
+        "text-size-adjust" => {
+            *adjust = match value {
+                "none" => false,
+                "auto" => true,
+                _ => return None,
+            };
+            23
         }
         "border-color" if value.eq_ignore_ascii_case("currentcolor") => {
             d.border_current_color = true;
@@ -772,6 +804,14 @@ fn property(computed: &mut Computed, name: &str, value: &str) -> Option<usize> {
             };
             7
         }
+        "flex-wrap" => {
+            *wrap = match value {
+                "wrap" => true,
+                "nowrap" => false,
+                _ => return None,
+            };
+            21
+        }
         "overflow" => {
             s.overflow = match value {
                 "visible" => 0,
@@ -794,6 +834,14 @@ fn property(computed: &mut Computed, name: &str, value: &str) -> Option<usize> {
                 _ => return None,
             };
             10
+        }
+        "flex-shrink" => {
+            s.shrink = match value {
+                "0" => false,
+                "1" => true,
+                _ => return None,
+            };
+            22
         }
         "text-align" => {
             s.text_align = match value {
@@ -829,6 +877,9 @@ fn property(computed: &mut Computed, name: &str, value: &str) -> Option<usize> {
         }
         "border-width" => {
             (d.border_width, d.border_sides) = border_widths(value)?;
+            if d.border_width > 16 {
+                return None;
+            }
             14
         }
         "fill-opacity" => {
@@ -853,7 +904,7 @@ fn property(computed: &mut Computed, name: &str, value: &str) -> Option<usize> {
             };
             18
         }
-        // `none`, a shared background preset `theme(dusk)`, or the host's
+        // `none`, a shared background preset `theme(lake)`, or the host's
         // image set `image(0)`.
         "background-image" => {
             d.background_image = if value == "none" {
@@ -917,7 +968,7 @@ fn styles(view: &mut Document, meta: &[Meta], css: &str, base: &str) -> Result<(
                         .map(|size| format!("{size}px"))
                         .collect();
                     p.error(format!(
-                        "font-size '{value}' has no text table; use one of {}",
+                        "font-size '{value}' has no text table; use text(body) or one of {}",
                         sizes.join(", ")
                     ))
                 } else {
@@ -926,18 +977,32 @@ fn styles(view: &mut Document, meta: &[Meta], css: &str, base: &str) -> Result<(
             })?;
         }
     }
+    // For the wide and the narrow window: whether each element follows larger
+    // text, by its own rule or its parent's, and whether its size has a name.
+    // The name stays known where the size is kept, for an element further
+    // inside that takes part again.
+    let mut follows = [[true; MAX_NODES]; 2];
+    let mut names = [[false; MAX_NODES]; 2];
     for i in 0..view.len as usize {
         for narrow in [false, true] {
+            let range = usize::from(narrow);
             for combination in 0..8 {
                 let active_states = (combination as u8) << 1;
                 let mut style = Computed::DEFAULT;
-                if view.nodes[i].parent != NONE {
-                    let parent = &view.nodes[view.nodes[i].parent as usize];
+                let above = view.nodes[i].parent;
+                if above != NONE {
+                    let above = usize::from(above);
+                    let parent = &view.nodes[above];
                     let inherited = if narrow { parent.narrow } else { parent.style };
                     style.style.color = inherited.color;
                     style.style.color_token = inherited.color_token;
                     style.style.font_size = inherited.font_size;
+                    style.style.follow = match names[range][above] {
+                        true => text_size::TEXT,
+                        false => 0,
+                    };
                     style.style.text_align = inherited.text_align;
+                    style.adjust = follows[range][above];
                 }
                 if view.nodes[i].kind == Kind::Row {
                     style.style.direction = 1;
@@ -946,8 +1011,9 @@ fn styles(view: &mut Document, meta: &[Meta], css: &str, base: &str) -> Result<(
                     style.style.overflow = 2;
                     style.style.grow = true;
                 }
-                let mut ranks = [0; 21];
+                let mut ranks = [0; 24];
                 let mut align_items_at = 0;
+                let mut wrap_at = 0;
                 let mut display = "block";
                 for rule in &rules {
                     if (!narrow && rule.media != 0)
@@ -992,6 +1058,9 @@ fn styles(view: &mut Document, meta: &[Meta], css: &str, base: &str) -> Result<(
                             if slot == 17 {
                                 align_items_at = *offset;
                             }
+                            if slot == 21 {
+                                wrap_at = *offset;
+                            }
                         }
                     }
                 }
@@ -1007,12 +1076,42 @@ fn styles(view: &mut Document, meta: &[Meta], css: &str, base: &str) -> Result<(
                         meta[i].id
                     )));
                 }
+                if style.wrap {
+                    if style.style.direction == 0 {
+                        p.pos = wrap_at;
+                        return Err(p.error(format!(
+                            "flex-wrap: wrap requires a flex row (#{})",
+                            meta[i].id
+                        )));
+                    }
+                    style.style.direction = ROW_WRAP;
+                }
                 // CSS: an undeclared border color is the text color.
                 if ranks[15] == 0 {
                     style.decoration.border_current_color = true;
                 }
-                let decoration = style.decoration.canonical();
+                let named = style.style.follow & text_size::TEXT != 0;
+                if combination == 0 {
+                    follows[range][i] = style.adjust;
+                    names[range][i] = named;
+                }
+                // Where a named size begins to stay, or to grow again, the
+                // element has its own from here on: the one above it differs.
+                // If they part in the wide window, the narrow one begins at
+                // another width for each of them, so neither size is shared.
+                let parts = |range: usize| {
+                    above != NONE && follows[range][i] != follows[range][usize::from(above)]
+                };
+                let own_size = ranks[4] != 0 || named && (parts(range) || parts(0));
+                let follows = follows[range][i];
+                let mut decoration = style.decoration.canonical();
+                decoration.follows = follows && decoration != Decoration::NONE;
                 let mut style = style.style;
+                style.follow = if follows {
+                    style.follow | text_size::LENGTHS
+                } else {
+                    0
+                };
                 if decoration != Decoration::NONE {
                     let len = view.decoration_len as usize;
                     let index = match view.decorations[..len]
@@ -1033,9 +1132,8 @@ fn styles(view: &mut Document, meta: &[Meta], css: &str, base: &str) -> Result<(
                     };
                     style.decoration = index as u8;
                 }
-                let range = usize::from(narrow);
                 view.nodes[i].inherited[range * 8 + combination] = u8::from(ranks[5] == 0)
-                    | (u8::from(ranks[4] == 0) << 1)
+                    | (u8::from(!own_size) << 1)
                     | (u8::from(ranks[11] == 0) << 2);
                 if combination == 0 {
                     if narrow {

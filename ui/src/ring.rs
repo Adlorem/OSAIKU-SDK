@@ -3,7 +3,10 @@
 //! a tenth of the diameter thick. Integer-only and allocation-free: coverage
 //! is sampled 8x8 where an edge crosses a pixel and reaches every adapter as
 //! one `Painter::fill_alpha` per run of equal alpha in a row.
-use crate::{layout::Rect, paint::Painter};
+//!
+//! With a value from [`crate::busy`] a part of the ring with round ends stands
+//! at that turn instead, for work without a measure. A selected ring glows.
+use crate::{layout::Rect, paint::Painter, state, Kind, Node};
 
 /// Subsamples per axis where an edge crosses a pixel.
 const SAMPLES: i64 = 8;
@@ -11,6 +14,19 @@ const SAMPLES: i64 = 8;
 const UNIT: i64 = 2 * SAMPLES;
 /// Fixed point of the arc's end direction.
 const ONE: i64 = 1 << 14;
+/// The part of the ring that shows work without a measure, in ten-thousandths.
+const BUSY_PART: i64 = 3_000;
+/// The glow's alpha from the ring's edge outwards, in sixteen equal steps.
+const GLOW: [u8; 16] = [44, 38, 33, 29, 24, 20, 16, 13, 10, 7, 6, 5, 3, 2, 1, 0];
+
+/// Whether this node is a ring with a glow around it.
+pub(crate) fn glows(n: &Node) -> bool {
+    n.kind == Kind::Ring && n.state & state::SELECTED != 0
+}
+/// How far the glow of a ring in this box reaches beyond the ring, in pixels.
+pub(crate) fn glow_reach(content: Rect) -> u32 {
+    geometry(content).map_or(0, |g| g.outer.width * 5 / 13)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Geometry {
@@ -47,7 +63,12 @@ fn sin(a: i64) -> i64 {
     4 * p * ONE / (31_250_000 - p)
 }
 
-/// The part of the ring from the top clockwise through `sweep`
+/// The direction at `a` ten-thousandths of a turn from the top, `ONE` long.
+fn direction(a: i64) -> (i64, i64) {
+    (sin(a), -sin(a + 2_500))
+}
+
+/// The part of the ring from `start` clockwise through `sweep`
 /// ten-thousandths of a turn (10000 is the whole circle).
 #[derive(Clone, Copy)]
 struct Arc {
@@ -56,22 +77,41 @@ struct Arc {
     inner: i64,
     outer: i64,
     sweep: i64,
-    /// Direction of the arc's end from the centre, `ONE` long.
+    /// Directions of the arc's two ends from the centre, `ONE` long.
+    start: (i64, i64),
     end: (i64, i64),
+    /// Squared radius of the round ends, and their centres; zero for none.
+    cap: i64,
+    caps: [(i64, i64); 2],
 }
 
 impl Arc {
     fn new(g: Geometry, sweep: u16) -> Self {
+        Self::from(g, 0, i64::from(sweep.min(10_000)))
+    }
+    /// The part that shows work without a measure, at `turn`.
+    fn busy(g: Geometry, turn: u16) -> Self {
+        let mut arc = Self::from(g, turn.into(), BUSY_PART);
+        let (d, t) = (i64::from(g.outer.width), i64::from(g.thickness));
+        arc.cap = (t * UNIT / 2).pow(2);
+        let middle = (d - t) * UNIT / 2;
+        arc.caps = [arc.start, arc.end]
+            .map(|(x, y)| (arc.cx + x * middle / ONE, arc.cy + y * middle / ONE));
+        arc
+    }
+    fn from(g: Geometry, start: i64, sweep: i64) -> Self {
         let d = i64::from(g.outer.width);
         let t = i64::from(g.thickness);
-        let sweep = i64::from(sweep.min(10_000));
         Self {
             cx: i64::from(g.outer.x) * UNIT + d * UNIT / 2,
             cy: i64::from(g.outer.y) * UNIT + d * UNIT / 2,
             inner: ((d - 2 * t) * UNIT / 2).pow(2),
             outer: (d * UNIT / 2).pow(2),
             sweep,
-            end: (sin(sweep), -sin(sweep + 2_500)),
+            start: direction(start),
+            end: direction(start + sweep),
+            cap: 0,
+            caps: [(0, 0); 2],
         }
     }
 
@@ -87,16 +127,30 @@ impl Arc {
         let cross = |a: (i64, i64), b: (i64, i64)| a.0 * b.1 - a.1 * b.0;
         let v = (dx, dy);
         if self.sweep <= 5_000 {
-            dx >= 0 && cross(v, self.end) >= 0
+            cross(self.start, v) >= 0 && cross(v, self.end) >= 0
         } else {
-            !(cross(self.end, v) > 0 && dx < 0)
+            !(cross(self.end, v) > 0 && cross(v, self.start) > 0)
         }
     }
 
     fn inside(&self, x: i64, y: i64) -> bool {
         let (dx, dy) = (x - self.cx, y - self.cy);
         let r = dx * dx + dy * dy;
-        r >= self.inner && r <= self.outer && self.within(dx, dy)
+        (r >= self.inner && r <= self.outer && self.within(dx, dy)) || self.capped(x, y, 0)
+    }
+    /// Whether (x, y) lies in a round end, or less than `around` outside it.
+    fn capped(&self, x: i64, y: i64, around: i64) -> bool {
+        let reach = if around == 0 {
+            self.cap
+        } else {
+            // (r + a)^2 <= 2 (r^2 + a^2), without a root.
+            2 * (self.cap + around * around)
+        };
+        self.cap != 0
+            && self
+                .caps
+                .iter()
+                .any(|(cx, cy)| (x - cx).pow(2) + (y - cy).pow(2) <= reach)
     }
 
     /// Coverage of pixel (x, y), 0..=255.
@@ -119,8 +173,10 @@ impl Arc {
         let (mx, my) = (x0 + UNIT / 2 - self.cx, y0 + UNIT / 2 - self.cy);
         let near_edge = self.sweep > 0
             && self.sweep < 10_000
-            && (mx.abs() < UNIT * 3 / 2
-                || (mx * self.end.1 - my * self.end.0).abs() < UNIT * 3 / 2 * ONE);
+            && ([self.start, self.end]
+                .iter()
+                .any(|(ex, ey)| (mx * ey - my * ex).abs() < UNIT * 3 / 2 * ONE)
+                || self.capped(x0 + UNIT / 2, y0 + UNIT / 2, UNIT));
         if radial && !near_edge && corners.iter().all(|c| *c) {
             return 255;
         }
@@ -181,8 +237,80 @@ impl Arc {
     }
 }
 
-/// Paint the track, then the arc for `value` (0..=10000; anything above is
-/// unavailable and shows the track alone). Colours are RGB.
+/// The glow of a ring in `color`, brightest at the ring and gone at
+/// `glow_reach`. The ring and what it holds are painted over it.
+pub(crate) fn glow(painter: &mut (impl Painter + ?Sized), content: Rect, color: u32, clip: Rect) {
+    let Some(g) = geometry(content) else {
+        return;
+    };
+    let reach = glow_reach(content);
+    // Distances are doubled: the centre lies on a pixel's corner or middle.
+    let d = i64::from(g.outer.width);
+    let (cx, cy) = (2 * i64::from(g.outer.x) + d, 2 * i64::from(g.outer.y) + d);
+    // Where each level of alpha ends: the squared distance from the centre.
+    let mut ends = [0i64; GLOW[0] as usize + 1];
+    let last = GLOW.len() as i64 - 1;
+    for step in 0..=i64::from(reach) * 16 {
+        let at = step * last;
+        let full = (i64::from(reach) * 16).max(1);
+        let (i, part) = ((at / full) as usize, at % full);
+        let here = i64::from(GLOW[i]);
+        let next = i64::from(GLOW[(i + 1).min(GLOW.len() - 1)]);
+        let alpha = here + ((next - here) * part) / full;
+        ends[alpha as usize] = (d + step / 8).pow(2);
+    }
+    for level in (1..ends.len() - 1).rev() {
+        ends[level] = ends[level].max(ends[level + 1]);
+    }
+    let area = Rect {
+        x: g.outer.x - reach as i32,
+        y: g.outer.y - reach as i32,
+        width: g.outer.width + 2 * reach,
+        height: g.outer.height + 2 * reach,
+    }
+    .intersect(clip);
+    let level = |x: i32, y: i32| {
+        let (dx, dy) = (2 * i64::from(x) + 1 - cx, 2 * i64::from(y) + 1 - cy);
+        let distance = dx * dx + dy * dy;
+        // Brighter levels end nearer: count those this pixel lies within.
+        ends[1..].partition_point(|end| distance <= *end) as u8
+    };
+    for y in area.y..area.bottom() {
+        if !painter.visible(Rect {
+            y,
+            height: 1,
+            ..area
+        }) {
+            continue;
+        }
+        let mut x = area.x;
+        while x < area.right() {
+            let alpha = level(x, y);
+            let mut end = x + 1;
+            while end < area.right() && level(end, y) == alpha {
+                end += 1;
+            }
+            if alpha != 0 {
+                painter.fill_alpha(
+                    Rect {
+                        x,
+                        y,
+                        width: (end - x) as u32,
+                        height: 1,
+                    },
+                    color,
+                    alpha,
+                    clip,
+                );
+            }
+            x = end;
+        }
+    }
+}
+
+/// Paint the track, then the arc for `value`: 0..=10000 from the top, or the
+/// part of `crate::busy`; anything else is unavailable and shows the track
+/// alone. Colours are RGB.
 pub fn paint(
     painter: &mut (impl Painter + ?Sized),
     content: Rect,
@@ -196,7 +324,9 @@ pub fn paint(
         return;
     };
     Arc::new(g, 10_000).fill(painter, g, track.0, track.1, clip);
-    if value <= 10_000 && value != 0 {
+    if let Some(turn) = crate::busy_turn(value) {
+        Arc::busy(g, turn).fill(painter, g, color, alpha, clip);
+    } else if value <= 10_000 && value != 0 {
         Arc::new(g, value).fill(painter, g, color, alpha, clip);
     }
 }

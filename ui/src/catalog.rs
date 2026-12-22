@@ -223,7 +223,7 @@ pub fn write_reference(out: &mut impl Write) -> fmt::Result {
             targets
         )?;
     }
-    writeln!(out, "\nText is literal UTF-8 (at most {} bytes per leaf; {} for the shown lines\nof a `ui-text-area`). Percent is optional,\n0..10000 basis points; unavailable is distinct from zero. Series contain at\nmost 60 ordered timestamped percent samples, including explicit missing samples.\nBool controls hidden/disabled/selected state.\n", crate::MAX_LEAF_TEXT, crate::MAX_AREA_TEXT)?;
+    writeln!(out, "\nText is literal UTF-8 (at most {} bytes per leaf; {} for the shown lines\nof a `ui-text-area`). Percent is optional,\n0..10000 basis points; unavailable is distinct from zero, and a ring or value\nbar can also show work without a measure. Series contain at\nmost 60 ordered timestamped percent samples, including explicit missing samples.\nBool controls hidden/disabled/selected state.\n", crate::MAX_LEAF_TEXT, crate::MAX_AREA_TEXT)?;
     writeln!(
         out,
         "## Report actions\n\n| Intent | Authority |\n| --- | --- |"

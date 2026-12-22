@@ -24,7 +24,8 @@ fn second_card(system: &mut impl Transport) -> Option<u64> {
 ```
 
 - `desktop` marks the card that shows the desktop. Use the
-  [3D interface](gpu-3d.md) there.
+  [3D interface](gpu-3d.md) of its window there, and `gpu_3d::Card` on the
+  others.
 - `state` says why another card cannot draw: it starts, it is switched off, it
   has failed, or it has no driver.
 - `kind` and `name` are for people. Do not choose a way of drawing by them.
@@ -33,8 +34,11 @@ fn second_card(system: &mut impl Transport) -> Option<u64> {
 
 ## Pictures
 
-The driver decides what it draws. An application cannot send its own scene yet.
-Use the [3D interface](gpu-3d.md) of the desktop renderer for that.
+The application decides what the card draws: send a scene with
+[`gpu_3d::Card`](gpu-3d.md#on-a-card-that-does-not-show-the-desktop), and the
+pictures below show it. A driver that takes no scene, or one on an older
+system, draws pictures of its own, and a driver that takes scenes draws an
+empty picture until one arrives.
 
 Call `wish(width, height)` before `take` to ask for pictures that fill your
 window, and again after each change of its size. Some drivers follow the wish,

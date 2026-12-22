@@ -48,9 +48,41 @@ impl Scene for Triangle {
 }
 ```
 
+## On a card that does not show the desktop
+
+The same `Scene` can be drawn by a second card, whose pictures reach the window through [`gpu_frames`](gpu-frames.md). Keep one `Card::NEW`, a `Frames` value and a scratch area of `WORDS` words per window. Call `card.present(scene, (width, height), frames, scratch)` whenever the window wants a new picture, for example at each tick. The size becomes the wish of `frames`, and the stage of the scene is the whole picture: `[0, 0, width, height]`.
+
+```rust
+use osaiku_runtime::{gpu_3d::{Card, State, WORDS}, gpu_frames::{Frames, Native}};
+
+let mut card = Card::NEW;
+let mut frames = Frames::new(Native);
+let mut scratch = vec![0u32; WORDS];
+// At each tick:
+card.present(&Triangle, (640, 360), &mut frames, &mut scratch)?;
+match card.state() {
+    State::Unsupported => { /* The driver draws its own pictures: take them. */ }
+    State::Failed => { /* The card refused the scene. */ }
+    _ => { /* Show the pictures, best with `frames.layer(true)`. */ }
+}
+```
+
+- The call never waits. The first calls send the resources of `load`, one packet at a time, as fast as the card reads them. Later calls send the passes of `frame`.
+- `Complete` means the host queued the frame. The driver may still refuse it. `Pending` means the previous packet is still waiting, so nothing was sent. Pictures follow accepted frames at most at the pace of the screen.
+- While the window stands still, check `frames.scene_status()` occasionally. This leaves the current picture request alone. On `Sent::Refused`, stop submitting the scene. After `Error::Unavailable`, start a fresh `Card::NEW` when the driver returns. Older hosts answer `Sent::Plain`.
+- `Unsupported` means that the driver of this card, or the system, takes no scene. The card then draws pictures of its own, which `gpu_frames` still delivers.
+- `Failed` means that the card refused a packet: a program that does not compile, a resource or a pass that breaks a rule below. A scene that the desktop renderer takes is taken by a card too, and the other way round.
+- `Failed` is final: the same scene gets the same answer. Stop asking often, tell the person, and take `Card::NEW` only for another scene, another card, or when the person asks for another attempt.
+- An error of `gpu_frames` passes through. After `Unavailable` the session begins again by itself once the card is back. The system also answers so when another driver has started in the meantime, because that one has no scene yet.
+- A packet that the card is not ready for stays in the scratch area and is sent again as it is, without encoding it twice. Keep one area per session and write nothing else to it. `card.traffic()` counts the bytes that were encoded, those that the card took, and how often it had to wait.
+- Pictures from before the scene show nothing of it. The system holds them back as soon as `card.begun()`, which `card.begin(frames)` brings about while the resources of the scene are still prepared. Keep calling `present` until `card.loaded()` and one frame was `Complete` for the present size, also in a window that stands still.
+- Take `Card::NEW` for another scene. The card forgets the old one at once.
+
+The window target is the picture. It starts transparent in every frame and becomes opaque at its end. Off-screen targets, maps, meshes and programs follow the rules below, without exceptions.
+
 ## Resource and pass limits
 
-- Program IDs 1–8 take vertex and fragment sources up to 16,384 bytes each. The renderer prepends `#version 300 es`. Use printable ASCII, tabs and line breaks. The profile forbids `#`, backslashes, embedded terminators and the tokens `for`, `while`, `do` anywhere in the input, including comments. Compilation, linking and active uniform reflection must succeed.
+- Program IDs 1–8 take vertex and fragment sources up to 16,384 bytes each. The renderer prepends `#version 300 es`. Use printable ASCII, tabs and line breaks. The profile forbids `#`, backslashes, embedded terminators and the tokens `for`, `while`, `do` anywhere in the input, including comments. The encoder refuses such a source too, so a host test of the application finds it before a renderer does. Compilation, linking and active uniform reflection must succeed.
 - The allowed active uniforms are a `vec4 u[16]` array (shorter arrays are valid) and `sampler2D` or `sampler2DShadow` named `tex0` through `tex7`. No uniform blocks. Constants start at zero each frame. Replace a contiguous range with finite values. Match each active sampler with the corresponding entry in the draw texture list.
 - Map IDs 1–16 store immutable BGRA8 texels. The maximum side is 8192, with at most 4,194,304 texels per map and 32 MiB of base levels in total. The encoder divides large maps into consecutive whole rows. Sampling is linear, with optional repeat and trilinear mipmaps.
 - Mesh IDs 1–32 take interleaved little-endian float32 attributes. Use up to eight consecutive locations starting at zero, vertex attributes first and instance attributes second. Each attribute has 1–4 components. At most 65,535 vertices and 65,535 instances fit per mesh, subject to the packet limit. Empty instance data draws once. Optional little-endian u16 indices must be in range. Mesh zero generates a triangle from `gl_VertexID`.
@@ -59,6 +91,10 @@ impl Scene for Triangle {
 - Each frame allows up to 1024 commands, 64 target selections, 256 draws and 100,663,296 vertex or index references including instance multiplication. The renderer checks the complete pass list before drawing. Device resource limits can still cause allocation failure.
 
 Each draw consumes the full selected area, even for small meshes. Each off-screen selection also consumes that area once for the clear. Window selection alone costs zero. The encoder and renderer allow at most 536,870,912 pixels per frame across all passes. Of those, at most 67,108,864 can be clears, mesh-zero draws or draws without depth testing combined. The limits bound submitted viewport area. Actual fragment counts, shader costs and completion time depend on geometry, programs and hardware.
+
+## Packets for a card
+
+A card takes the same packets without the rows of a Painter image: the 32-byte header, the payload, and zeros up to the next multiple of four bytes, at most 1 MiB. Each goes alone with request `SCENE` of `gpu_frames`, after one `BEGIN`. `osaiku_gpu_protocol::scene3d` reads and checks them as every renderer does.
 
 ## Sealed transport, version 1
 

@@ -46,10 +46,10 @@ impl Base {
             Self::Light => 3,
         }
     }
-    /// The background a base theme comes with: Góry, or Origami.
+    /// The background a base theme comes with: a plain one, Czarne or Jasne.
     pub const fn background(self) -> usize {
         match self {
-            Self::Dark => 1,
+            Self::Dark => 0,
             Self::Light => 3,
         }
     }
@@ -137,6 +137,20 @@ pub struct Accent {
     pub token: [u32; 2],
     pub selected: [u32; 2],
 }
+impl Accent {
+    /// Small text in this hue: on the dark base the token, lightened by about
+    /// six tenths; on the light base the token, which is dark enough.
+    pub const fn text(&self, base: usize) -> u32 {
+        let token = self.token[base];
+        if base != 0 {
+            return token;
+        }
+        const fn light(channel: u32) -> u32 {
+            channel + (255 - channel) * 158 / 255
+        }
+        light(token >> 16 & 255) << 16 | light(token >> 8 & 255) << 8 | light(token & 255)
+    }
+}
 
 pub const ACCENTS: [Accent; 4] = [
     // Fiolet
@@ -182,44 +196,47 @@ pub struct Background {
 }
 
 pub const BACKGROUNDS: [Background; 4] = [
-    // Granat
+    // Czarne: what the dark theme comes with, and the desktop until the saved
+    // look has been read from the disk.
     Background {
-        name: "navy",
-        top: 0x0a0e1a,
-        bottom: 0x0a0e1a,
+        name: "black",
+        top: 0x000000,
+        bottom: 0x000000,
         photo: false,
     },
-    // Góry: mountains over a lake at dusk. The stops are the mean colours of
-    // the photograph's top and bottom tenths.
+    // Jezioro: mountains over a lake at sunset. The stops are the mean colours
+    // of the photograph's top and bottom tenths.
     Background {
-        name: "mountains",
-        top: 0x7576c3,
-        bottom: 0x695e9e,
+        name: "lake",
+        top: 0x7f84ae,
+        bottom: 0x7a6a86,
         photo: true,
     },
-    // Zmierzch
+    // Fale: blue ribbons of light on black.
     Background {
-        name: "dusk",
-        top: 0x22357a,
-        bottom: 0x7a4fd0,
+        name: "waves",
+        top: 0x070e16,
+        bottom: 0x070d15,
+        photo: true,
+    },
+    // Jasne: what the light theme comes with.
+    Background {
+        name: "paper",
+        top: PAPER,
+        bottom: PAPER,
         photo: false,
-    },
-    // Origami: a paper bear in morning light.
-    Background {
-        name: "origami",
-        top: 0xeedfd5,
-        bottom: 0xe7d3c4,
-        photo: true,
     },
 ];
+/// The plain light desktop: a step darker than a window, so that one stands out.
+const PAPER: u32 = 0xe9e2d9;
 
 /// The photograph of preset `preset`: a baseline JPEG of 2132x1200 (16:9 at
 /// the height of a 1920x1200 screen), for a host that decodes it. Kept out
 /// of [`BACKGROUNDS`] so only a caller of this function links the files.
 pub fn photo(preset: usize) -> Option<&'static [u8]> {
     match BACKGROUNDS.get(preset)?.name {
-        "mountains" => Some(include_bytes!("../wallpapers/gory.jpg")),
-        "origami" => Some(include_bytes!("../wallpapers/origami.jpg")),
+        "lake" => Some(include_bytes!("../wallpapers/jezioro.jpg")),
+        "waves" => Some(include_bytes!("../wallpapers/fale.jpg")),
         _ => None,
     }
 }
@@ -228,8 +245,9 @@ pub fn photo(preset: usize) -> Option<&'static [u8]> {
 /// shelf is drawn with the remaining opacity.
 pub const SHELF_TRANSPARENCY: [u8; 4] = [0, 20, 50, 75];
 
-/// A complete, valid selection. The default is the dark theme over the
-/// mountain photograph, which shows through the taskbar.
+/// A complete, valid selection. The default is the dark theme on black: the
+/// desktop shows it until it has read what the user chose, so nothing else is
+/// seen for a moment before that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Appearance {
     base: Base,
@@ -242,7 +260,7 @@ impl Appearance {
     pub const DEFAULT: Self = Self {
         base: Base::Dark,
         accent: 1,
-        background: 1,
+        background: 0,
         shelf: 1,
     };
     /// None when an index is outside its table.

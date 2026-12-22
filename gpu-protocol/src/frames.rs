@@ -26,7 +26,25 @@ pub mod op {
     /// The same layer keeps its picture. Only for another size a new one is
     /// drawn.
     pub const STILL: u32 = 5;
+    /// This application draws its own scene from now on. The card forgets
+    /// every program, map and mesh of an earlier one. The reply is `READY`
+    /// with the number of this scene, and no picture from before is an answer
+    /// to a later request. It is `PLAIN` if the driver draws its own pictures,
+    /// or `WAIT` while the driver has not started yet.
+    pub const BEGIN: u32 = 6;
+    /// One packet of the scene in the buffer of the pixels, see
+    /// [`crate::scene3d`]. `READY` took it, `WAIT` means that the card has not
+    /// read the last one yet and nothing was read, `REFUSED` that the card
+    /// refused one since `BEGIN`.
+    pub const SCENE: u32 = 7;
+    /// Ask about the caller's current scene without sending a packet or
+    /// requesting a picture. READY names the scene, WAIT means a packet is
+    /// outstanding, REFUSED ends it, UNAVAILABLE means it was lost.
+    pub const CHECK: u32 = 8;
 }
+
+/// The longest packet of a scene, with its header.
+pub const PACKET_BYTES: usize = 1 << 20;
 
 pub mod status {
     /// The buffer holds the picture that the reply describes.
@@ -35,13 +53,20 @@ pub mod status {
     pub const WAIT: u32 = 2;
     /// The buffer has another size than `width * height * 4`.
     pub const SIZE: u32 = 3;
-    /// The adapter does not draw now, see [`crate::cards::State`].
+    /// The adapter does not draw now, see [`crate::cards::State`]. As an answer
+    /// to a packet: the card has no scene of this application (any more), so
+    /// begin again.
     pub const UNAVAILABLE: u32 = 4;
     /// Another application takes the pictures now.
     pub const BUSY: u32 = 5;
     pub const CLOSED: u32 = 6;
     /// The GPU of the desktop cannot read these pictures. They can be taken.
     pub const COPY: u32 = 7;
+    /// The driver draws its own pictures and takes no scene.
+    pub const PLAIN: u32 = 8;
+    /// The card has refused a packet of this scene. Only `op::BEGIN` starts
+    /// another one.
+    pub const REFUSED: u32 = 9;
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -65,7 +90,7 @@ pub struct Reply {
 }
 
 /// What an application asks for. A wish for a size goes with every request but
-/// `op::CLOSE`. A driver that draws only one size ignores it, and the reply
+/// `op::CLOSE` and `op::CHECK`. A driver that draws only one size ignores it, and the reply
 /// names the size that counts. Hosts before protocol 1.1 refuse a request with a wish.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Request {
@@ -91,10 +116,10 @@ impl Request {
         };
         let valid = match request {
             Self {
-                op: op::TAKE | op::KEEP | op::FLOW | op::STILL,
+                op: op::TAKE | op::KEEP | op::FLOW | op::STILL | op::BEGIN | op::SCENE,
                 size: Some((width, height)),
             } => width != 0 && height != 0,
-            Self { op, size: None } => (op::TAKE..=op::STILL).contains(&op),
+            Self { op, size: None } => (op::TAKE..=op::CHECK).contains(&op),
             _ => false,
         };
         (valid && request.encode() == *bytes).then_some(request)
@@ -138,9 +163,13 @@ impl Reply {
         let valid = match reply.status {
             status::READY => reply.size().is_some() && reply.number != 0 && reply.device != 0,
             status::SIZE => reply.size().is_some() && reply.device != 0,
-            status::WAIT | status::UNAVAILABLE | status::BUSY | status::CLOSED | status::COPY => {
-                true
-            }
+            status::WAIT
+            | status::UNAVAILABLE
+            | status::BUSY
+            | status::CLOSED
+            | status::COPY
+            | status::PLAIN
+            | status::REFUSED => true,
             _ => false,
         };
         (valid && reply.encode() == *bytes).then_some(reply)
@@ -158,12 +187,28 @@ mod tests {
 
     #[test]
     fn packets_have_one_exact_form() {
-        for op in [op::TAKE, op::CLOSE, op::KEEP, op::FLOW, op::STILL] {
+        for op in [
+            op::TAKE,
+            op::CLOSE,
+            op::KEEP,
+            op::FLOW,
+            op::STILL,
+            op::BEGIN,
+            op::SCENE,
+            op::CHECK,
+        ] {
             assert_eq!(requested(&request(op)), Some(op));
         }
         assert_eq!(requested(&request(0)), None);
-        assert_eq!(requested(&request(6)), None);
-        for op in [op::KEEP, op::FLOW, op::STILL] {
+        assert_eq!(requested(&request(9)), None);
+        for status in [status::PLAIN, status::REFUSED] {
+            let simple = Reply {
+                status,
+                ..Reply::default()
+            };
+            assert_eq!(Reply::decode(&simple.encode()), Some(simple));
+        }
+        for op in [op::KEEP, op::FLOW, op::STILL, op::BEGIN, op::SCENE] {
             let size = Some((1896, 791));
             let request = Request { op, size };
             assert_eq!(Request::decode(&request.encode()), Some(request));
@@ -181,6 +226,7 @@ mod tests {
         }
         for (op, size) in [
             (op::CLOSE, (64, 64)),
+            (op::CHECK, (64, 64)),
             (op::TAKE, (0, 9)),
             (op::TAKE, (9, 0)),
         ] {

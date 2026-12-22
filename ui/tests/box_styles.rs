@@ -110,6 +110,7 @@ fn box_properties_intern_one_canonical_decoration_per_appearance() {
             border_token: 0,
             outline_none: false,
             background_image: 0,
+            follows: true,
         }
     );
     assert_eq!(
@@ -695,11 +696,11 @@ fn decoration_references_and_entries_are_validated() {
     let mut bytes = [0; MAX_WIRE];
     let len = view.encode(&mut bytes).unwrap();
     // The last record is the decoration: seven bytes, its color, its color
-    // token, the outline flag and the background preset.
+    // token, the outline's and larger text's flags and the background preset.
     bytes[len - 7] = 2;
     assert_eq!(Document::decode(&bytes[..len]), Err(Error::Structure));
     let len = view.encode(&mut bytes).unwrap();
-    bytes[len - 2] = 2;
+    bytes[len - 2] = 4;
     assert_eq!(Document::decode(&bytes[..len]), Err(Error::Structure));
     let len = view.encode(&mut bytes).unwrap();
     bytes[len - 1] = BACKGROUNDS.len() as u8 + 1;
@@ -711,19 +712,19 @@ fn background_presets_paint_their_gradient_over_the_background_in_the_box_shape(
     let view = compile(
         r#"<main id="r"><div id="d"></div><div id="flat"></div></main>"#,
         "div { height: 11px; border-radius: 4px; background-color: #ff0000;
-               background-image: theme(dusk); }
+               background-image: theme(lake); }
          #flat { background-image: none; }",
     )
     .unwrap();
-    let dusk = BACKGROUNDS[2];
-    assert_eq!(dusk.name, "dusk");
+    let lake = BACKGROUNDS[1];
+    assert_eq!(lake.name, "lake");
     let decoration = |id| view.decoration(view.nodes[index(&view, id)].style);
     assert_eq!(
         (
             decoration("d").background_image,
             decoration("flat").background_image
         ),
-        (3, 0)
+        (2, 0)
     );
     let mut bytes = [0; MAX_WIRE];
     let len = view.encode(&mut bytes).unwrap();
@@ -734,7 +735,7 @@ fn background_presets_paint_their_gradient_over_the_background_in_the_box_shape(
     let pixel = |x: u32, y: u32| image[(y * width + x) as usize];
     // The opaque preset hides the background color, one row at a time.
     for y in 0..11 {
-        let row = vertical_gradient(dusk.top, dusk.bottom, y, 11);
+        let row = vertical_gradient(lake.top, lake.bottom, y, 11);
         assert_eq!(pixel(10, y), 0xff00_0000 | row, "row {y}");
     }
     assert_eq!(pixel(0, 0) >> 24, 0, "the corner stays rounded");
@@ -966,8 +967,10 @@ fn a_recipe_admits_only_the_scroll_position_its_host_asked_for() {
         "#list { overflow: hidden; }",
     )
     .unwrap();
+    let mut bound = osaiku_ui::Document::EMPTY;
+    text_model::bind_into(&template, &Nothing, &mut bound).unwrap();
     let scrolled = |id, y| {
-        let mut document = template.clone();
+        let mut document = bound.clone();
         let node = document.nodes.iter_mut().find(|n| n.id == symbol(id));
         node.unwrap().scroll_y = y;
         document
@@ -976,10 +979,10 @@ fn a_recipe_admits_only_the_scroll_position_its_host_asked_for() {
     let admits = |document: &osaiku_ui::Document, scroll| {
         text_model::matches_scrolled(&template, document, &Nothing, scroll)
     };
-    assert!(admits(&template, (0, 0)) && admits(&template, (list, 0)));
+    assert!(admits(&bound, (0, 0)) && admits(&bound, (list, 0)));
     assert!(admits(&scrolled("list", 31), (list, 31)));
     assert!(!admits(&scrolled("list", 31), (list, 30)));
-    assert!(!admits(&template, (list, 31)));
+    assert!(!admits(&bound, (list, 31)));
     assert!(!admits(&scrolled("other", 31), (list, 31)));
     assert!(!admits(&scrolled("list", 31), (0, 0)));
     assert!(!text_model::matches(

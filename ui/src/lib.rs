@@ -30,9 +30,11 @@ mod shape;
 pub mod slider;
 pub mod surface;
 pub mod switch;
+pub mod tabs;
 pub mod text_area;
 pub mod text_atlas;
 pub mod text_model;
+pub mod text_size;
 pub mod theme;
 pub mod tooltip;
 pub mod tree_view;
@@ -56,6 +58,11 @@ pub const MAX_LEAF_TEXT: usize = 256;
 /// The shown part of a `ui-text-area` (see `text_area`).
 pub const MAX_AREA_TEXT: usize = 6144;
 pub const MAX_POINTS: usize = 120;
+/// How many samples one series holds.
+pub const MAX_SERIES: usize = 60;
+/// The value of a `ui-chart axes="none"`: only the line, its shade and a mark
+/// on the latest sample.
+pub const CHART_WITHOUT_AXES: u16 = 1;
 pub const MAX_WIRE: usize = 65536;
 pub const NONE: u16 = u16::MAX;
 
@@ -233,7 +240,8 @@ pub mod state {
     pub const ALL: u8 = 15 | TRACK_POINTER;
 }
 
-/// Percent widths are encoded as negative percentages; i16::MAX is auto.
+/// Percent widths are encoded as negative percentages; i16::MAX is auto and
+/// [`FIT_WIDTH`] as wide as the content.
 /// u16::MAX denotes auto height; zero pixel dimensions retain CSS meaning.
 /// All other dimensions are logical pixels. Text color is opaque RGB;
 /// background is straight-alpha ARGB (CSS #RRGGBB or #RRGGBBAA).
@@ -249,14 +257,19 @@ pub struct Style {
     /// Shared palette token IDs; zero retains the corresponding literal color.
     pub color_token: u8,
     pub background_token: u8,
+    /// 0 a column, 1 a row, [`ROW_WRAP`] a row that goes on to further lines.
     pub direction: u8,
     pub overflow: u8,
     pub fill: bool,
     pub grow: bool,
+    /// In a row without room for its children's own widths this one gives way.
+    pub shrink: bool,
     /// Inherited horizontal text placement: 0 left, 1 center, 2 right.
     pub text_align: u8,
     /// Index into `Document::decorations`, or NO_DECORATION.
     pub decoration: u8,
+    /// What still has to follow the level of [`text_size`]; zero in a bound view.
+    pub follow: u8,
 }
 impl Style {
     pub const DEFAULT: Self = Self {
@@ -273,11 +286,13 @@ impl Style {
         overflow: 0,
         fill: false,
         grow: false,
+        shrink: false,
         text_align: 0,
         decoration: NO_DECORATION,
+        follow: 0,
     };
     pub fn valid(self) -> bool {
-        ((-100..=4096).contains(&self.width) || self.width == i16::MAX)
+        ((-100..=4096).contains(&self.width) || self.width >= FIT_WIDTH)
             && (self.height <= 4096 || self.height == u16::MAX)
             && self.padding <= 256
             && self.gap <= 256
@@ -285,9 +300,10 @@ impl Style {
             && self.color <= 0xffffff
             && self.color_token <= theme::TOKEN_COUNT
             && self.background_token <= theme::TOKEN_COUNT
-            && self.direction <= 1
+            && self.direction <= ROW_WRAP
             && self.overflow <= 2
             && self.text_align <= 2
+            && self.follow <= text_size::LENGTHS | text_size::TEXT
     }
 }
 
@@ -298,7 +314,8 @@ pub struct Decoration {
     /// Uniform corner radius in pixels; painting clamps it to half the
     /// shorter side, so a large radius produces a pill or circle.
     pub radius: u8,
-    /// Border width in pixels (0..=16), on the sides named in `border_sides`.
+    /// Border width in pixels, on the sides named in `border_sides`: up to 16 in
+    /// a style, up to [`Decoration::MAX_BORDER`] beside larger text.
     pub border_width: u8,
     /// Bit 0 top, 1 right, 2 bottom, 3 left.
     pub border_sides: u8,
@@ -324,8 +341,11 @@ pub struct Decoration {
     /// [`HOST_IMAGE`] + `i` the host's `i`-th image set, centred. A reference
     /// keeps the decoration in its 16 bytes.
     pub background_image: u8,
+    /// It still has to follow the level of [`text_size`]; false in a bound view.
+    pub follows: bool,
 }
 impl Decoration {
+    pub const MAX_BORDER: u8 = 32;
     /// The UI typeface has one weight. A heavier one is the same glyph struck
     /// twice, a pixel apart, as browsers do for a face without a bold.
     pub const SEMIBOLD: u8 = 4;
@@ -344,9 +364,10 @@ impl Decoration {
         border_token: 0,
         outline_none: false,
         background_image: 0,
+        follows: false,
     };
     pub fn valid(self) -> bool {
-        self.border_width <= 16
+        self.border_width <= Self::MAX_BORDER
             && self.border_sides <= 15
             && (self.border_width == 0) == (self.border_sides == 0)
             && self.vertical_align & !Self::SEMIBOLD <= 2
@@ -393,8 +414,8 @@ pub struct Node {
     pub text_start: u16,
     pub text_len: u16,
     pub bindings: [u32; 6],
-    /// Percent value, the configuration index for Kind::VirtualList, or the
-    /// anchor's x for Kind::Popup.
+    /// Percent value, the configuration index for Kind::VirtualList, the
+    /// anchor's x for Kind::Popup, or [`CHART_WITHOUT_AXES`] for Kind::Chart.
     pub value: u16,
     pub series_start: u16,
     pub series_len: u16,
@@ -449,6 +470,31 @@ impl Node {
         state_styles: [NO_STATE_STYLE; 14],
         inherited: [0; 16],
     };
+}
+
+/// `Style::direction` of a row with `flex-wrap: wrap`: a child without room
+/// beside the ones before it starts the next line.
+pub const ROW_WRAP: u8 = 2;
+/// `Style::width` of `width: fit-content`: as wide as the node's content, at
+/// most as its parent.
+pub const FIT_WIDTH: i16 = i16::MAX - 1;
+
+/// Values of a `ui-ring` or `ui-value-bar` that shows work without a measure:
+/// this one and the next 9999, by how far its moving part has got.
+const BUSY: u16 = 10_002;
+/// The value of a ring or bar that shows work without a measure; `turn` is the
+/// place of its moving part in ten-thousandths of a round. The application
+/// moves it on with each frame.
+pub const fn busy(turn: u16) -> u16 {
+    BUSY + turn % 10_000
+}
+/// The turn in a value made by [`busy`], or None for any other value.
+pub const fn busy_turn(value: u16) -> Option<u16> {
+    if value >= BUSY && value < BUSY + 10_000 {
+        Some(value - BUSY)
+    } else {
+        None
+    }
 }
 
 /// Timestamp in milliseconds relative to a measurement epoch. 10001 is missing.
@@ -557,7 +603,9 @@ impl Document {
                 || !style_valid(&n.style)
                 || !style_valid(&n.narrow)
                 || n.breakpoint > 4096
-                || n.value > 10001
+                || (n.value > 10001
+                    && !(busy_turn(n.value).is_some()
+                        && matches!(n.kind, Kind::Ring | Kind::ValueBar)))
                 || (n.scroll_y > 1_048_576 && n.kind != Kind::TextArea)
                 || n.state_styles.iter().any(|index| {
                     *index != NO_STATE_STYLE && usize::from(*index) >= self.state_style_len as usize
@@ -847,6 +895,7 @@ impl Document {
                 }
             }
         }
+        text_size::apply(next);
         next.validate()?;
         Ok(())
     }

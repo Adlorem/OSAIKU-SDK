@@ -41,8 +41,9 @@ impl ImageSet {
     }
 }
 
-/// The default `Painter::image`: one `fill_alpha` per row run of equal pixels
-/// inside `at` and `clip`; transparent pixels are skipped.
+/// The default `Painter::image`: one `fill_alpha` per run of equal pixels in a
+/// row, or in several rows alike, inside `at` and `clip`; transparent pixels are
+/// skipped.
 /// Also usable by GPU painters for private mutable images that must bypass
 /// persistent texture caches. The painter retains only bounded drawing work.
 pub fn runs<P: crate::paint::Painter + ?Sized>(
@@ -91,8 +92,21 @@ fn fill_runs<P: crate::paint::Painter + ?Sized>(
     // A mask compares alpha alone: colour differences inside it do not split runs.
     let key = |pixel: u32| if tint.is_some() { pixel >> 24 } else { pixel };
     let area = at.intersect(clip);
-    for y in area.y..area.bottom() {
+    let mut y = area.y;
+    while y < area.bottom() {
         let row = (y - at.y) as u32;
+        // Rows that look the same become one taller rectangle. A GPU painter
+        // sends each of them as a command of its own.
+        let alike = |other: i32| {
+            (area.x..area.right()).all(|x| {
+                let column = (x - at.x) as u32;
+                key(image.pixel(column, row)) == key(image.pixel(column, (other - at.y) as u32))
+            })
+        };
+        let mut below = y + 1;
+        while below < area.bottom() && alike(below) {
+            below += 1;
+        }
         let mut x = area.x;
         while x < area.right() {
             let pixel = image.pixel((x - at.x) as u32, row);
@@ -110,7 +124,7 @@ fn fill_runs<P: crate::paint::Painter + ?Sized>(
                         x,
                         y,
                         width: (end - x) as u32,
-                        height: 1,
+                        height: (below - y) as u32,
                     },
                     color,
                     alpha,
@@ -119,5 +133,6 @@ fn fill_runs<P: crate::paint::Painter + ?Sized>(
             }
             x = end;
         }
+        y = below;
     }
 }
