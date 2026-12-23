@@ -190,6 +190,35 @@ pub fn exchange_with(
     }
     Ok(reply)
 }
+/// The longest `exchange_patiently` waits for one request, in microseconds.
+pub const PATIENCE: u64 = 2_000_000;
+/// Repeat a request while the storage is busy with somebody else's. `pause`
+/// sleeps for so many microseconds. `BUSY` comes back only after `PATIENCE`:
+/// a store without room for more answers the same.
+pub fn exchange_patiently_with(
+    request: &Request,
+    mut send: impl FnMut(&Request) -> Result<Reply, isize>,
+    mut pause: impl FnMut(u64),
+) -> Result<Reply, isize> {
+    let (mut waited, mut step) = (0, 1_000);
+    loop {
+        let reply = send(request)?;
+        if reply.status != crate::packages::status::BUSY || waited >= PATIENCE {
+            return Ok(reply);
+        }
+        pause(step);
+        waited += step;
+        step = (2 * step).min(64_000);
+    }
+}
+/// `exchange` that waits for its turn. A file of many blocks needs this: the
+/// storage may be busy at any of them. Blocks only the calling thread.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub fn exchange_patiently(request: &Request) -> Result<Reply, isize> {
+    exchange_patiently_with(request, exchange, |us| {
+        crate::desktop::thread_sleep(us);
+    })
+}
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub fn exchange(request: &Request) -> Result<Reply, isize> {
     exchange_with(request, |request, reply| {

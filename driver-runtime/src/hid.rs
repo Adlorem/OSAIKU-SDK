@@ -39,15 +39,34 @@ pub struct Pointer {
     pub dx: i16,
     pub dy: i16,
     pub buttons: u8,
+    /// Steps of the wheel, positive away from the person.
+    pub wheel: i8,
 }
+/// USB mouse READY advertises this value. Request it in HID_READ for the
+/// wheel byte. Version zero is the original three-byte boot report.
+pub const MOUSE_WHEEL_READ: u64 = 1;
+
+/// Decode exactly the format requested, also when a new driver runs on an
+/// older system whose READY reply has value zero.
+pub fn mouse_report(version: u64, bytes: &[u8]) -> Option<Pointer> {
+    match (version, bytes) {
+        (0, &[buttons, x, y]) => mouse(&[buttons, x, y, 0]),
+        (MOUSE_WHEEL_READ, bytes) => mouse(bytes),
+        _ => None,
+    }
+}
+
+/// The boot report and the byte after it, where mice with a wheel report it;
+/// the system passes zero for a mouse that sends no such byte.
 pub fn mouse(bytes: &[u8]) -> Option<Pointer> {
-    if bytes.len() != 3 {
+    if bytes.len() != 4 {
         return None;
     }
     Some(Pointer {
         dx: bytes[1] as i8 as i16,
         dy: bytes[2] as i8 as i16,
         buttons: bytes[0] & 7,
+        wheel: bytes[3] as i8,
     })
 }
 pub struct Decoder {

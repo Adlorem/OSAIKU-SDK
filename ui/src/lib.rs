@@ -8,9 +8,11 @@
 extern crate alloc;
 pub mod appearance;
 pub mod catalog;
+pub mod color_field;
 #[cfg(feature = "compiler")]
 pub mod compiler;
 pub mod context;
+pub mod curve_editor;
 pub mod decoration;
 pub mod editing;
 pub mod font;
@@ -23,6 +25,7 @@ pub mod menu;
 pub mod notice;
 pub mod package_icon;
 pub mod paint;
+mod pixel_control;
 pub mod raster;
 pub mod report;
 pub mod ring;
@@ -237,7 +240,11 @@ pub mod state {
     pub const FOCUSED: u8 = 8;
     /// Opt in to passive pointer tracking on an actionable image.
     pub const TRACK_POINTER: u8 = 16;
-    pub const ALL: u8 = 15 | TRACK_POINTER;
+    /// Capture the primary button until release or cancellation.
+    pub const DRAG_POINTER: u8 = 32;
+    /// Take the keys no other control wants, and pointer modifiers.
+    pub const KEY_INPUT: u8 = 64;
+    pub const ALL: u8 = 15 | TRACK_POINTER | DRAG_POINTER | KEY_INPUT;
 }
 
 /// Percent widths are encoded as negative percentages; i16::MAX is auto and
@@ -599,7 +606,9 @@ impl Document {
                 || self.nodes[..i].iter().any(|p| p.id == n.id)
                 || !n.role.matches(n.kind)
                 || n.state & !state::ALL != 0
-                || (n.state & state::TRACK_POINTER != 0 && (n.kind != Kind::Icon || n.action == 0))
+                || (n.state & (state::TRACK_POINTER | state::DRAG_POINTER | state::KEY_INPUT) != 0
+                    && (n.kind != Kind::Icon || n.action == 0))
+                || (n.state & state::DRAG_POINTER != 0 && n.text_len == 0)
                 || !style_valid(&n.style)
                 || !style_valid(&n.narrow)
                 || n.breakpoint > 4096

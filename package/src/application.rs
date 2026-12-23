@@ -52,7 +52,19 @@ pub mod permission {
     pub const GPU_RENDER: u64 = 16;
     /// Aggregate volume usage and NVMe identification/health; no file or device access.
     pub const DISK_INFO_READ: u64 = 32;
-    pub const KNOWN: u64 = 63;
+    /// Change the time zone or set the clock. Reading it needs no right.
+    pub const DATE_TIME_WRITE: u64 = 64;
+    /// With SELECTED_FILE_READ: also the other pictures in the folder of a
+    /// picture the person chose, one at a time (`picker::BESIDE`).
+    pub const FOLDER_PICTURES_READ: u64 = 128;
+    pub const KNOWN: u64 = SELECTED_FILE_READ
+        | SELECTED_FILE_WRITE
+        | DESKTOP_APPEARANCE_WRITE
+        | SYSTEM_METRICS_READ
+        | GPU_RENDER
+        | DISK_INFO_READ
+        | DATE_TIME_WRITE
+        | FOLDER_PICTURES_READ;
 }
 
 #[derive(Clone, Copy, Debug)]

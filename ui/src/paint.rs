@@ -803,6 +803,8 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                         } else {
                             painter.image(at, image, p.clip);
                         }
+                    } else if set.is_some_and(|set| set.images.is_empty()) {
+                        // The application has not drawn it yet.
                     } else if let Some(mask) = self
                         .text_of(i)
                         .strip_prefix("mask8:")

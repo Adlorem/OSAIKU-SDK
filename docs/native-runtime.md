@@ -73,6 +73,12 @@ in the process image, avoiding Document-sized temporaries on the default 16 KiB
 [initial stack](application-packages.md#initial-thread-stack). Do not submit its output after an error. This decodes a compiled binary,
 not markup, during view updates; markup compilation runs only at build time.
 
+`theme(theme, accent)` is called with the window's palette and the desktop's
+accent before each frame the runtime offers to render. The default does
+nothing. Applications that paint their own images, such as icons, palettes or
+the ground around a picture, use it to match the controls the host draws.
+`WindowState::theme` is not updated for them.
+
 ## Following the system language
 
 A native window built with this SDK follows the taskbar language on OSAIKU generation 2026120810 and later. The hosted loop reads the selection before calling `WindowApplication::launched` and before preparing each requested frame. `osaiku_runtime::language::current()` reads the cached tag. `WindowApplication::language_changed(tag)` runs before drawing when the selection differs from the preceding window language. Applications that cache translated strings can rebuild them there. A custom event loop calls `osaiku_runtime::language::refresh()` before preparing its own frame. Idle windows need no timer for language changes.
@@ -293,6 +299,24 @@ System Manager is the first consumer: its single admitted session is an
 separate count. It detaches/retire-scrubs before RELEASE and creates a released
 teardown receipt only after the successful kernel reply. Other app adapters
 retain their existing mapping ownership for incremental migration.
+
+## Large private memory
+
+`window_buffer::PrivateBytes` belongs to the window thread and shares one
+address window with surfaces. Applications that keep large documents in a
+worker thread use `private_memory::PrivateMemory` instead: `new(bytes)` maps
+zeroed, writable pages in the process's own address range, from any thread, and
+dropping the value unmaps them. Every page is charged to the signed
+`memory_bytes` budget when it is mapped, so a request beyond the budget fails
+with an error and leaves nothing behind. `bytes()` and `bytes_mut()` give the
+whole mapping, rounded up to whole pages.
+
+Use `image_buffer::ImageBuffer` for encoded pictures, decoder scratch space and
+pixel planes. `new(len)` accepts 1 through `ImageBuffer::MAX_BYTES` (256 MiB)
+and returns `None` if allocation fails. `bytes()`, `words()` and `pixels()`
+borrow the same storage as bytes, whole native-endian u16s and whole u32s.
+Each view has a mutable counterpart. `truncate(len)` shortens every view
+without copying. No view includes page padding.
 
 ## Window metadata and event identity
 

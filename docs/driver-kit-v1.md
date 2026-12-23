@@ -224,21 +224,31 @@ slot teardown; the client receives only copied reports. It cannot register a
 source, choose another interface, select focus, interpret text or access a
 framebuffer. The manager's status-only clients do not inherit HID operations.
 
-After HELLO/READY, HID_READ (13) requires zero sequence/offset/length/value. An
-empty queue returns sequence zero; otherwise it returns a one-use sequence and
-an 8-byte keyboard or 3-byte mouse report. A malformed report is represented by
-zero length. Only one receipt can be outstanding per endpoint. HID_INPUT (14)
-consumes that receipt with the same scope/release/endpoint and zero offset:
+After HELLO/READY, HID_READ (13) requires zero sequence, offset and length.
+Value zero requests an 8-byte keyboard or 3-byte mouse report. A USB mouse
+driver can request a fourth byte by copying the READY reply's value
+`hid::MOUSE_WHEEL_READ` (1) into HID_READ. The fourth byte is the signed
+wheel displacement, zero when the device sent only three bytes. Older hosts
+return zero in READY. Use `hid::mouse_report` with the requested version.
 
-* Mouse: value=0, length=6; little-endian i16 dx/dy (-128..127), three button bits,
-  and a zero reserved byte. Malformed/lost input: value=1, length=0.
+An empty queue returns sequence zero. Each queued report has a one-use
+sequence and a malformed report has zero length. Only one receipt can be
+outstanding per endpoint. HID_INPUT (14) consumes that receipt with the same
+scope, release and endpoint and zero offset.
+
+* Mouse input uses value=0 and length=6. Two little-endian i16 values hold
+  dx/dy (-128..127), followed by three button bits in one byte and a signed
+  wheel byte (positive away from the user). Use zero for the wheel in the
+  original format. For malformed or lost input use value=1 and length=0.
 * Keyboard: value=0, length=40; twenty little-endian physical `hid::Poll` values.
   Zero means no event, 1 ignored, 2 source lost, otherwise 0x4000 plus usage in
   the low byte and 0x8000 for pressed. All other bits are rejected. The shared
   consumer applies layout, modifiers, repeat and routing; the package emits no text.
 
-The owner queue has 32 copied reports. Overflow revokes delivery and releases
-source state; old receipts cannot cross detach, restart or version replacement.
+The mouse queue holds 32 reports. When full it merges adjacent reports with
+the same buttons, adding their movements and wheel steps. The keyboard queue
+holds 256 reports. If no room can be made, overflow revokes delivery and releases
+source state. Old receipts cannot cross detach, restart or version replacement.
 Selected interfaces use exactly one decoder. Boot fallback is withdrawn before
 package launch and remains withdrawn on process failure, until a bounded retry
 or explicit protected deactivation. Detach never resets the shared controller.
@@ -258,11 +268,11 @@ rechecked before start and confirmation. The installed image pin is released
 only after process retirement. Unrelated HID interfaces keep running during a
 package update; policy changes revoke affected runtime authority before restart.
 
-The shipped decoder handles Boot Protocol only: mouse three buttons/relative
-X/Y, keyboard eight modifiers and six deduplicated usages. The keyboard ignores
+The shipped decoder handles three mouse buttons, relative X/Y, the optional
+wheel byte, eight keyboard modifiers and six deduplicated usages. The keyboard ignores
 OEM byte 1 as required by HID 1.11 B.1/F.4. Rollover/error releases the source and
 requires a neutral report. Existing layout limitations and lack of LED output
-are preserved; full report-descriptor parsing, NKRO and mouse wheels are outside
+are preserved. Full report-descriptor parsing and NKRO are outside
 this profile. Independent sample packages live in the OS's `drivers/usb-*`
 directories, and compile outside the OS checkout with only Driver Kit dependencies.
 

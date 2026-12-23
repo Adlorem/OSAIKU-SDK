@@ -3,11 +3,24 @@ fn event(usage: u8, pressed: bool) -> Poll {
     Poll::Event(KeyEvent { usage, pressed })
 }
 #[test]
-fn mouse_exact_boot_report_signed_bounds_and_buttons() {
+fn mouse_exact_report_signed_bounds_buttons_and_wheel() {
     assert!(hid::mouse(&[]).is_none());
-    assert!(hid::mouse(&[0; 4]).is_none());
-    let p = hid::mouse(&[255, 128, 127]).unwrap();
-    assert_eq!((p.dx, p.dy, p.buttons), (-128, 127, 7));
+    assert!(hid::mouse(&[0; 3]).is_none());
+    assert!(hid::mouse(&[0; 5]).is_none());
+    let p = hid::mouse(&[255, 128, 127, 255]).unwrap();
+    assert_eq!((p.dx, p.dy, p.buttons, p.wheel), (-128, 127, 7, -1));
+}
+#[test]
+fn mouse_reads_only_the_requested_report_format() {
+    let boot = [5, 0xff, 127];
+    let wheel = [5, 0xff, 127, 0x80];
+    let old = hid::mouse_report(0, &boot).unwrap();
+    assert_eq!((old.buttons, old.dx, old.dy, old.wheel), (5, -1, 127, 0));
+    let new = hid::mouse_report(hid::MOUSE_WHEEL_READ, &wheel).unwrap();
+    assert_eq!(new, hid::Pointer { wheel: -128, ..old });
+    assert_eq!(hid::mouse_report(0, &wheel), None);
+    assert_eq!(hid::mouse_report(hid::MOUSE_WHEEL_READ, &boot), None);
+    assert_eq!(hid::mouse_report(2, &wheel), None);
 }
 #[test]
 fn keyboard_diff_modifiers_duplicates_release_and_no_repeat() {

@@ -280,8 +280,10 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
             }
             attrs.push(attr.into());
             p.ws();
-            let value = if matches!(attr, "hidden" | "disabled" | "track-pointer")
-                && !p.rest().starts_with('=')
+            let value = if matches!(
+                attr,
+                "hidden" | "disabled" | "track-pointer" | "drag-pointer" | "key-input"
+            ) && !p.rest().starts_with('=')
             {
                 String::new()
             } else {
@@ -291,6 +293,8 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
             };
             match attr {
                 "track-pointer" if kind == Kind::Icon => n.state |= state::TRACK_POINTER,
+                "drag-pointer" if kind == Kind::Icon => n.state |= state::DRAG_POINTER,
+                "key-input" if kind == Kind::Icon => n.state |= state::KEY_INPUT,
                 "src" if kind == Kind::Icon => {
                     if value.is_empty()
                         || value.len() > 64
@@ -367,6 +371,12 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
         }
         if n.state & state::TRACK_POINTER != 0 && (src.is_none() || n.action == 0) {
             return Err(p.error("track-pointer requires an image with src and action"));
+        }
+        if n.state & state::DRAG_POINTER != 0 && (src.is_none() || n.action == 0) {
+            return Err(p.error("drag-pointer requires an image with src and action"));
+        }
+        if n.state & state::KEY_INPUT != 0 && (src.is_none() || n.action == 0) {
+            return Err(p.error("key-input requires an image with src and action"));
         }
         if n.id == 0 {
             return Err(p.error("every element requires a stable id"));

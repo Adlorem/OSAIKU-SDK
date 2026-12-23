@@ -27,8 +27,30 @@ pub const NAME: u64 = 10;
 /// Size of the selected file revision. A successful reply holds its u64
 /// byte length in little-endian order and requires the same scope as READ.
 pub const SIZE: u64 = 11;
+/// A picture beside the file of a live READ scope: in its folder, in the order
+/// Files lists it. `offset` is one of `beside`. The answer is a READ scope of its
+/// own for that picture, or the same token where the folder ends, and 16 bytes:
+/// the number of that picture from one, and how many there are (u64,
+/// little-endian). Needs `permission::FOLDER_PICTURES_READ`.
+pub const BESIDE: u64 = 12;
+pub mod beside {
+    pub const HERE: u64 = 0;
+    pub const NEXT: u64 = 1;
+    pub const PREVIOUS: u64 = 2;
+}
+/// The names that BESIDE takes for pictures, by their endings.
+pub fn picture(name: &[u8]) -> bool {
+    const ENDINGS: [&[u8]; 9] = [
+        b"jpg", b"jpeg", b"jfif", b"png", b"bmp", b"gif", b"webp", b"tif", b"tiff",
+    ];
+    let ending = name.rsplit(|b| *b == b'.').next().unwrap_or(&[]);
+    ending.len() < name.len() && ENDINGS.iter().any(|e| ending.eq_ignore_ascii_case(e))
+}
 pub const CAPACITY: usize = 4096;
-pub const MAX_REPLACE: u64 = 16 * 1024 * 1024;
+/// Large enough for a layered picture. The parts go straight to the volume, so
+/// only its free space matters to the host, and the writer has to hold the
+/// file: applications with less memory set a lower limit of their own.
+pub const MAX_REPLACE: u64 = 256 * 1024 * 1024;
 /// Authenticated host delivery of the selected file. A native editor with
 /// selected-file WRITE permission can also save through this scope.
 /// Receiving these bytes from another app never authorizes an open.
@@ -152,6 +174,13 @@ impl Request {
                         && self.length == 0
                         && self.bytes == [0; CAPACITY]
                 }
+                BESIDE => {
+                    self.token != 0
+                        && self.rights == 0
+                        && self.offset <= beside::PREVIOUS
+                        && self.length == 0
+                        && self.bytes == [0; CAPACITY]
+                }
                 READ => {
                     self.token != 0
                         && self.rights == 0
@@ -203,18 +232,23 @@ impl Reply {
         bytes: [0; CAPACITY],
     };
     pub fn valid_for(&self, r: &Request) -> bool {
+        let moved = r.operation == BESIDE && self.status == 0;
         r.canonical()
             && self.version == r.version
             && self.sequence == r.sequence
             && self.status <= 6
-            && (matches!(r.operation, OPEN | CREATE) || self.token == r.token)
+            && (matches!(r.operation, OPEN | CREATE)
+                || self.token == r.token
+                || (moved && self.token != 0))
             && self.length <= CAPACITY as u64
             && self.bytes[self.length as usize..].iter().all(|b| *b == 0)
             && (self.status == 0 || self.length == 0)
             && ((r.operation == READ && self.length <= r.length)
                 || (r.operation == NAME && self.length <= 64)
                 || (r.operation == SIZE && self.status == 0 && self.length == 8)
-                || (self.length == 0 && (r.operation != SIZE || self.status != 0)))
+                || (moved && self.length == 16)
+                || (self.length == 0
+                    && (!matches!(r.operation, SIZE | BESIDE) || self.status != 0)))
     }
 }
 /// Borrowed wire workspace for small-stack native applications. No payload
@@ -305,6 +339,40 @@ mod tests {
         part.length = 3;
         part.token = 0;
         assert!(!part.canonical());
+    }
+    #[test]
+    fn a_neighbour_has_a_token_of_its_own_and_a_place() {
+        let mut r = request(BESIDE);
+        for way in [beside::HERE, beside::NEXT, beside::PREVIOUS] {
+            r.offset = way;
+            assert!(r.canonical());
+        }
+        let mut reply = Box::new(Reply::EMPTY);
+        reply.sequence = r.sequence;
+        reply.length = 16;
+        for token in [r.token, r.token + 1] {
+            reply.token = token;
+            assert!(reply.valid_for(&r));
+            assert_eq!(reply.valid_for(&request(NAME)), token == r.token);
+        }
+        reply.length = 0;
+        assert!(!reply.valid_for(&r), "a place is part of the answer");
+        // A refusal names the scope that was asked about, and no place.
+        reply.status = 3;
+        assert!(!reply.valid_for(&r));
+        reply.token = r.token;
+        assert!(reply.valid_for(&r));
+        r.offset = beside::PREVIOUS + 1;
+        assert!(!r.canonical());
+    }
+    #[test]
+    fn pictures_are_known_by_their_endings() {
+        for name in ["a.jpg", "A.JPEG", "b.c.png", "d.tiff", "e.WebP", ".gif"] {
+            assert!(picture(name.as_bytes()), "{name}");
+        }
+        for name in ["", "jpg", "a.txt", "a.jpg.txt", "a.jpg ", "a."] {
+            assert!(!picture(name.as_bytes()), "{name}");
+        }
     }
     #[test]
     fn a_name_reply_carries_at_most_a_name() {

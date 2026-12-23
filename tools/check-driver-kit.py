@@ -14,8 +14,8 @@ import subprocess
 import tempfile
 
 
-def validate_packages(packages, root):
-    local = {'driver-kit-client', 'osaiku-driver-runtime', 'osaiku-driver-protocol',
+def validate_packages(packages, root, client='driver-kit-client'):
+    local = {client, 'osaiku-driver-runtime', 'osaiku-driver-protocol',
              'osaiku-network-protocol', 'osaiku-wifi-protocol'}
     # Credential zeroization is a pinned public dependency, not a private OS
     # path. Do not turn this into permission for arbitrary registry/Git crates.

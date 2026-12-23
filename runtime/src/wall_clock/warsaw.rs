@@ -84,33 +84,10 @@ const HISTORY: &[(i64, i16)] = &[
     (811904400, 60),
 ];
 
+/// 1996, when the rule of today began.
+pub(super) const END: i64 = 820_454_400;
 pub(super) fn offset_minutes(utc: i64) -> i16 {
-    if utc < 820_454_400 {
-        // 1996-01-01 UTC
-        return HISTORY[..HISTORY.partition_point(|&(start, _)| start <= utc)]
-            .last()
-            .map_or(84, |&(_, minutes)| minutes);
-    }
-    let days = utc.div_euclid(86400);
-    let (_, month, day) = super::calendar(days);
-    let summer = match month {
-        4..=9 => true,
-        3 | 10 => {
-            let last = days + 31 - i64::from(day);
-            // 1970-01-01 was Thursday. EU transitions occur at 01:00 UTC.
-            let sunday = last - (last + 4).rem_euclid(7);
-            let after = (days, utc.rem_euclid(86400)) >= (sunday, 3600);
-            if month == 3 {
-                after
-            } else {
-                !after
-            }
-        }
-        _ => false,
-    };
-    if summer {
-        120
-    } else {
-        60
-    }
+    HISTORY[..HISTORY.partition_point(|&(start, _)| start <= utc)]
+        .last()
+        .map_or(84, |&(_, minutes)| minutes)
 }

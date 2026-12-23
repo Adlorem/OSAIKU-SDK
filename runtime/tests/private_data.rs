@@ -157,3 +157,50 @@ fn segmented_replacement_checks_boundaries_and_discards_failed_prefix() {
     r.offset -= 1;
     assert!(!r.canonical());
 }
+
+#[test]
+fn a_busy_storage_is_asked_again_but_not_forever() {
+    let answer = |r: &Request, status| {
+        Ok(Reply {
+            sequence: r.sequence,
+            status,
+            ..Reply::EMPTY
+        })
+    };
+    // Every block of a large file finds the storage busy twice.
+    let bytes = vec![5; 3 * CAPACITY];
+    let (mut asked, mut slept, mut kept) = (0, 0, 0);
+    let done = replace_with(7, b"cache", &bytes, |r| {
+        exchange_patiently_with(
+            r,
+            |r| {
+                asked += 1;
+                let busy = asked % 3 != 0;
+                kept += if busy { 0 } else { r.length as usize };
+                answer(r, if busy { status::BUSY } else { status::OK })
+            },
+            |us| slept += us,
+        )
+    });
+    assert_eq!((done, asked, kept), (Ok(()), 9, bytes.len()));
+    assert_eq!(slept, 3 * (1_000 + 2_000));
+
+    let (mut asked, mut slept) = (0, 0);
+    let last = exchange_patiently_with(
+        &read(),
+        |r| {
+            asked += 1;
+            answer(r, status::BUSY)
+        },
+        |us| slept += us,
+    );
+    assert_eq!(last.unwrap().status, status::BUSY);
+    assert!((PATIENCE..PATIENCE + 64_000).contains(&slept) && asked < 50);
+    // Other answers and errors come back at once.
+    let denied = exchange_patiently_with(&read(), |r| answer(r, status::DENIED), |_| panic!());
+    assert_eq!(denied.unwrap().status, status::DENIED);
+    assert_eq!(
+        exchange_patiently_with(&read(), |_| Err(-5), |_| panic!()),
+        Err(-5)
+    );
+}

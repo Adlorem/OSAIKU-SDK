@@ -18,6 +18,66 @@ capture the pointer or require repaint. Ordinary images keep the press and
 release contract. This optional state bit requires a host with image tracking
 support. Older hosts reject a document containing the new bit.
 
+An image can independently opt in to primary-button dragging.
+
+```html
+<ui-icon id="drawing" src="bitmap" action="paint" track-pointer drag-pointer></ui-icon>
+```
+
+The boolean attribute `drag-pointer` requires both `src` and `action`.
+The press starts capture on the image. Handle `IMAGE_PRESS` (12), then
+`IMAGE_DRAG` (17) for changed positions while held, and `IMAGE_RELEASE` (13)
+for the final position, even if it matches the last motion. Read each position
+with `Event::image_position()`. The origin is the top left of the current
+content box. Outside the image, coordinates clamp to the nearest visible
+content pixel. Crossing other controls leaves the drag on the original image.
+Draw between successive positions because consecutive motions can coalesce.
+At queue capacity, the terminal event may replace its own trailing motion.
+
+`IMAGE_CANCEL` (18) ends a drag without a position or a release. Drop any
+unfinished gesture when the window loses capture. A host calls
+`Pointer::cancel_event` for focus loss or interrupted capture, and forwards
+the result to the original action if it is still live. The window incarnation,
+element, action and drag flag must still match on each update. A removed,
+hidden, disabled or replaced target cannot receive a final event. Clear local
+gesture state when removing it, changing windows or starting a new press.
+Passive `track-pointer` events resume on uncaptured motion. A host predating
+`state::DRAG_POINTER` rejects documents carrying that flag.
+
+An image that takes the keyboard, such as a drawing surface or a game, opts in
+with the boolean attribute `key-input`. It requires both `src` and `action`.
+
+```html
+<ui-icon id="canvas" src="picture" action="canvas" drag-pointer key-input></ui-icon>
+```
+
+Keys reach it only after text fields, open menus, focused controls and declared
+commands had their turn, so the keyboard works as before everywhere else. The
+window receives `KEY` (19) events for the image's action. Decode the value with
+`keys::Press::decode`: a typed character, `Chord(c)` for Ctrl with a character
+that is no platform command (Shift shows in the case of `c`), an arrow or
+Home/End/Delete as a `text_area::edit` value, a platform command nothing
+declared, Enter, Escape, Backspace, Page Up and Page Down. There are no key
+releases. In a view with such an image the pointer events of every image also
+carry the modifiers that were held, so a list drawn beside it can take Ctrl and
+Shift: `Event::modifiers()` returns `keys::SHIFT`, `CONTROL` and `ALT`. It is
+zero in every other view. A host predating `state::KEY_INPUT` rejects documents
+carrying that flag, and `Key::Chord` is only sent by hosts that know it.
+
+Two controls draw into application-owned ARGB images with `drag-pointer`.
+Both use `size = (width, height)` and `position = (x, y)` in image pixels.
+Call `render(pixels, size, …)` to paint, `hit(size, position, …)` on press
+and `value(size, position, …)` while dragging. A short buffer or an
+overflowing area leaves the pixels untouched.
+
+- `color_field` shows saturation, brightness and hue. Pass `Hsv` to `render`.
+  Keep the `Part` returned by `hit` until release. Use
+  `value(size, position, part, hsv)` to preserve hue through grey and black.
+- `curve_editor` shows the application's tone curve, control points and an
+  optional histogram. `Colors` sets the palette. `hit(size, position, points)`
+  finds the nearest point within reach. `value(size, position)` returns the
+  input and output in 0..=255, measured from the bottom left.
+
 Use [`ui-tooltip`](tooltips.md) for help icons with delayed hover explanations
 and keyboard access. Hosted applications opt in with `tooltips() -> true`.
 
@@ -204,6 +264,11 @@ Shift+F3 `find-next`/`find-previous`, F5 `insert-date`, Ctrl+= or Ctrl++,
 Ctrl+- and Ctrl+0 `zoom-in`/`zoom-out`/`zoom-reset`), beside the existing
 Ctrl+S `save`, Ctrl+Shift+S `save-as` and Ctrl+O `open`. Ctrl+A is
 `edit::SELECT_ALL`; Ctrl+Shift with the arrows still resizes the window.
+
+A step of the mouse wheel over the focused window presses the control whose
+action is `wheel-up` (away from the person) or `wheel-down`, by the same rule and
+wherever in the window the pointer is; the application gets an ordinary
+`ACTIVATE`. A page without such a control ignores the wheel.
 
 Status bars use `.status-bar` with `.status-item` texts. Tabs of documents
 or devices are a `.tab-strip`, below; `.tab` is a plain underlined button.
@@ -535,7 +600,7 @@ ASCII letters, digits, `-`, `_`, `.`) becomes the icon's text, so the wire
 format is unchanged and a host without the image draws the square mark. An
 icon with `src` takes no other text.
 
-An icon with an `action` receives `input::IMAGE_PRESS` and
+By default, an icon with an `action` receives `input::IMAGE_PRESS` and
 `input::IMAGE_RELEASE` for a primary click. `Event::image_position()` returns
 the pixel coordinates within the icon's content box. A release must hit the
 same element and action in the same window incarnation. Dragging six pixels, cancelling
@@ -548,7 +613,9 @@ source, preferably SVG (each size drawn from the vector by resvg), else PNG
 `image::ImageSet { name, images }`, each `image::Image` straight ARGB with alpha
 in the top byte. The host passes its sets with `Scene::with_images`; painting
 picks the largest size that fits the icon's content box, centred. An unknown
-name, or a box smaller than every size, keeps the square mark.
+name, or a box smaller than every size, keeps the square mark. A set without
+images draws nothing: the application knows the name, but its picture is not
+ready yet.
 `Painter::image(at, image, clip)` receives exactly the image's size; its
 default emits one `fill_alpha` per run of equal pixels, rows alike together, skipping
 transparent ones, and a recipe planner may keep the image as one primitive and
@@ -580,7 +647,8 @@ the coverage of such sources.
 A set whose name starts with `picture-` (`image::PICTURE_PREFIX`) is a picture,
 such as a photo or a scene that another card has drawn. Its pixels replace what
 is behind them, and their alpha in the window's surface is 254
-(`image::PICTURE_ALPHA`). The compositor lets the desktop show through pixels
+(`image::PICTURE_ALPHA`). Their colours stop at 254 too, because the system
+refuses a frame with a channel above its pixel's alpha. The compositor lets the desktop show through pixels
 with the colour of the window's background. The mark keeps it from doing that
 with dark parts of a picture. A system that does not know the mark shows the
 picture as any other image.

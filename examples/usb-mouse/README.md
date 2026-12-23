@@ -1,8 +1,9 @@
 # Independent USB Boot mouse driver
 
 This is a runnable Driver Kit example, identity `example.driver-kit.usb-mouse`.
-It receives copied three-byte Boot Protocol reports and emits relative movement
-and three buttons. It has no private OS dependency, PCI access, DMA, UI or test
+It receives copied Boot Protocol reports and emits relative movement and
+three buttons. It requests a fourth byte for wheel steps when the host
+advertises support in READY. It has no private OS dependency, PCI access, DMA, UI or test
 entry point. All authority comes from the host's attachment-scoped handshake.
 
 From the SDK checkout, build outside both checkouts:
