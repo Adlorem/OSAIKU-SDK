@@ -486,34 +486,19 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                                 )
                             } else {
                                 let response = window.opened_reply(&command);
-                                let language = crate::language::refresh();
                                 retry = super::retry::FrameRetry::default();
-                                let value = State {
-                                    window,
-                                    language,
-                                    app: A::launched(&context),
-                                    current: osaiku_ui::Action::EMPTY.target,
-                                    previous: osaiku_ui::Action::EMPTY.target,
-                                    dirty: false,
-                                    model_changed: false,
-                                    visible: true,
-                                    next_observation: 0,
-                                    tooltip: osaiku_ui::tooltip::State::EMPTY,
-                                    tooltip_geometry: 0,
-                                };
                                 // SAFETY: private just-mapped page, no aliases; the handle
                                 // remains outside it and the SDK checks metadata before access.
-                                let page = unsafe {
-                                    SessionPage::adopt(
+                                session = Some(unsafe {
+                                    open_state(
+                                        window,
+                                        &context,
                                         &request,
                                         &mapping,
                                         result,
                                         u64::from(owner.process_id.0),
-                                        value,
                                     )
-                                }
-                                .unwrap_or_else(|_| process_exit(50));
-                                session = Some(page);
+                                });
                                 memory_id = id;
                                 response
                             }
@@ -680,6 +665,39 @@ fn release(mapping: ProcessSessionMemoryReceipt, cursor: &mut u64) {
         process_exit(51);
     }
     *cursor = id;
+}
+
+/// Build the window's state and move it into its page. The state may fill that
+/// page, so this has a stack frame of its own: in `run_impl` the copies would
+/// stay on the 16 KiB application stack below every call for good.
+///
+/// # Safety
+/// As for `SessionPage::adopt`: a private, just-mapped page without aliases.
+#[inline(never)]
+unsafe fn open_state<A: WindowApplication>(
+    window: WindowSession,
+    context: &crate::launch::Context,
+    request: &ProcessSessionMemoryRequest,
+    mapping: &ProcessSessionMemoryReceipt,
+    status: isize,
+    owner_pid: u64,
+) -> SessionPage<State<A>> {
+    let value = State {
+        window,
+        language: crate::language::refresh(),
+        app: A::launched(context),
+        current: osaiku_ui::Action::EMPTY.target,
+        previous: osaiku_ui::Action::EMPTY.target,
+        dirty: false,
+        model_changed: false,
+        visible: true,
+        next_observation: 0,
+        tooltip: osaiku_ui::tooltip::State::EMPTY,
+        tooltip_geometry: 0,
+    };
+    // SAFETY: the caller's.
+    unsafe { SessionPage::adopt(request, mapping, status, owner_pid, value) }
+        .unwrap_or_else(|_| process_exit(50))
 }
 
 fn checkpoint<A: WindowApplication>(session: &mut Option<SessionPage<State<A>>>) {

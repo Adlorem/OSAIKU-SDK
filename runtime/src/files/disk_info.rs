@@ -1,9 +1,110 @@
-//! Read-only snapshots returned to Disk Info through its live window.
+//! Read-only snapshots of the disks, returned to an application through its
+//! live window.
 use super::{status, FileReply, VERSION};
 
 pub const CATEGORIES: usize = crate::report::metadata::CATEGORIES;
 const SPACE_TAG: &[u8; 8] = b"OSASPC01";
 const HEALTH_TAG: &[u8; 8] = b"OSANVM01";
+const DISK_TAG: &[u8; 8] = b"OSADSK01";
+/// A disk's name: 40 characters in both the NVMe and the ATA identification.
+pub const NAME_BYTES: usize = 40;
+
+/// How a disk is attached.
+pub mod bus {
+    pub const NVME: u32 = 1;
+    pub const SATA: u32 = 2;
+    pub const USB: u32 = 3;
+    /// A memory card or memory soldered to the board.
+    pub const CARD: u32 = 4;
+    /// Any other controller, a RAID one among them.
+    pub const OTHER: u32 = 5;
+}
+/// What the system can do with a disk now.
+pub mod state {
+    /// It is there, but no driver reads it.
+    pub const NO_DRIVER: u8 = 0;
+    /// Its driver has not reported it yet, or lost it.
+    pub const NOT_READY: u8 = 1;
+    pub const READY: u8 = 2;
+}
+pub mod flag {
+    /// It holds the volume `DISK_SPACE` measures.
+    pub const SYSTEM: u8 = 1;
+    /// `DISK_HEALTH` answers for it.
+    pub const HEALTH: u8 = 2;
+    pub const READ_ONLY: u8 = 4;
+    pub const ALL: u8 = SYSTEM | HEALTH | READ_ONLY;
+}
+/// One physical disk of the computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Disk {
+    /// Where it is plugged in: the same number for as long as it stays there.
+    pub id: u64,
+    /// Bytes, or zero when nobody has told yet.
+    pub capacity: u64,
+    pub bus: u32,
+    pub state: u8,
+    pub flags: u8,
+    /// Text of the disk itself, padded with spaces or zeros.
+    pub name: [u8; NAME_BYTES],
+}
+impl Disk {
+    pub const EMPTY: Self = Self {
+        id: 0,
+        capacity: 0,
+        bus: 0,
+        state: 0,
+        flags: 0,
+        name: [0; NAME_BYTES],
+    };
+    /// The place as a number: bus, PCI function and the namespace or port.
+    pub const fn place(bus: u32, segment: u16, function: u16, unit: u32) -> u64 {
+        (bus as u64) << 56
+            | (segment as u64) << 40
+            | (function as u64) << 24
+            | (unit & 0xff_ffff) as u64
+    }
+    pub const fn has(&self, flag: u8) -> bool {
+        self.flags & flag != 0
+    }
+    /// The name without its padding, and only when it is plain text.
+    pub fn name(&self) -> Option<&str> {
+        let end = self.name.iter().rposition(|b| !matches!(b, 0 | b' '))? + 1;
+        let start = self.name.iter().position(|b| *b != b' ')?;
+        core::str::from_utf8(self.name.get(start..end)?)
+            .ok()
+            .filter(|s| s.bytes().all(|b| (32..127).contains(&b)))
+    }
+    pub fn write(&self, reply: &mut FileReply) {
+        let b = &mut reply.content;
+        b[..8].copy_from_slice(DISK_TAG);
+        b[8..16].copy_from_slice(&self.id.to_le_bytes());
+        b[16..24].copy_from_slice(&self.capacity.to_le_bytes());
+        b[24..28].copy_from_slice(&self.bus.to_le_bytes());
+        b[28..30].copy_from_slice(&[self.state, self.flags]);
+        b[30..30 + NAME_BYTES].copy_from_slice(&self.name);
+        reply.content_len = (30 + NAME_BYTES) as u64;
+    }
+    pub fn read(reply: &FileReply) -> Option<Self> {
+        if !body(reply, DISK_TAG, 30 + NAME_BYTES) {
+            return None;
+        }
+        let b = &reply.content;
+        let disk = Self {
+            id: u64::from_le_bytes(b[8..16].try_into().unwrap()),
+            capacity: u64::from_le_bytes(b[16..24].try_into().unwrap()),
+            bus: u32::from_le_bytes(b[24..28].try_into().unwrap()),
+            state: b[28],
+            flags: b[29],
+            name: b[30..30 + NAME_BYTES].try_into().unwrap(),
+        };
+        (disk.id != 0
+            && matches!(disk.bus, bus::NVME..=bus::OTHER)
+            && disk.state <= state::READY
+            && disk.flags & !flag::ALL == 0)
+            .then_some(disk)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Space {
@@ -187,6 +288,49 @@ mod tests {
             assert!(Space::read(&reply).is_none());
             reply.content_len -= 1;
             assert!(Health::read(&reply).is_none());
+        }
+    }
+    #[test]
+    fn a_disk_keeps_its_place_and_name_and_a_strange_record_is_refused() {
+        let mut name = [b' '; NAME_BYTES];
+        name[..7].copy_from_slice(b"  WD 10");
+        let disk = Disk {
+            id: Disk::place(bus::SATA, 0, 0x00fa, 3),
+            capacity: 1 << 40,
+            bus: bus::SATA,
+            state: state::NO_DRIVER,
+            flags: flag::READ_ONLY,
+            name,
+        };
+        let mut reply = FileReply {
+            status: status::OK,
+            ..FileReply::EMPTY
+        };
+        disk.write(&mut reply);
+        assert_eq!(Disk::read(&reply), Some(disk));
+        assert_eq!(disk.name(), Some("WD 10"));
+        assert!(Health::read(&reply).is_none());
+        for (at, value) in [(24, 0), (24, 6), (28, 3), (29, 8)] {
+            let mut strange = reply;
+            strange.content[at] = value;
+            assert_eq!(Disk::read(&strange), None);
+        }
+        assert_eq!(Disk::EMPTY.name(), None);
+        let odd = Disk {
+            name: [7; NAME_BYTES],
+            ..disk
+        };
+        assert_eq!(odd.name(), None);
+        // The same port of another controller, or another port, is another disk.
+        let places = [
+            Disk::place(bus::SATA, 0, 0x00fa, 3),
+            Disk::place(bus::SATA, 0, 0x00fa, 4),
+            Disk::place(bus::SATA, 0, 0x00fb, 3),
+            Disk::place(bus::SATA, 1, 0x00fa, 3),
+            Disk::place(bus::NVME, 0, 0x00fa, 3),
+        ];
+        for (i, a) in places.iter().enumerate() {
+            assert!(places[..i].iter().all(|b| a != b));
         }
     }
     #[test]

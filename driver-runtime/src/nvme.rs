@@ -10,20 +10,23 @@ pub const MAX_OUTSTANDING: usize = IO_QUEUE_ENTRIES as usize - 1;
 pub const MAX_TRANSFER_BYTES: usize = 4096;
 /// Private sequential I/O ceiling. General block requests retain their one-page
 /// envelope; bulk writes require a separately validated partition capability.
-/// 256 KiB (64 pages) still fits one unchained PRP list page; the controller's
-/// MDTS can lower it further.
-pub const MAX_IO_BYTES: usize = 256 * 1024;
-pub const MAX_READ_BYTES: usize = MAX_IO_BYTES;
+/// Reads may be larger than writes: a sequential reader gains from long
+/// commands, while a write batch stays within what one publication verifies.
+/// 1 MiB (256 pages) is the most whose PRP list fits half of the shared list
+/// page without chaining; the controller's MDTS can lower both further.
+pub const MAX_READ_BYTES: usize = 1024 * 1024;
+pub const MAX_WRITE_BYTES: usize = 256 * 1024;
 pub const READ_PAGES: usize = MAX_READ_BYTES / 4096;
-pub const DMA_PAGES: u64 = 4 + 2 * READ_PAGES as u64 + 1;
+pub const WRITE_PAGES: usize = MAX_WRITE_BYTES / 4096;
+pub const DMA_PAGES: u64 = 4 + (READ_PAGES + WRITE_PAGES) as u64 + 1;
 /// Four queues, separate read/write buffers, and a shared PRP-list page.
 /// Logical mapping indices remain stable and fit the DMA owner's seven slots.
 pub fn dma_region(index: usize) -> Result<(u64, u64), Error> {
     let (page, pages) = match index {
         0..=3 => (index, 1),
         4 => (4, READ_PAGES),
-        5 => (4 + READ_PAGES, READ_PAGES),
-        6 => (4 + 2 * READ_PAGES, 1),
+        5 => (4 + READ_PAGES, WRITE_PAGES),
+        6 => (4 + READ_PAGES + WRITE_PAGES, 1),
         _ => return Err(Error::InvalidRange),
     };
     Ok(((page * 4096) as u64, (pages * 4096) as u64))
@@ -41,11 +44,12 @@ pub fn read_limit(mdts: u8) -> usize {
 /// obtain both bus addresses from its DMA owner before constructing this plan.
 /// The list may start at any qword offset (NVMe 1.4 4.3) but never crosses its
 /// page, so several commands in flight share one list page without chaining.
+/// The entries are computed, not kept: a plan lives on a driver's stack, whose
+/// need must not grow with the largest transfer.
 pub struct TransferPlan {
     bytes: usize,
     first: u64,
     second: u64,
-    pub list: [u64; READ_PAGES - 1],
 }
 pub type ReadPlan = TransferPlan;
 impl TransferPlan {
@@ -64,7 +68,6 @@ impl TransferPlan {
             bytes,
             first,
             second: 0,
-            list: [0; READ_PAGES - 1],
         };
         if pages == 2 {
             result.second = first + 4096;
@@ -82,9 +85,6 @@ impl TransferPlan {
                 return Err(Error::Conflict);
             }
             result.second = list_address;
-            for i in 1..pages {
-                result.list[i - 1] = first + (i * 4096) as u64;
-            }
         }
         Ok(result)
     }
@@ -92,13 +92,9 @@ impl TransferPlan {
         self.command_for(Operation::Read, id, namespace, lba)
     }
     /// List entries the caller must store at the plan's list address.
-    pub fn list_entries(&self) -> &[u64] {
-        let pages = self.bytes.div_ceil(4096);
-        if pages > 2 {
-            &self.list[..pages - 1]
-        } else {
-            &[]
-        }
+    pub fn list_entries(&self) -> impl ExactSizeIterator<Item = u64> {
+        let (first, pages) = (self.first, self.bytes.div_ceil(4096));
+        (1..if pages > 2 { pages } else { 1 }).map(move |page| first + (page * 4096) as u64)
     }
     pub fn command_for(
         &self,

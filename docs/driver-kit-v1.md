@@ -416,7 +416,7 @@ buffer. Replies carry generation, receipt, exact completed bytes and failure.
 The single outstanding request remains owned until its receipt is consumed.
 Failed/uncertain writes close the channel; there is no in-place restart/replay.
 
-`nvme_io::Gate` exposes only approved NVMe register offsets and one 544768-byte
+`nvme_io::Gate` exposes only approved NVMe register offsets and one 1331200-byte
 arena, with copies limited to 256 bytes. Entire MSI-X table/PBA pages are
 excluded. GRANT supplies base, exact bytes, DMA mask and namespace. Native
 admission must independently establish reset-group exclusivity, DMA/IRQ

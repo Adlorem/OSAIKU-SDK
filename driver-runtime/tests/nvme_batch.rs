@@ -137,10 +137,13 @@ fn gather_wire_round_trips_and_rejects_malformed_runs() {
         &[][..],
         &too_long[..],
         &[Segment { lba: 0, pages: 0 }][..],
-        &[Segment { lba: 0, pages: 65 }][..],
+        &[Segment { lba: 0, pages: 257 }][..],
         &[
-            Segment { lba: 0, pages: 64 },
-            Segment { lba: 512, pages: 1 },
+            Segment { lba: 0, pages: 256 },
+            Segment {
+                lba: 2048,
+                pages: 1,
+            },
         ][..],
         &[Segment {
             lba: 1 << 48,
@@ -149,8 +152,46 @@ fn gather_wire_round_trips_and_rejects_malformed_runs() {
     ] {
         assert!(Segments::new(bad).is_err());
         assert!(c.submit_gather(1, bad, 4096).is_err());
+        assert!(c.submit_read_gather(1, bad, 4096).is_err());
     }
     assert!(c.idle());
+}
+#[test]
+fn reads_may_fill_the_larger_buffer_but_writes_may_not() {
+    let runs = [
+        Segment { lba: 0, pages: 64 },
+        Segment { lba: 512, pages: 1 },
+    ];
+    let mut c = Channel::new(9);
+    assert_eq!(c.submit_gather(1, &runs, 4096), Err(Error::Range));
+    for write in [WRITE, WRITE_FUA] {
+        assert_eq!(c.submit(1, write, 0, 65 * 4096, 4096), Err(Error::Range));
+    }
+    assert!(c.idle());
+    c.submit_read_gather(1, &runs, 4096).unwrap();
+    let mut payload = [0u8; 256];
+    let n = c.fetch_encoded(&mut payload).unwrap();
+    let (r, s) = decode_fetch(&payload[..n]).unwrap();
+    assert_eq!((r.operation, r.bytes), (READ_GATHER, 65 * 4096));
+    assert_eq!(s.as_slice(), &runs);
+    // The same runs under a write header are refused on the driver's side too.
+    payload[24] = GATHER as u8;
+    assert_eq!(decode_fetch(&payload[..n]), Err(Error::Range));
+    let mut c = Channel::new(9);
+    c.submit(1, READ, 0, 256 * 4096, 4096).unwrap();
+    let mut c = Channel::new(9);
+    assert!(c.submit(1, READ, 0, 256 * 4096 + 512, 4096).is_err());
+}
+#[test]
+fn arena_regions_are_adjacent_and_end_with_the_arena() {
+    let mut next = 0;
+    for index in 0..7 {
+        let (offset, bytes) = dma_region(index).unwrap();
+        assert_eq!(offset, next);
+        next = offset + bytes;
+    }
+    assert_eq!(next, DMA_BYTES);
+    assert!(dma_region(7).is_err());
 }
 #[test]
 fn submit_and_reap_values_are_bounded() {
