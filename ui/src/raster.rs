@@ -115,6 +115,14 @@ impl Band<'_> {
         self.bytes[index..index + 4].copy_from_slice(&pixel.to_le_bytes());
     }
 }
+/// A picture's pixel with the alpha that says so. A surface holds premultiplied
+/// colours and the system refuses a whole frame for one channel above its
+/// pixel's alpha, so the channels at 255 come down by one.
+fn marked(pixel: u32) -> u32 {
+    const { assert!(crate::image::PICTURE_ALPHA == 254) };
+    let full = ((pixel & 0x007f_7f7f) + 0x0001_0101) & pixel & 0x0080_8080;
+    ((pixel & 0x00ff_ffff) - (full >> 7)) | ((crate::image::PICTURE_ALPHA as u32) << 24)
+}
 impl Painter for Band<'_> {
     fn visible(&self, bounds: Rect) -> bool {
         let r = bounds.intersect(self.viewport);
@@ -143,10 +151,9 @@ impl Painter for Band<'_> {
         });
     }
     fn picture(&mut self, at: Rect, image: &'static crate::image::Image, clip: Rect) {
-        const MARK: u32 = (crate::image::PICTURE_ALPHA as u32) << 24;
         self.image_rows(at, image, clip, |row, pixels| {
-            for (dst, pixel) in row.chunks_exact_mut(4).zip(pixels) {
-                dst.copy_from_slice(&(pixel & 0x00ff_ffff | MARK).to_le_bytes());
+            for (dst, &pixel) in row.chunks_exact_mut(4).zip(pixels) {
+                dst.copy_from_slice(&marked(pixel).to_le_bytes());
             }
         });
     }
@@ -299,14 +306,24 @@ mod tests {
         for (i, pixel) in picture.iter().enumerate() {
             let (x, y) = (i % 5, i / 5);
             if (1..4).contains(&x) && (1..3).contains(&y) {
-                let source = PIXELS[(y - 1) * 3 + x - 1] & 0x00ff_ffff;
-                assert_eq!(*pixel, 0xfe00_0000 | source);
+                let source = PIXELS[(y - 1) * 3 + x - 1].to_le_bytes();
+                let [b, g, r, alpha] = pixel.to_le_bytes();
+                assert_eq!([b, g, r], [0, 1, 2].map(|c| source[c].min(254)));
+                assert_eq!(alpha, 254);
                 marked += 1;
             } else {
                 assert_eq!(*pixel, behind);
             }
         }
         assert_eq!(marked, 6);
+        // One pixel brighter than its alpha costs the window its whole frame.
+        assert!(picture.iter().all(|p| crate::surface::premultiplied(*p)));
+        for value in 0..=255u32 {
+            for shift in [0, 8, 16] {
+                let pixel = super::marked(value << shift);
+                assert_eq!(pixel, value.min(254) << shift | 0xfe00_0000);
+            }
+        }
         // Any other image keeps its own transparency and is never marked.
         let icon = drawn("scene");
         assert_eq!((icon[6], icon[7]), (0xff18_2230, behind));

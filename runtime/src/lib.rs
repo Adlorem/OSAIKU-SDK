@@ -32,6 +32,7 @@ pub mod gpu_painter;
 pub mod gpu_timing;
 pub mod graphics;
 pub mod hosted;
+pub mod image_buffer;
 pub mod ipc;
 pub mod language;
 pub mod launch;
@@ -48,6 +49,7 @@ pub mod wifi;
 pub use osaiku_package::compatibility as package_compatibility;
 pub mod packaged;
 pub mod private_data;
+pub mod private_memory;
 pub mod process;
 #[cfg(target_arch = "x86_64")]
 pub mod raw;

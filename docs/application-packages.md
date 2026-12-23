@@ -215,9 +215,12 @@ signed metadata and therefore the complete package digest.
 Application memory requests are 4096 through 4,294,967,295 × 4096 bytes. I/O requests are 1 through
 16 MiB. Native entry has no surface or window dimensions; window entry requires
 at least one surface and dimensions 64–4096. Requests never override host policy.
-Permission bits 0–3 are selected-file read, selected-file write, desktop
-appearance write, and system-metrics read. Unknown bits are refused; none grants
-raw-disk access, arbitrary process control or a privileged role.
+Permission bits 0–7 are selected-file read, selected-file write, desktop
+appearance write, system-metrics read, GPU rendering, disk information read,
+date and time write, and reading other pictures in the folder of a selected
+one. Browsing neighbouring pictures requires bits 0 and 7 together. The host
+refuses unknown bits. None grants raw-disk access, arbitrary process control
+or a privileged role.
 
 Each component record stores its kind at offset 0 (u16), six zero bytes, the
 absolute offset at 8 (u64), the length at 16 (u64), the SHA-256 at 24 and a
@@ -384,7 +387,10 @@ resident package lease cannot use this interface. Copying a Context cannot
 transfer data access. The dispatcher runs on the storage pump with owned
 request bytes, rechecks policy before access, and clears every payload byte on
 failure. `BUSY` is retryable; client helpers validate sequence, lengths and
-unused bytes before exposing results.
+unused bytes before exposing results. Any other use of the storage can cause it,
+at every block of a large file. Pass `private_data::exchange_patiently` instead
+of `exchange` to repeat a busy request with growing pauses for up to two
+seconds. It blocks the calling thread, so prefer a worker for large files.
 
 An old running revision retains its data after an update or uninstall. A
 separate purge stops future installations from inheriting that realm, while
@@ -459,7 +465,8 @@ system reads and checks the package that was chosen.
 `osaiku_runtime::picker`, syscall 398, implements compatibility protocol
 `SELECTED_FILES` (3). Version 1.1 adds SIZE (11). A read scope can query the
 selected revision's length before allocating. The successful reply carries
-eight little-endian bytes. Each subsequent READ checks that revision.
+eight little-endian bytes. Each subsequent READ checks that revision. Version
+1.2 adds BESIDE (12), described below.
 OPEN names the caller's exact live window,
 incarnation and requested selected-file READ/WRITE rights. Use a new nonzero
 sequence for each new chooser; repeating the same OPEN returns the same token.
@@ -493,6 +500,20 @@ REPLACE publishes the complete new file atomically, only if the name is absent;
 it never overwrites a collision or first exposes an empty placeholder. Success
 turns this scope into a version-bound file WRITE scope. A refused, stale or
 uncertain operation requires an explicit user retry; preserve the draft.
+
+BESIDE (12) lets a viewer browse other pictures in the selected file's folder.
+The package must declare both `SELECTED_FILE_READ` (bit 0) and
+`FOLDER_PICTURES_READ` (bit 7). The token must grant READ access to the
+selected file. The offset selects the direction using `picker::beside::HERE`
+(0), `NEXT` (1) or `PREVIOUS` (2). The successful reply carries the picture's
+number, from one, and how many pictures the folder has, as two little-endian
+u64. After NEXT and PREVIOUS its token is a new scope for that neighbour; where
+the folder ends it is the same token. A new scope only reads, whatever the first
+one allows, and stays bound to the same folder, volume and window. A neighbour is
+a file whose name `picker::picture` accepts; no other name, no subfolder and no
+list of the folder is given out. The selected file itself always counts. It
+answers 2 when that file is no longer in the folder. Each new scope is one of the
+64: release the old one with CANCEL.
 
 `picker::OpenScope` is a 40-byte authenticated host message for the exact file
 opened in Files. The scope permits reading. For a native file it also permits

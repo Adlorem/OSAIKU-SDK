@@ -33,6 +33,83 @@ pub const IMAGE_RELEASE: u32 = 13;
 pub const IMAGE_ENTER: u32 = 14;
 pub const IMAGE_MOVE: u32 = 15;
 pub const IMAGE_LEAVE: u32 = 16;
+/// A held primary button on an image with drag-pointer. Coordinates stay
+/// relative to the captured content even if the pointer is over another node.
+pub const IMAGE_DRAG: u32 = 17;
+/// Abandon a captured drag. This has no coordinates and is never a release.
+pub const IMAGE_CANCEL: u32 = 18;
+/// A key for an image with key-input: `keys::Press::decode(event.value)`.
+pub const KEY: u32 = 19;
+
+/// Keys for a drawing surface, a game or any other image that opts in with
+/// `key-input`. They arrive only after text fields, menus, focused controls
+/// and declared commands had their turn, so ordinary keyboard use of a window
+/// stays the same. There are no key releases.
+pub mod keys {
+    use crate::text_area::edit;
+    /// Held while a pointer event on the same image happened. See
+    /// `Event::modifiers`.
+    pub const SHIFT: u8 = 1;
+    pub const CONTROL: u8 = 2;
+    pub const ALT: u8 = 4;
+
+    const CHORD: i32 = 1 << 24;
+    const EDIT: i32 = 2 << 24;
+    const NAMED: i32 = 3 << 24;
+    const PLAIN: i32 = 4 << 24;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Press {
+        /// A typed character. Letters come in the case that was typed.
+        Character(char),
+        /// Ctrl with this character, for chords the platform has no command
+        /// for. Shift shows in the character: `'D'` is Ctrl+Shift+D.
+        Chord(char),
+        /// An arrow, Home, End, Delete or Ctrl+A: a `text_area::edit` value.
+        Edit(i32),
+        /// The index in `COMMANDS` of a command no control declares.
+        Command(u8),
+        Enter,
+        Escape,
+        Backspace,
+        PageUp,
+        PageDown,
+    }
+    impl Press {
+        pub const fn encode(self) -> i32 {
+            match self {
+                Self::Character(c) => c as i32,
+                Self::Chord(c) => CHORD | c as i32,
+                Self::Edit(value) => EDIT | value,
+                Self::Command(index) => NAMED | index as i32,
+                Self::Enter => PLAIN,
+                Self::Escape => PLAIN + 1,
+                Self::Backspace => PLAIN + 2,
+                Self::PageUp => PLAIN + 3,
+                Self::PageDown => PLAIN + 4,
+            }
+        }
+        pub fn decode(value: i32) -> Option<Self> {
+            let low = value & 0x00ff_ffff;
+            let character = || char::from_u32(low as u32).filter(|c| !c.is_control());
+            Some(match value - low {
+                0 => Self::Character(character()?),
+                CHORD => Self::Chord(character()?),
+                EDIT if edit::valid(low) => Self::Edit(low),
+                NAMED if (low as usize) < super::COMMANDS.len() => Self::Command(low as u8),
+                PLAIN => match low {
+                    0 => Self::Enter,
+                    1 => Self::Escape,
+                    2 => Self::Backspace,
+                    3 => Self::PageUp,
+                    4 => Self::PageDown,
+                    _ => return None,
+                },
+                _ => return None,
+            })
+        }
+    }
+}
 
 /// Platform editing commands, by the action a control declares to take one:
 /// the keyboard sends `Key::Shortcut(symbol(COMMANDS[i]))`. A visible control
@@ -63,6 +140,10 @@ pub enum PointerPhase {
     Release = 2,
     Cancel = 3,
     Context = 4,
+    /// One step of the mouse wheel, away from the person.
+    WheelUp = 5,
+    /// One step toward the person.
+    WheelDown = 6,
 }
 impl PointerPhase {
     pub fn decode(value: u64) -> Option<Self> {
@@ -72,9 +153,29 @@ impl PointerPhase {
             2 => Self::Release,
             3 => Self::Cancel,
             4 => Self::Context,
+            5 => Self::WheelUp,
+            6 => Self::WheelDown,
             _ => return None,
         })
     }
+}
+/// A step of the mouse wheel over the focused window presses the visible control
+/// with this `action`, wherever in the window the pointer is.
+pub const WHEEL_UP: u32 = crate::symbol("wheel-up");
+pub const WHEEL_DOWN: u32 = crate::symbol("wheel-down");
+/// The press that a step of the wheel stands for, if a control asks for one.
+pub fn wheel_event(
+    view: &Document,
+    scene: &crate::paint::Scene<'_, impl AsRef<crate::layout::Layout>>,
+    target: Identity,
+    phase: PointerPhase,
+) -> Option<Event> {
+    let action = match phase {
+        PointerPhase::WheelUp => WHEEL_UP,
+        PointerPhase::WheelDown => WHEEL_DOWN,
+        _ => return None,
+    };
+    key_event(view, scene, target, Key::Shortcut(action))
 }
 #[derive(Clone, Copy)]
 struct ScrollCapture {
@@ -94,12 +195,18 @@ struct SliderCapture {
     last: i32,
     kind: u32,
 }
+#[derive(Clone, Copy)]
+struct ImageCapture {
+    // Clicks keep their press position. Drags keep their last position.
+    event: Event,
+    drag: bool,
+}
 /// A scroll gesture may follow new content revisions of the same window, but
 /// never a new owner/incarnation, another element, or changed track geometry.
 pub struct Pointer {
     capture: Option<ScrollCapture>,
     slider: Option<SliderCapture>,
-    image_press: Option<Event>,
+    image_press: Option<ImageCapture>,
 }
 impl Pointer {
     pub const EMPTY: Self = Self {
@@ -115,6 +222,24 @@ impl Pointer {
         self.slider = None;
         self.image_press = None;
     }
+    /// Cancel all capture. A still-live drag target gets a terminal event.
+    /// Use plain cancel() instead when tearing down a window with no recipient.
+    pub fn cancel_event(&mut self, view: &Document, target: Identity) -> Option<Event> {
+        let capture = self.image_press;
+        self.cancel();
+        let last = capture.filter(|c| c.drag)?.event;
+        if !last.target.same_window(target) {
+            return None;
+        }
+        let event = Event {
+            target,
+            kind: IMAGE_CANCEL,
+            value: 0,
+            ..last
+        };
+        event.validate(target, view).ok()?;
+        Some(event)
+    }
     pub fn event(
         &mut self,
         view: &Document,
@@ -125,16 +250,16 @@ impl Pointer {
         y: i32,
     ) -> Option<Event> {
         if matches!(phase, PointerPhase::Cancel | PointerPhase::Context) {
-            self.cancel();
+            return self.cancel_event(view, target);
+        }
+        if matches!(phase, PointerPhase::WheelUp | PointerPhase::WheelDown) {
             return None;
         }
         if phase == PointerPhase::Press {
             self.cancel();
             // An open menu takes the press: nothing beneath it scrolls.
-            if menu_holds(view, scene, x, y) {
-                return pointer_event(view, scene, target, x, y);
-            }
-            for i in (0..view.len as usize).rev() {
+            let menu = menu_holds(view, scene, x, y);
+            for i in (0..view.len as usize).rev().filter(|_| !menu) {
                 let Some(bar) = scene.scrollbar(i) else {
                     continue;
                 };
@@ -154,7 +279,17 @@ impl Pointer {
                 return self.scroll(view, scene, target, y);
             }
             let event = pointer_event(view, scene, target, x, y);
-            self.image_press = event.filter(|e| e.kind == IMAGE_PRESS);
+            if let Some(press) = event.filter(|e| e.kind == IMAGE_PRESS) {
+                let drag = view.nodes[..view.len as usize]
+                    .iter()
+                    .any(|n| n.id == press.element && n.state & crate::state::DRAG_POINTER != 0);
+                if drag || !menu {
+                    self.image_press = Some(ImageCapture { event: press, drag });
+                }
+            }
+            if menu {
+                return event;
+            }
             if let Some(e) = event.filter(|e| matches!(e.kind, VALUE | CARET)) {
                 self.slider = Some(SliderCapture {
                     target,
@@ -172,7 +307,12 @@ impl Pointer {
             }
             return event;
         }
-        if let Some(press) = self.image_press.take() {
+        if let Some(capture) = self.image_press {
+            if capture.drag {
+                return self.drag(view, scene.layout(), target, phase, x, y);
+            }
+            self.image_press = None;
+            let press = capture.event;
             let hit = pointer_event(view, scene, target, x, y)?;
             let (start_x, start_y) = press.image_position()?;
             let (end_x, end_y) = hit.image_position()?;
@@ -190,7 +330,7 @@ impl Pointer {
                     ..hit
                 });
             }
-            self.image_press = Some(press);
+            self.image_press = Some(capture);
             return None;
         }
         let result = if self.slider.is_some() {
@@ -202,6 +342,66 @@ impl Pointer {
             self.cancel();
         }
         result
+    }
+    fn drag(
+        &mut self,
+        view: &Document,
+        layout: &crate::layout::Layout,
+        target: Identity,
+        phase: PointerPhase,
+        x: i32,
+        y: i32,
+    ) -> Option<Event> {
+        let last = self.image_press?.event;
+        // A new recipe can move the image, but cannot transfer an existing
+        // capture to another window, action, or non-draggable replacement.
+        let index = view.nodes[..view.len as usize].iter().position(|n| {
+            n.id == last.element
+                && n.action == last.action
+                && n.kind == crate::Kind::Icon
+                && n.state & crate::state::DRAG_POINTER != 0
+        });
+        let Some(i) = index.filter(|_| last.target.same_window(target)) else {
+            self.cancel();
+            return None;
+        };
+        let placed = &layout.nodes[i];
+        let content = placed.bounds.inset(view.insets(layout.style(view, i)));
+        let visible = content.intersect(placed.clip);
+        if placed.hidden
+            || placed.disabled
+            || visible.width == 0
+            || visible.height == 0
+            || layout
+                .modal_popup(view)
+                .is_some_and(|p| crate::layout::Layout::popup_of(view, i) != Some(p))
+        {
+            return self.cancel_event(view, target);
+        }
+        let dx = x.clamp(visible.x, visible.right() - 1).abs_diff(content.x);
+        let dy = y.clamp(visible.y, visible.bottom() - 1).abs_diff(content.y);
+        if dx >= crate::surface::MAX_EXTENT || dy >= crate::surface::MAX_EXTENT {
+            return self.cancel_event(view, target);
+        }
+        let event = Event {
+            target,
+            kind: if phase == PointerPhase::Release {
+                IMAGE_RELEASE
+            } else {
+                IMAGE_DRAG
+            },
+            value: ((dy << 16) | dx) as i32,
+            ..last
+        };
+        self.image_press = None;
+        event.validate(target, view).ok()?;
+        if event.kind == IMAGE_DRAG {
+            self.image_press = Some(ImageCapture { event, drag: true });
+            if event.value == last.value {
+                return None;
+            }
+        }
+        Some(event)
     }
     fn slide(
         &mut self,
@@ -288,11 +488,81 @@ pub enum Key {
     /// A platform command resolves to one enabled, visible action in the
     /// presented scope. It does not bypass the ordinary owner event queue.
     Shortcut(u32),
+    /// Ctrl with a character that is no platform command. Only an image with
+    /// key-input takes it.
+    Chord(char),
 }
 
 /// Navigation, hit testing and semantics share the presented layout. Scroll
 /// events carry its clamped absolute offset, including after a resize.
 pub fn key_event(
+    view: &Document,
+    scene: &crate::paint::Scene<'_, impl AsRef<crate::layout::Layout>>,
+    target: Identity,
+    key: Key,
+) -> Option<Event> {
+    control_key(view, scene, target, key).or_else(|| surface_key(view, scene.layout(), target, key))
+}
+/// The one visible image with key-input takes what the controls left over.
+/// An open menu or dialog keeps the whole keyboard, a text field its typing.
+fn surface_key(
+    view: &Document,
+    layout: &crate::layout::Layout,
+    target: Identity,
+    key: Key,
+) -> Option<Event> {
+    use keys::Press;
+    let press = match key {
+        Key::Character(c) => Press::Character(c),
+        Key::Chord(c) => Press::Chord(c),
+        Key::Edit(value) => Press::Edit(value),
+        Key::Shortcut(action) => Press::Command(
+            COMMANDS
+                .iter()
+                .position(|name| crate::symbol(name) == action)? as u8,
+        ),
+        Key::Activate => Press::Enter,
+        Key::Cancel => Press::Escape,
+        Key::Backspace => Press::Backspace,
+        Key::PageUp => Press::PageUp,
+        Key::PageDown => Press::PageDown,
+        Key::Next | Key::Previous => return None,
+    };
+    let nodes = &view.nodes[..view.len as usize];
+    let typing = nodes.iter().any(|n| {
+        n.state & crate::state::FOCUSED != 0
+            && matches!(n.kind, crate::Kind::TextInput | crate::Kind::TextArea)
+    });
+    // Commands and chords mean the document even while its name is edited.
+    if typing && !matches!(key, Key::Chord(_) | Key::Shortcut(_))
+        || layout.modal_popup(view).is_some()
+    {
+        return None;
+    }
+    let mut surfaces = nodes.iter().enumerate().filter(|(i, n)| {
+        let placed = &layout.nodes[*i];
+        let visible = placed.bounds.intersect(placed.clip);
+        n.state & crate::state::KEY_INPUT != 0
+            && !placed.hidden
+            && !placed.disabled
+            && visible.width != 0
+            && visible.height != 0
+    });
+    let (_, node) = surfaces.next()?;
+    if surfaces.next().is_some() {
+        return None;
+    }
+    let event = Event {
+        target,
+        element: node.id,
+        kind: KEY,
+        value: press.encode(),
+        action: node.action,
+    };
+    event.validate(target, view).ok()?;
+    Some(event)
+}
+fn control_key(
     view: &Document,
     scene: &crate::paint::Scene<'_, impl AsRef<crate::layout::Layout>>,
     target: Identity,
@@ -311,6 +581,7 @@ pub fn key_event(
         ..Event::EMPTY
     };
     match key {
+        Key::Chord(_) => return None,
         Key::Shortcut(action) => {
             if action == 0 {
                 return None;
@@ -815,14 +1086,42 @@ impl Event {
         }
     }
     pub fn image_position(self) -> Option<(u32, u32)> {
-        let x = self.value as u32 & 0xffff;
+        // Positions take twelve bits each. Modifiers use three spare ones.
+        let x = self.value as u32 & 0xffff & !MODIFIER_BITS;
         let y = self.value as u32 >> 16;
-        (matches!(
-            self.kind,
-            IMAGE_PRESS | IMAGE_RELEASE | IMAGE_ENTER | IMAGE_MOVE
-        ) && x < crate::surface::MAX_EXTENT
-            && y < crate::surface::MAX_EXTENT)
+        (self.positioned() && x < crate::surface::MAX_EXTENT && y < crate::surface::MAX_EXTENT)
             .then_some((x, y))
+    }
+    fn positioned(self) -> bool {
+        matches!(
+            self.kind,
+            IMAGE_PRESS | IMAGE_RELEASE | IMAGE_ENTER | IMAGE_MOVE | IMAGE_DRAG
+        )
+    }
+    /// `keys::SHIFT`, `CONTROL` and `ALT` held during this pointer event.
+    /// Always zero for an image without key-input.
+    pub fn modifiers(self) -> u8 {
+        if self.positioned() {
+            ((self.value as u32 & MODIFIER_BITS) >> MODIFIER_SHIFT) as u8
+        } else {
+            0
+        }
+    }
+    /// The host adds the modifiers for every image of a view that takes keys,
+    /// so a list drawn beside the main image knows about Ctrl and Shift too.
+    pub fn with_modifiers(self, view: &Document, modifiers: u8) -> Self {
+        let wanted = self.positioned()
+            && view.nodes[..view.len as usize]
+                .iter()
+                .any(|n| n.state & crate::state::KEY_INPUT != 0);
+        if !wanted {
+            return self;
+        }
+        let bits = (u32::from(modifiers) << MODIFIER_SHIFT) & MODIFIER_BITS;
+        Self {
+            value: (self.value as u32 & !MODIFIER_BITS | bits) as i32,
+            ..self
+        }
     }
     /// The same owner, window and incarnation, and the presented revision.
     fn identity_matches(target: Identity, identity: Identity) -> Result<(), Error> {
@@ -880,7 +1179,15 @@ impl Event {
         let node = &view.nodes[index];
         let action = if matches!(
             self.kind,
-            VALUE | IMAGE_PRESS | IMAGE_RELEASE | IMAGE_ENTER | IMAGE_MOVE | IMAGE_LEAVE
+            VALUE
+                | IMAGE_PRESS
+                | IMAGE_RELEASE
+                | IMAGE_ENTER
+                | IMAGE_MOVE
+                | IMAGE_LEAVE
+                | IMAGE_DRAG
+                | IMAGE_CANCEL
+                | KEY
         ) || (self.kind == FOCUS && node.kind == crate::Kind::Tooltip)
         {
             node.action
@@ -896,14 +1203,24 @@ impl Event {
                     at <= text.len() && text.is_char_boundary(at)
                 })
         };
-        if self.action != action {
+        let keyed = || {
+            let nodes = &view.nodes[..view.len as usize];
+            nodes.iter().any(|n| n.state & crate::state::KEY_INPUT != 0)
+        };
+        if self.action != action || self.modifiers() != 0 && !keyed() {
             return Err(Error::Value);
         }
         match self.kind {
+            KEY if node.state & crate::state::KEY_INPUT != 0
+                && keys::Press::decode(self.value).is_some() => {}
             IMAGE_ENTER | IMAGE_MOVE
                 if node.state & crate::state::TRACK_POINTER != 0
                     && self.image_position().is_some() => {}
             IMAGE_LEAVE if node.state & crate::state::TRACK_POINTER != 0 && self.value == 0 => {}
+            IMAGE_DRAG
+                if node.state & crate::state::DRAG_POINTER != 0
+                    && self.image_position().is_some() => {}
+            IMAGE_CANCEL if node.state & crate::state::DRAG_POINTER != 0 && self.value == 0 => {}
             IMAGE_PRESS | IMAGE_RELEASE
                 if node.kind == crate::Kind::Icon
                     && node.action != 0
@@ -953,6 +1270,9 @@ impl Event {
     }
 }
 const _: () = assert!(core::mem::size_of::<Event>() == 56);
+const MODIFIER_SHIFT: u32 = 12;
+const MODIFIER_BITS: u32 = 0x7000;
+const _: () = assert!(crate::surface::MAX_EXTENT == 1 << MODIFIER_SHIFT);
 
 /// Passive image tracking is separate from press capture and tooltip focus.
 /// Store the last *admitted* hit so a full queue cannot lose a transition.
@@ -1036,7 +1356,8 @@ impl Queue {
     }
     /// Absolute scroll offsets and slider positions coalesce only with the
     /// same trailing event kind for the same element and target.
-    /// Full queues otherwise refuse the event; never overwrite an action.
+    /// Leave space after admitting a drag press. At capacity, only a final
+    /// release/cancel can supersede its own trailing motion, never an action.
     pub fn push_event(
         &mut self,
         event: Event,
@@ -1044,17 +1365,41 @@ impl Queue {
         view: &Document,
     ) -> Result<(), Error> {
         event.validate(presented, view)?;
-        if self.len != 0 && matches!(event.kind, SCROLL | VALUE | HOVER | SELECT | IMAGE_MOVE) {
+        if self.len + 1 == CAPACITY
+            && event.kind == IMAGE_PRESS
+            && view.nodes[..view.len as usize]
+                .iter()
+                .any(|n| n.id == event.element && n.state & crate::state::DRAG_POINTER != 0)
+        {
+            return Err(Error::Limit);
+        }
+        if self.len != 0
+            && matches!(
+                event.kind,
+                SCROLL | VALUE | HOVER | SELECT | IMAGE_MOVE | IMAGE_DRAG
+            )
+        {
             let last = &mut self.events[(self.start + self.len - 1) % CAPACITY];
             if last.kind == event.kind
                 && last.target == event.target
                 && (last.element == event.element || event.kind == HOVER)
+                && (event.kind != IMAGE_DRAG || last.action == event.action)
             {
                 *last = event;
                 return Ok(());
             }
         }
         if self.len == CAPACITY {
+            let last = &mut self.events[(self.start + self.len - 1) % CAPACITY];
+            if matches!(event.kind, IMAGE_RELEASE | IMAGE_CANCEL)
+                && last.kind == IMAGE_DRAG
+                && last.target == event.target
+                && last.element == event.element
+                && last.action == event.action
+            {
+                *last = event;
+                return Ok(());
+            }
             return Err(Error::Limit);
         }
         self.events[(self.start + self.len) % CAPACITY] = event;

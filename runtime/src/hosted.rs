@@ -68,6 +68,10 @@ pub trait WindowApplication: Sized {
     /// Called before rendering in a different system language. Drop any cached
     /// translated text here. The initial language is available inside launched.
     fn language_changed(&mut self, _language: u64) {}
+    /// The palette and accent the coming frame is drawn with, before every
+    /// `render`. Theme tokens in a view follow on their own. This is for
+    /// applications that draw images to go with them.
+    fn theme(&mut self, _theme: osaiku_ui::theme::Theme, _accent: Option<usize>) {}
     fn render(&mut self, bytes: &mut [u8]) -> Result<usize, osaiku_ui::Error>;
     /// Lay out virtual content for the exact content viewport of this frame.
     /// WindowState describes the outer window and can also predate a resize.
@@ -143,6 +147,9 @@ fn render_offered(
     bytes: &mut [u8],
 ) -> Result<usize, osaiku_ui::Error> {
     sync_window_language(app, previous_language);
+    if let Some((theme, accent)) = osaiku_ui::theme::Theme::decode(offer.geometry.theme) {
+        app.theme(theme, accent);
+    }
     app.render_for_viewport(
         offer.geometry.content.width,
         offer.geometry.content.height,

@@ -21,7 +21,8 @@ impl Kind {
     pub const fn report_bytes(self) -> usize {
         match self {
             Self::Keyboard | Self::Ps2Keyboard | Self::Ps2Pointer => 8,
-            Self::Mouse => 3,
+            // The boot report and the wheel.
+            Self::Mouse => 4,
             Self::UsbStorage => 0,
         }
     }
