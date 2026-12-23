@@ -1,7 +1,7 @@
 //! Generation-bound NVMe block transport. A completed IRQ is never a receipt.
 pub use crate::controller::{
     ACQUIRE, CLOCK, COMPLETE, FETCH, GRANT, IO, PUBLISH, READ_ARENA, READ_REGISTER, WRITE_ARENA,
-    WRITE_REGISTER,
+    WRITE_REGISTER, ZERO_ARENA,
 };
 use crate::protocol::Error;
 pub const ENDPOINT: u64 = 7;

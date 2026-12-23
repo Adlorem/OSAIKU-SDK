@@ -220,6 +220,34 @@ fn register_filter_excludes_msix_reserved_offsets_and_other_endpoints() {
     assert_eq!(g.exchange(m), Err(Error::Range));
 }
 #[test]
+fn arena_zero_is_page_aligned_bounded_and_revocable() {
+    let mut g = gate([None, None]);
+    let mut m = message(ZERO_ARENA, 4096, 8);
+    let chunk = osaiku_driver_runtime::nvme_io::OWNER_COPY_BYTES;
+    let mut before = vec![0x5a; chunk];
+    g.owner_write(4096, &before).unwrap();
+    m.payload[..8].copy_from_slice(&4096u64.to_le_bytes());
+    g.exchange(m).unwrap();
+    g.owner_read(4096, &mut before).unwrap();
+    assert!(before[..4096].iter().all(|b| *b == 0));
+    assert!(before[4096..].iter().all(|b| *b == 0x5a));
+    for (a, n) in [
+        (0, 4096),
+        (4097, 4096),
+        (4096, 0),
+        (4096, 4095),
+        (4096, chunk + 4096),
+        (DMA_BYTES, 8192),
+    ] {
+        assert_eq!(g.owner_zero(a, n), Err(Error::Range));
+    }
+    g.owner_zero(DMA_BYTES, 4096).unwrap();
+    m.payload[8] = 1;
+    assert_eq!(g.exchange(m), Err(Error::Range));
+    g.revoke();
+    assert_eq!(g.owner_zero(4096, 4096), Err(Error::Stale));
+}
+#[test]
 fn arena_is_exact_and_failed_revocation_keeps_access_closed() {
     let mut g = gate([None, None]);
     for (address, len) in [

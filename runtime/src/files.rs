@@ -36,8 +36,9 @@ pub mod operation {
     pub const DISK_SPACE: u64 = 24;
     /// Health of the disk whose `disk_info::Disk::id` is in `object`.
     pub const DISK_HEALTH: u64 = 25;
-    /// One disk of the computer for each call, `object` counting from zero, and
-    /// END after the last. The disk that holds the system comes first.
+    /// One inventory page. Start at object zero, then pass the next index
+    /// and catalog_revision. An unchanged refresh returns END, a stale
+    /// continuation returns STALE.
     pub const DISK_LIST: u64 = 26;
 }
 pub mod status {
@@ -134,10 +135,14 @@ impl FileRequest {
         if disk_info_operation(self.operation) {
             return self.window_id != 0
                 && self.window_generation != 0
-                && (self.object == 0 || self.operation != operation::DISK_SPACE)
+                && match self.operation {
+                    operation::DISK_SPACE => self.object == 0,
+                    operation::DISK_HEALTH => self.object != 0,
+                    _ => self.object == 0 || self.catalog_revision != 0,
+                }
                 && self.parent == ROOT
                 && self.expected_version == 0
-                && self.catalog_revision == 0
+                && (self.catalog_revision == 0 || self.operation == operation::DISK_LIST)
                 && self.mount_generation == 0
                 && self.name_len == 0
                 && self.content_len == 0

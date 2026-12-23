@@ -1,11 +1,14 @@
 //! Read-only snapshots of the disks, returned to an application through its
 //! live window.
-use super::{status, FileReply, VERSION};
+use super::{status, FileReply, FileRequest, VERSION};
 
 pub const CATEGORIES: usize = crate::report::metadata::CATEGORIES;
 const SPACE_TAG: &[u8; 8] = b"OSASPC01";
 const HEALTH_TAG: &[u8; 8] = b"OSANVM01";
-const DISK_TAG: &[u8; 8] = b"OSADSK01";
+const DISK_TAG: &[u8; 8] = b"OSADSK02";
+const ENTRY_BYTES: usize = 22 + NAME_BYTES;
+pub const PAGE_ENTRIES: usize = (super::CONTENT_BYTES - DISK_TAG.len()) / ENTRY_BYTES;
+pub const MAX_DISKS: usize = 17;
 /// A disk's name: 40 characters in both the NVMe and the ATA identification.
 pub const NAME_BYTES: usize = 40;
 
@@ -38,7 +41,7 @@ pub mod flag {
 /// One physical disk of the computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Disk {
-    /// Where it is plugged in: the same number for as long as it stays there.
+    /// Opaque nonzero identity of a disk location for this boot.
     pub id: u64,
     /// Bytes, or zero when nobody has told yet.
     pub capacity: u64,
@@ -57,13 +60,6 @@ impl Disk {
         flags: 0,
         name: [0; NAME_BYTES],
     };
-    /// The place as a number: bus, PCI function and the namespace or port.
-    pub const fn place(bus: u32, segment: u16, function: u16, unit: u32) -> u64 {
-        (bus as u64) << 56
-            | (segment as u64) << 40
-            | (function as u64) << 24
-            | (unit & 0xff_ffff) as u64
-    }
     pub const fn has(&self, flag: u8) -> bool {
         self.flags & flag != 0
     }
@@ -75,34 +71,103 @@ impl Disk {
             .ok()
             .filter(|s| s.bytes().all(|b| (32..127).contains(&b)))
     }
-    pub fn write(&self, reply: &mut FileReply) {
-        let b = &mut reply.content;
-        b[..8].copy_from_slice(DISK_TAG);
-        b[8..16].copy_from_slice(&self.id.to_le_bytes());
-        b[16..24].copy_from_slice(&self.capacity.to_le_bytes());
-        b[24..28].copy_from_slice(&self.bus.to_le_bytes());
-        b[28..30].copy_from_slice(&[self.state, self.flags]);
-        b[30..30 + NAME_BYTES].copy_from_slice(&self.name);
-        reply.content_len = (30 + NAME_BYTES) as u64;
+    fn encode(&self, b: &mut [u8]) {
+        b[..8].copy_from_slice(&self.id.to_le_bytes());
+        b[8..16].copy_from_slice(&self.capacity.to_le_bytes());
+        b[16..20].copy_from_slice(&self.bus.to_le_bytes());
+        b[20] = self.state;
+        b[21] = self.flags;
+        b[22..].copy_from_slice(&self.name);
     }
-    pub fn read(reply: &FileReply) -> Option<Self> {
-        if !body(reply, DISK_TAG, 30 + NAME_BYTES) {
-            return None;
-        }
-        let b = &reply.content;
+    fn decode(b: &[u8]) -> Option<Self> {
         let disk = Self {
-            id: u64::from_le_bytes(b[8..16].try_into().unwrap()),
-            capacity: u64::from_le_bytes(b[16..24].try_into().unwrap()),
-            bus: u32::from_le_bytes(b[24..28].try_into().unwrap()),
-            state: b[28],
-            flags: b[29],
-            name: b[30..30 + NAME_BYTES].try_into().unwrap(),
+            id: u64::from_le_bytes(b[..8].try_into().unwrap()),
+            capacity: u64::from_le_bytes(b[8..16].try_into().unwrap()),
+            bus: u32::from_le_bytes(b[16..20].try_into().unwrap()),
+            state: b[20],
+            flags: b[21],
+            name: b[22..].try_into().unwrap(),
         };
         (disk.id != 0
             && matches!(disk.bus, bus::NVME..=bus::OTHER)
             && disk.state <= state::READY
             && disk.flags & !flag::ALL == 0)
             .then_some(disk)
+    }
+}
+
+/// A page of one inventory generation. Even the empty inventory carries a
+/// total, so clients can stop without an extra request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskPage {
+    pub revision: u64,
+    pub total: usize,
+    entries: [Disk; PAGE_ENTRIES],
+    count: usize,
+}
+impl DiskPage {
+    pub fn disks(&self) -> &[Disk] {
+        &self.entries[..self.count]
+    }
+    pub fn write(reply: &mut FileReply, request: &FileRequest, revision: u64, disks: &[Disk]) {
+        let start = request.object as usize;
+        reply.catalog_revision = revision;
+        reply.object = request.object;
+        reply.capacity = disks.len() as u64;
+        reply.content_len = 0;
+        if revision == 0 || disks.len() > MAX_DISKS {
+            reply.status = status::INVALID;
+        } else if start != 0 && request.catalog_revision != revision {
+            reply.status = status::STALE;
+        } else if start == 0 && request.catalog_revision == revision {
+            reply.status = status::END;
+        } else if request.object > disks.len() as u64 || (start > 0 && start == disks.len()) {
+            reply.status = status::INVALID;
+        } else {
+            let n = PAGE_ENTRIES.min(disks.len() - start);
+            reply.content[..8].copy_from_slice(DISK_TAG);
+            for (dst, disk) in reply.content[8..]
+                .chunks_exact_mut(ENTRY_BYTES)
+                .zip(&disks[start..])
+            {
+                disk.encode(dst);
+            }
+            reply.content_len = (8 + n * ENTRY_BYTES) as u64;
+            reply.status = status::OK;
+        }
+    }
+    pub fn read(reply: &FileReply, request: &FileRequest) -> Option<Self> {
+        let start = usize::try_from(request.object).ok()?;
+        let total = usize::try_from(reply.capacity).ok()?;
+        let revision = reply.catalog_revision;
+        let count = PAGE_ENTRIES.min(total.checked_sub(start)?);
+        if revision == 0
+            || total > MAX_DISKS
+            || reply.object != request.object
+            || reply.sequence != request.sequence
+            || start != 0 && (count == 0 || request.catalog_revision != revision)
+            || !body(reply, DISK_TAG, 8 + count * ENTRY_BYTES)
+        {
+            return None;
+        }
+        let mut entries = [Disk::EMPTY; PAGE_ENTRIES];
+        for (i, b) in reply.content[8..]
+            .chunks_exact(ENTRY_BYTES)
+            .take(count)
+            .enumerate()
+        {
+            let disk = Disk::decode(b)?;
+            if entries[..i].iter().any(|d| d.id == disk.id) {
+                return None;
+            }
+            entries[i] = disk;
+        }
+        Some(Self {
+            revision,
+            total,
+            entries,
+            count,
+        })
     }
 }
 
@@ -295,7 +360,7 @@ mod tests {
         let mut name = [b' '; NAME_BYTES];
         name[..7].copy_from_slice(b"  WD 10");
         let disk = Disk {
-            id: Disk::place(bus::SATA, 0, 0x00fa, 3),
+            id: 3,
             capacity: 1 << 40,
             bus: bus::SATA,
             state: state::NO_DRIVER,
@@ -306,14 +371,15 @@ mod tests {
             status: status::OK,
             ..FileReply::EMPTY
         };
-        disk.write(&mut reply);
-        assert_eq!(Disk::read(&reply), Some(disk));
+        let request = FileRequest::EMPTY;
+        DiskPage::write(&mut reply, &request, 1, &[disk]);
+        assert_eq!(DiskPage::read(&reply, &request).unwrap().disks(), &[disk]);
         assert_eq!(disk.name(), Some("WD 10"));
         assert!(Health::read(&reply).is_none());
         for (at, value) in [(24, 0), (24, 6), (28, 3), (29, 8)] {
             let mut strange = reply;
             strange.content[at] = value;
-            assert_eq!(Disk::read(&strange), None);
+            assert_eq!(DiskPage::read(&strange, &request), None);
         }
         assert_eq!(Disk::EMPTY.name(), None);
         let odd = Disk {
@@ -321,17 +387,58 @@ mod tests {
             ..disk
         };
         assert_eq!(odd.name(), None);
-        // The same port of another controller, or another port, is another disk.
-        let places = [
-            Disk::place(bus::SATA, 0, 0x00fa, 3),
-            Disk::place(bus::SATA, 0, 0x00fa, 4),
-            Disk::place(bus::SATA, 0, 0x00fb, 3),
-            Disk::place(bus::SATA, 1, 0x00fa, 3),
-            Disk::place(bus::NVME, 0, 0x00fa, 3),
-        ];
-        for (i, a) in places.iter().enumerate() {
-            assert!(places[..i].iter().all(|b| a != b));
+    }
+    #[test]
+    fn list_pages_are_bounded_and_revision_bound() {
+        let mut req = FileRequest {
+            operation: super::super::operation::DISK_LIST,
+            window_id: 1,
+            window_generation: 1,
+            sequence: 7,
+            ..FileRequest::EMPTY
+        };
+        let mut r = FileReply {
+            sequence: 7,
+            ..FileReply::EMPTY
+        };
+        let disks: [Disk; MAX_DISKS] = core::array::from_fn(|i| Disk {
+            id: i as u64 + 1,
+            bus: bus::NVME,
+            ..Disk::EMPTY
+        });
+        assert!(req.canonical());
+        DiskPage::write(&mut r, &req, 1, &[]);
+        assert!(DiskPage::read(&r, &req).unwrap().disks().is_empty());
+        let mut calls = 0;
+        while req.object < MAX_DISKS as u64 {
+            DiskPage::write(&mut r, &req, 7, &disks);
+            let page = DiskPage::read(&r, &req).unwrap();
+            assert_eq!(page.total, MAX_DISKS);
+            assert_eq!(
+                page.disks(),
+                &disks[req.object as usize..][..page.disks().len()]
+            );
+            assert!(r.content_len <= 256);
+            r.content_len -= 1;
+            assert!(DiskPage::read(&r, &req).is_none());
+            req.catalog_revision = page.revision;
+            req.object += page.disks().len() as u64;
+            assert!(req.canonical());
+            calls += 1;
         }
+        assert_eq!(calls, 5);
+        DiskPage::write(&mut r, &req, 8, &disks);
+        assert_eq!(r.status, status::STALE);
+        req.object = 0;
+        DiskPage::write(&mut r, &req, 7, &disks);
+        assert_eq!(r.status, status::END);
+        DiskPage::write(&mut r, &req, 8, &disks);
+        assert_eq!(DiskPage::read(&r, &req).unwrap().revision, 8);
+        req.catalog_revision = 0;
+        req.operation = super::super::operation::DISK_HEALTH;
+        assert!(!req.canonical());
+        req.object = disks[0].id;
+        assert!(req.canonical());
     }
     #[test]
     fn impossible_volume_counts_and_different_reply_kinds_are_rejected() {
