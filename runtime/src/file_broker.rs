@@ -124,6 +124,14 @@ impl Map {
                         view.devices.contains(binding.object)
                             && binding.version == view.devices.revision
                     }
+                    // Only the volume the window shows, and never a stick,
+                    // whose own format already decides.
+                    b::ALLOW_WRITING => {
+                        binding.object > b::USB_PORTS
+                            && binding.object == view.location.port
+                            && view.devices.contains(binding.object)
+                            && binding.version == view.devices.revision
+                    }
                     b::REPLACE | b::KEEP_BOTH | b::SKIP => {
                         view.location.dialog != 0
                             && b::conflict(view.location.transfer)

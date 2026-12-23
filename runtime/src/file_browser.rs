@@ -1,4 +1,5 @@
-//! File Manager's removable-media binding. No raw block or arbitrary copy API.
+//! File Manager's binding to volumes beside the installed one: sticks and the
+//! computer's other disks. No raw block or arbitrary copy API.
 pub const SYSCALL: u64 = 392;
 pub const SNAPSHOT: u64 = 1;
 // Operation 2 (automatic USB binding) is retired.
@@ -20,14 +21,24 @@ pub const CONFLICT_NO_REPLACE: u64 = 6;
 pub const PICKER: u64 = 60;
 /// Return the usual browser snapshot plus display metadata from the same directory page.
 pub const SNAPSHOT_WITH_METADATA: u64 = 62;
+/// What the volumes on the computer's other disks are, as a `VolumeList`.
+pub const VOLUMES: u64 = 63;
+/// The person lets the system write to one volume until the next start, or
+/// takes that back. The volumes start read only.
+pub const ALLOW_WRITING: u64 = 64;
+/// Ports 1..=32 are USB ports; the volumes on the computer's disks follow.
+pub const USB_PORTS: u64 = 32;
+pub const MAX_VOLUMES: usize = 16;
+pub const PORTS: u64 = USB_PORTS + MAX_VOLUMES as u64;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EntryMetadata {
-    pub bytes: u32,
+    pub bytes: u64,
     /// FAT local calendar dates, zero when the directory entry has no date.
     pub created: u16,
     pub modified: u16,
+    pub reserved: u32,
 }
 pub type PageMetadata = [EntryMetadata; crate::file_manager::ROWS];
 
@@ -118,30 +129,103 @@ pub fn conflict(transfer: u64) -> bool {
     matches!(transfer, CONFLICT | CONFLICT_NO_REPLACE)
 }
 
-/// Compact recognized FAT32 inventory. Selection names a port in this exact
+/// The file system of a volume.
+pub mod format {
+    pub const UNKNOWN: u32 = 0;
+    pub const FAT32: u32 = 1;
+    pub const NTFS: u32 = 2;
+    pub const EXT: u32 = 3;
+    pub const OSAIFS: u32 = 4;
+    pub const EXFAT: u32 = 5;
+    pub const BITLOCKER: u32 = 6;
+    pub const LUKS: u32 = 7;
+    pub const BTRFS: u32 = 8;
+    pub const XFS: u32 = 9;
+}
+/// One volume on a disk of this computer, which may be one nothing here reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct Volume {
+    /// Zero ends the list. `Devices::contains` tells whether it can be opened.
+    pub port: u64,
+    /// `disk_info::Disk::id` of its disk.
+    pub disk: u64,
+    pub bytes: u64,
+    pub format: u32,
+    /// The name a person gave it, zero padded; empty without one.
+    pub label_len: u32,
+    pub label: [u8; 48],
+}
+impl Volume {
+    pub const EMPTY: Self = Self {
+        port: 0,
+        disk: 0,
+        bytes: 0,
+        format: 0,
+        label_len: 0,
+        label: [0; 48],
+    };
+    pub fn label(&self) -> &str {
+        let label = self.label.get(..self.label_len as usize);
+        core::str::from_utf8(label.unwrap_or(&[])).unwrap_or("")
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct VolumeList {
+    /// `Devices::revision` it belongs to.
+    pub revision: u64,
+    pub entries: [Volume; MAX_VOLUMES],
+}
+impl VolumeList {
+    pub const EMPTY: Self = Self {
+        revision: 0,
+        entries: [Volume::EMPTY; MAX_VOLUMES],
+    };
+    pub fn volumes(&self) -> impl Iterator<Item = &Volume> {
+        self.entries.iter().take_while(|v| v.port != 0)
+    }
+}
+
+/// Every volume that can be opened. Selection names a port in this exact
 /// revision; the kernel retains the attachment identities and I/O authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Devices {
     pub revision: u64,
-    pub ports: u32,
+    /// One bit for each port, from port 1 on.
+    pub ports: u64,
+    /// Those of them that can be written now.
+    pub writable: u64,
     /// Installed volume: 0 idle/ready, 1 physical claims, 2 namespace, 3 failed.
     pub preparation: u16,
     /// 1 while a copied or cut item waits to be pasted.
     pub clipboard: u16,
+    pub reserved: u32,
 }
 impl Devices {
     pub const EMPTY: Self = Self {
         revision: 0,
         ports: 0,
+        writable: 0,
         preparation: 0,
         clipboard: 0,
+        reserved: 0,
     };
     pub fn canonical(self) -> bool {
-        (self.ports == 0 || self.revision != 0) && self.preparation <= 3 && self.clipboard <= 1
+        (self.ports == 0 || self.revision != 0)
+            && self.ports >> PORTS == 0
+            && self.writable & !self.ports == 0
+            && self.preparation <= 3
+            && self.clipboard <= 1
+            && self.reserved == 0
     }
     pub fn contains(self, port: u64) -> bool {
-        (1..=32).contains(&port) && self.canonical() && self.ports & (1 << (port - 1)) != 0
+        (1..=PORTS).contains(&port) && self.canonical() && self.ports & (1 << (port - 1)) != 0
+    }
+    /// Files can be put on the volume, renamed and removed.
+    pub fn writable(self, port: u64) -> bool {
+        self.contains(port) && self.writable & (1 << (port - 1)) != 0
     }
 }
 
@@ -149,7 +233,7 @@ impl Devices {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Location {
-    /// Zero is the installed Documents volume; 1..=32 identifies a USB port.
+    /// Zero is the installed Documents volume; others are named by `PORTS`.
     pub port: u64,
     pub attachment: u64,
     /// 0 idle, 1 copying, 2 complete, 3 cancelled, 4 failed,
@@ -160,7 +244,6 @@ pub struct Location {
     pub dialog: u64,
     pub elapsed_ms: u64,
     /// Copy dialogs: where the item comes from and goes to, as `port`
-    /// (0 Documents, 1..=32 a USB port).
     pub source: u64,
     pub target: u64,
 }
@@ -177,13 +260,13 @@ impl Location {
         target: 0,
     };
     pub fn canonical(self) -> bool {
-        self.port <= 32
+        self.port <= PORTS
             && (self.port == 0) == (self.attachment == 0)
             && self.transfer <= CONFLICT_NO_REPLACE
             && self.dialog <= 1
             && self.copied <= self.total
-            && self.source <= 32
-            && self.target <= 32
+            && self.source <= PORTS
+            && self.target <= PORTS
             && (self.dialog == 1 || (self.source == 0 && self.target == 0))
     }
     pub fn words(self) -> [u64; 9] {

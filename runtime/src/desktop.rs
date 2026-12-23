@@ -154,6 +154,19 @@ pub fn file_browser_devices(
         devices as *mut _ as u64,
     ) as isize
 }
+pub fn file_browser_volumes(
+    window: u64,
+    generation: u64,
+    volumes: &mut crate::file_browser::VolumeList,
+) -> isize {
+    syscall4(
+        crate::file_browser::SYSCALL,
+        crate::file_browser::VOLUMES,
+        window,
+        generation,
+        volumes as *mut _ as u64,
+    ) as isize
+}
 pub fn file_browser_picker(
     window: u64,
     generation: u64,

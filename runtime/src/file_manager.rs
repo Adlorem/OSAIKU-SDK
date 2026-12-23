@@ -81,6 +81,7 @@ const _: () = {
         );
         assert!(commands[i] != crate::file_export::SAVE);
         assert!(commands[i] != crate::file_broker::INPUT);
+        assert!(commands[i] != crate::file_browser::ALLOW_WRITING);
         let mut j = 0;
         while j < i {
             assert!(commands[i] != commands[j]);
@@ -370,6 +371,7 @@ impl View {
         fold(&self.edit_name);
         fold(&self.devices.revision.to_le_bytes());
         fold(&self.devices.ports.to_le_bytes());
+        fold(&self.devices.writable.to_le_bytes());
         fold(&self.devices.preparation.to_le_bytes());
         fold(&self.devices.clipboard.to_le_bytes());
         for word in self.location.words() {
