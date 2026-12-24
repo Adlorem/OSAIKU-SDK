@@ -23,8 +23,8 @@ pub const PICKER: u64 = 60;
 pub const SNAPSHOT_WITH_METADATA: u64 = 62;
 /// What the volumes on the computer's other disks are, as a `VolumeList`.
 pub const VOLUMES: u64 = 63;
-/// The person lets the system write to one volume until the next start, or
-/// takes that back. The volumes start read only.
+/// Grant or revoke write permission for one volume in the current session.
+/// Volumes start read-only. Logout or restart ends the grant.
 pub const ALLOW_WRITING: u64 = 64;
 /// Ports 1..=32 are USB ports; the volumes on the computer's disks follow.
 pub const USB_PORTS: u64 = 32;

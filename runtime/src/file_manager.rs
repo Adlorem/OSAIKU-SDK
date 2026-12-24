@@ -238,7 +238,7 @@ pub struct View {
     /// The application request this window presents (`file_browser::Picker::mode`).
     pub picker_mode: u8,
     /// These bytes were part of the 64-bit name length before picker modes.
-    /// Keep the name and the rest of the published view at their original offsets.
+    /// Keep the name at its original offset when adding the picker mode.
     pub reserved: [u8; 6],
     pub edit_name: [u8; NAME_BYTES],
     pub devices: crate::file_browser::Devices,
@@ -365,7 +365,7 @@ impl View {
         fold(b"osaiku.file-manager.content.v6");
         fold(&self.context.to_le_bytes());
         fold(&self.anchor.to_le_bytes());
-        // A view without a picker keeps the v6 name-length bytes and hash.
+        // A view without a picker keeps the original eight name-length bytes.
         let name_field = u64::from(self.edit_len) | (u64::from(self.picker_mode) << 8);
         fold(&name_field.to_le_bytes());
         fold(&self.edit_name);

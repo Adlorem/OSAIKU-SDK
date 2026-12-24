@@ -189,15 +189,19 @@ fn retired_model_picker_is_refused() {
 }
 
 #[test]
-fn files_view_keeps_the_legacy_name_layout_and_hash_without_a_picker() {
+fn files_view_keeps_the_name_offsets_and_binds_picker_and_volume_access() {
     use osaiku_runtime::{
-        file_browser::picker_mode,
+        file_browser::{picker_mode, Devices},
         file_manager::{View, MAGIC},
     };
 
-    assert_eq!(core::mem::size_of::<View>(), 3168);
+    assert_eq!(core::mem::size_of::<View>(), 3184);
     assert_eq!(core::mem::offset_of!(View, edit_len), 16);
+    assert_eq!(core::mem::offset_of!(View, picker_mode), 17);
     assert_eq!(core::mem::offset_of!(View, edit_name), 24);
+    assert_eq!(core::mem::offset_of!(View, devices), 88);
+    assert_eq!(core::mem::size_of::<Devices>(), 32);
+    assert_eq!(core::mem::offset_of!(View, location), 120);
 
     let mut view = View {
         magic: MAGIC,
@@ -207,12 +211,26 @@ fn files_view_keeps_the_legacy_name_layout_and_hash_without_a_picker() {
         ..View::EMPTY
     };
     view.edit_name[..3].copy_from_slice(b"old");
-    // Captured with the v6 view before Files presented picker requests.
-    let previous_hash = 0xe961_ab33_3c5f_0c08;
-    assert_eq!(view.content_hash(), previous_hash);
+    // The device record now contributes two 64-bit masks. The four reserved
+    // bytes after preparation and clipboard are excluded from the hash.
+    let without_picker = 0xfc84_afa7_9a89_99c8;
+    assert_eq!(view.content_hash(), without_picker);
     view.picker_mode = picker_mode::SAVE_IN_WINDOW as u8;
-    assert_ne!(view.content_hash(), previous_hash);
+    assert_ne!(view.content_hash(), without_picker);
     assert!(view.canonical());
     view.reserved[0] = 1;
+    assert!(!view.canonical());
+
+    view.reserved[0] = 0;
+    view.picker_mode = picker_mode::NONE as u8;
+    view.devices.revision = 1;
+    // Port 48 is the last data volume, outside the old USB mask.
+    view.devices.ports = 1 << 47;
+    assert!(view.canonical());
+    assert_eq!(view.content_hash(), 0x2092_60c6_bb02_2de1);
+    view.devices.writable = 1 << 47;
+    assert!(view.canonical());
+    assert_eq!(view.content_hash(), 0x3236_210d_ba2f_7061);
+    view.devices.ports = 0;
     assert!(!view.canonical());
 }
