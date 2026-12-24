@@ -1,7 +1,7 @@
 //! Generation-bound NVMe block transport. A completed IRQ is never a receipt.
 pub use crate::controller::{
     ACQUIRE, CLOCK, COMPLETE, FETCH, GRANT, IO, PUBLISH, READ_ARENA, READ_REGISTER, WRITE_ARENA,
-    WRITE_REGISTER,
+    WRITE_REGISTER, ZERO_ARENA,
 };
 use crate::protocol::Error;
 pub const ENDPOINT: u64 = 7;
@@ -67,8 +67,9 @@ impl Segment {
         })
     }
 }
-/// Validated GATHER runs: 1..=MAX_SEGMENTS non-empty runs whose pages fit
-/// the fixed write buffer together.
+/// Validated runs: 1..=MAX_SEGMENTS non-empty runs whose pages fit the fixed
+/// read buffer together. A request that writes them is checked against the
+/// smaller write buffer as well.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segments {
     items: [Segment; MAX_SEGMENTS],
@@ -198,6 +199,14 @@ pub fn parse_reap(value: u64) -> Result<(u16, u16, bool, u16, usize), Error> {
     reap_value(queue, head, (value >> 16) & 1 == 1, entries, max)?;
     Ok((queue, head, (value >> 16) & 1 == 1, entries, max))
 }
+/// Size of the fixed buffer that carries this operation's data.
+pub fn limit(operation: u64) -> usize {
+    if matches!(operation, WRITE | WRITE_FUA | GATHER) {
+        crate::nvme::MAX_WRITE_BYTES
+    } else {
+        crate::nvme::MAX_READ_BYTES
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Request {
     pub generation: u64,
@@ -260,7 +269,7 @@ impl Request {
             }
             READ | WRITE | WRITE_FUA => {
                 if r.bytes == 0
-                    || r.bytes as usize > crate::nvme::MAX_IO_BYTES
+                    || r.bytes as usize > limit(r.operation)
                     || r.bytes % 512 != 0
                     || r.buffer == 0
                     || r.lba.checked_add(u64::from(r.bytes) / 512).is_none()
@@ -272,7 +281,7 @@ impl Request {
                 if r.lba == 0
                     || r.lba > MAX_SEGMENTS as u64
                     || r.bytes == 0
-                    || r.bytes as usize > crate::nvme::MAX_IO_BYTES
+                    || r.bytes as usize > limit(r.operation)
                     || r.bytes % 4096 != 0
                     || r.buffer == 0
                 {

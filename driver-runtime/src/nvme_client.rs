@@ -1,6 +1,10 @@
 //! Storage-owner adapter to an already admitted NVMe process. This adapter
 //! conveys no partition or write grant: those remain with its trusted caller.
-use crate::{block::Error, nvme::MAX_IO_BYTES, nvme_process as wire};
+use crate::{
+    block::Error,
+    nvme::{MAX_READ_BYTES, MAX_WRITE_BYTES},
+    nvme_process as wire,
+};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Geometry {
     pub generation: u64,
@@ -63,7 +67,7 @@ impl<T: Transport> Client<T> {
         if geometry.generation == 0
             || geometry.namespace == 0
             || geometry.blocks == 0
-            || !(4096..=MAX_IO_BYTES).contains(&geometry.limit)
+            || !(4096..=MAX_READ_BYTES).contains(&geometry.limit)
             || !geometry.limit.is_power_of_two()
         {
             return Err(Error::InvalidRange);
@@ -84,13 +88,13 @@ impl<T: Transport> Client<T> {
     pub fn live(&self) -> bool {
         !self.closed && self.transport.live(self.geometry.generation)
     }
-    fn check(&mut self, lba: u64, bytes: usize) -> Result<(), Error> {
+    fn check(&mut self, lba: u64, bytes: usize, most: usize) -> Result<(), Error> {
         if !self.live() {
             self.quarantine();
             return Err(Error::Stale);
         }
         if bytes == 0
-            || bytes > MAX_IO_BYTES
+            || bytes > most
             || bytes % 512 != 0
             || lba
                 .checked_add((bytes / 512) as u64)
@@ -146,42 +150,21 @@ impl<T: Transport> Client<T> {
     // into commands no larger than the controller limit and keeps them in
     // flight together, so a smaller MDTS no longer costs extra round trips.
     pub fn read(&mut self, lba: u64, bytes: &mut [u8]) -> Result<(), Error> {
-        self.check(lba, bytes.len())?;
-        for (i, chunk) in bytes.chunks_mut(MAX_IO_BYTES).enumerate() {
-            self.send(
-                wire::READ,
-                lba + (i * MAX_IO_BYTES / 512) as u64,
-                &[],
-                chunk,
-            )?;
-        }
-        Ok(())
+        self.check(lba, bytes.len(), MAX_READ_BYTES)?;
+        self.send(wire::READ, lba, &[], bytes)
     }
     pub fn write(&mut self, lba: u64, bytes: &[u8], durable: bool) -> Result<(), Error> {
-        self.check(lba, bytes.len())?;
-        for (i, chunk) in bytes.chunks(MAX_IO_BYTES).enumerate() {
-            self.send(
-                if durable {
-                    wire::WRITE_FUA
-                } else {
-                    wire::WRITE
-                },
-                lba + (i * MAX_IO_BYTES / 512) as u64,
-                chunk,
-                &mut [],
-            )
-            .map_err(|error| {
-                // Earlier chunks already reached the device. Losing the
-                // owner before the next submission is still a partial write,
-                // never a definite refusal of the whole caller request.
-                if i == 0 {
-                    error
-                } else {
-                    Error::UnknownCommit
-                }
-            })?;
-        }
-        Ok(())
+        self.check(lba, bytes.len(), MAX_WRITE_BYTES)?;
+        self.send(
+            if durable {
+                wire::WRITE_FUA
+            } else {
+                wire::WRITE
+            },
+            lba,
+            bytes,
+            &mut [],
+        )
     }
     /// Linux blk-mq style request grouping, preserving the caller's scatter
     /// order in a bounded arena. Validate the entire list before dispatch.
@@ -192,10 +175,10 @@ impl<T: Transport> Client<T> {
         let mut total = 0usize;
         for &(lba, pages) in runs {
             let bytes = pages.checked_mul(4096).ok_or(Error::InvalidRange)?;
-            self.check(lba, bytes)?;
+            self.check(lba, bytes, MAX_READ_BYTES)?;
             total = total.checked_add(bytes).ok_or(Error::InvalidRange)?;
         }
-        if total > MAX_IO_BYTES || total != out.len() {
+        if total > MAX_READ_BYTES || total != out.len() {
             return Err(Error::InvalidRange);
         }
         if let Err(e) = self
@@ -226,7 +209,7 @@ impl<T: Transport> Client<T> {
                 return Err(Error::InvalidRange);
             }
         }
-        if pages * 4096 > MAX_IO_BYTES {
+        if pages * 4096 > MAX_WRITE_BYTES {
             return Err(Error::InvalidRange);
         }
         if !self.live() {

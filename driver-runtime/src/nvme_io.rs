@@ -74,6 +74,14 @@ impl<P: Platform> Gate<P> {
         let offset = self.owner_range(address, bytes.len())?;
         self.platform.write_arena(offset, bytes)
     }
+    /// Zero whole pages in one owner copy budget, with no caller-supplied pointer.
+    pub fn owner_zero(&mut self, address: u64, length: usize) -> Result<(), Error> {
+        let offset = self.owner_range(address, length)?;
+        if offset & 4095 != 0 || length & 4095 != 0 {
+            return Err(Error::Range);
+        }
+        self.platform.zero_arena(offset, length)
+    }
     fn owner_range(&self, address: u64, length: usize) -> Result<u64, Error> {
         if self.closed {
             return Err(Error::Stale);
@@ -150,6 +158,14 @@ impl<P: Platform> Gate<P> {
                         u32::from_le_bytes(m.payload[..4].try_into().unwrap()),
                     )?
                 }
+                m.payload.fill(0);
+            }
+            wire::ZERO_ARENA => {
+                if m.length != 8 || m.payload[8..] != [0; 248] {
+                    return Err(Error::Range);
+                }
+                let length = u64::from_le_bytes(m.payload[..8].try_into().unwrap());
+                self.owner_zero(m.value, usize::try_from(length).map_err(|_| Error::Range)?)?;
                 m.payload.fill(0);
             }
             wire::READ_ARENA | wire::WRITE_ARENA => {

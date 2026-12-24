@@ -34,7 +34,12 @@ pub mod operation {
     /// Reply.content contains an opaque picker token (8 bytes), never file data.
     pub const OPEN_SCOPE: u64 = 23;
     pub const DISK_SPACE: u64 = 24;
+    /// Health of the disk whose `disk_info::Disk::id` is in `object`.
     pub const DISK_HEALTH: u64 = 25;
+    /// One inventory page. Start at object zero, then pass the next index
+    /// and catalog_revision. An unchanged refresh returns END, a stale
+    /// continuation returns STALE.
+    pub const DISK_LIST: u64 = 26;
 }
 pub mod status {
     pub const OK: u64 = 0;
@@ -130,10 +135,14 @@ impl FileRequest {
         if disk_info_operation(self.operation) {
             return self.window_id != 0
                 && self.window_generation != 0
-                && self.object == 0
+                && match self.operation {
+                    operation::DISK_SPACE => self.object == 0,
+                    operation::DISK_HEALTH => self.object != 0,
+                    _ => self.object == 0 || self.catalog_revision != 0,
+                }
                 && self.parent == ROOT
                 && self.expected_version == 0
-                && self.catalog_revision == 0
+                && (self.catalog_revision == 0 || self.operation == operation::DISK_LIST)
                 && self.mount_generation == 0
                 && self.name_len == 0
                 && self.content_len == 0
@@ -335,7 +344,10 @@ impl FileRequest {
 
 /// Metadata only: no content, mutations, mount changes or raw device access.
 pub const fn disk_info_operation(op: u64) -> bool {
-    matches!(op, operation::DISK_SPACE | operation::DISK_HEALTH)
+    matches!(
+        op,
+        operation::DISK_SPACE | operation::DISK_HEALTH | operation::DISK_LIST
+    )
 }
 pub const fn metadata_operation(op: u64) -> bool {
     matches!(op, operation::LIST_V2 | operation::STAT_V2)
