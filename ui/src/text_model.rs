@@ -88,6 +88,14 @@ pub fn matches_scrolled(
     for i in 0..template.len as usize {
         let mut expected = crate::text_size::sized(template.nodes[i]);
         let actual = document.nodes[i];
+        // The rows of a list have values, their prototype has none.
+        if crate::virtual_list::in_template(template, i) {
+            expected.text_start = actual.text_start;
+            if template.text_of(i) != document.text_of(i) || expected != actual {
+                return false;
+            }
+            continue;
+        }
         if expected.bindings[2] != 0 {
             return false;
         }
@@ -181,15 +189,17 @@ fn bind_copied(
     out.text.fill(0);
     let mut text = Text::EMPTY;
     for i in 0..out.len as usize {
+        // The rows of a list have values, their prototype has none.
+        let prototype = crate::virtual_list::in_template(out, i);
         let node = &mut out.nodes[i];
         if node.bindings[2] != 0 {
             return Err(crate::Error::Binding);
         }
-        if node.bindings[1] != 0 {
+        if node.bindings[1] != 0 && !prototype {
             node.value = bound_value(model, node.bindings[1]).ok_or(crate::Error::Binding)?;
         }
         text.clear();
-        let label = if node.bindings[0] == 0 {
+        let label = if node.bindings[0] == 0 || prototype {
             let start = node.text_start as usize;
             core::str::from_utf8(
                 source
@@ -216,7 +226,7 @@ fn bind_copied(
             (4, crate::state::DISABLED),
             (5, crate::state::SELECTED),
         ] {
-            if node.bindings[slot] != 0 {
+            if node.bindings[slot] != 0 && !prototype {
                 let value = model
                     .flag(node.bindings[slot])
                     .ok_or(crate::Error::Binding)?;

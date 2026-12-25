@@ -57,6 +57,18 @@ pub mod permission {
     /// With SELECTED_FILE_READ: also the other pictures in the folder of a
     /// picture the person chose, one at a time (`picker::BESIDE`).
     pub const FOLDER_PICTURES_READ: u64 = 128;
+    /// Memory for machine code that the application makes itself while it runs,
+    /// such as compiled scripts. No page is writable and executable at once.
+    pub const RUN_OWN_CODE: u64 = 256;
+    /// Ask the person for connections to the internet. Every connection still
+    /// needs their consent; without this right the application cannot ask.
+    pub const INTERNET: u64 = 512;
+    /// Choose the keyboard layout. Reading it needs no right.
+    pub const KEYBOARD_LAYOUT_WRITE: u64 = 1024;
+    /// Read the accounts of the computer and ask for changes. It works only in
+    /// the session of an administrator, whom the system asks before an account
+    /// gains or loses anything.
+    pub const ACCOUNTS_WRITE: u64 = 2048;
     pub const KNOWN: u64 = SELECTED_FILE_READ
         | SELECTED_FILE_WRITE
         | DESKTOP_APPEARANCE_WRITE
@@ -64,7 +76,11 @@ pub mod permission {
         | GPU_RENDER
         | DISK_INFO_READ
         | DATE_TIME_WRITE
-        | FOLDER_PICTURES_READ;
+        | FOLDER_PICTURES_READ
+        | RUN_OWN_CODE
+        | INTERNET
+        | KEYBOARD_LAYOUT_WRITE
+        | ACCOUNTS_WRITE;
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -215,12 +215,22 @@ signed metadata and therefore the complete package digest.
 Application memory requests are 4096 through 4,294,967,295 × 4096 bytes. I/O requests are 1 through
 16 MiB. Native entry has no surface or window dimensions; window entry requires
 at least one surface and dimensions 64–4096. Requests never override host policy.
-Permission bits 0–7 are selected-file read, selected-file write, desktop
+Permission bits 0–10 are selected-file read, selected-file write, desktop
 appearance write, system-metrics read, GPU rendering, disk information read,
-date and time write, and reading other pictures in the folder of a selected
-one. Browsing neighbouring pictures requires bits 0 and 7 together. The host
-refuses unknown bits. None grants raw-disk access, arbitrary process control
-or a privileged role.
+date and time write, reading other pictures in the folder of a selected one,
+running code of its own, asking for internet connections and changing the
+keyboard layout. Browsing
+neighbouring pictures requires bits 0 and 7 together. The host refuses unknown
+bits. None grants raw-disk access, arbitrary process control or a privileged
+role.
+
+Bit 8 (256) lends memory for machine code that the application makes while it
+runs, such as compiled scripts. A page is writable or executable, never both.
+Without it only the signed executable and signed native libraries run. Bit 9
+(512) lets the application ask for connections; each still needs the person's
+consent in the network panel. Without it the request is refused at once. The
+installation question names both, and the list of installed applications shows
+which of them can reach the internet.
 
 Each component record stores its kind at offset 0 (u16), six zero bytes, the
 absolute offset at 8 (u64), the length at 16 (u64), the SHA-256 at 24 and a
@@ -514,6 +524,34 @@ a file whose name `picker::picture` accepts; no other name, no subfolder and no
 list of the folder is given out. The selected file itself always counts. It
 answers 2 when that file is no longer in the folder. Each new scope is one of the
 64: release the old one with CANCEL.
+
+## Keyboard layouts
+
+`osaiku_runtime::keyboard` lists the layouts of the computer and names the one in
+use; that needs no permission. `KEYBOARD_LAYOUT_WRITE` (bit 10) lets a package
+`choose` one for the person whose session is open, and in the session of an
+administrator `install` a layout file for everybody or `remove` an installed one.
+The system checks the file and saves it; ask for the `outcome`. The format is in
+`sdk/runtime/src/keyboard.rs`.
+
+## Accounts
+
+`osaiku_runtime::accounts` lists the people who may use the computer and asks for
+changes: a new account, a new name, another role, disabling, enabling, deletion.
+It needs `ACCOUNTS_WRITE` (bit 11) and the session of an administrator; every
+other caller gets PERMISSION_DENIED. An application only asks, one request at a
+time, and then polls the `outcome`. The reply belongs to the requesting process
+generation. A caller without a matching request receives `NotPossible`. While
+the session is locked the reply waits until the administrator returns.
+The built-in `dev.osaiku.accounts` identity is reserved for the signed boot bank.
+The system shows its own page before it gives
+or takes anything; only a new name is saved without a question. `Add` and
+`HandOver` lock the computer for the person who draws the signature, so expect
+the answer after an unlock. Names consist of letters, digits, spaces and ASCII
+punctuation, at most 48 bytes. No signature, no recovery code and nobody's
+documents reach an application.
+
+## Files opened from outside
 
 `picker::OpenScope` is a 40-byte authenticated host message for the exact file
 opened in Files. The scope permits reading. For a native file it also permits

@@ -25,7 +25,10 @@ fn every_admitted_size_carries_every_character_inside_its_line_box() {
                 .collect();
             // Sixteen levels, expanded to the full 0..=255 range.
             assert!(pixels.iter().all(|alpha| alpha % 17 == 0));
-            if character != ' ' {
+            // Both forms of non-breaking space have an advance but no ink.
+            if matches!(character, ' ' | '\u{a0}' | '\u{202f}') {
+                assert!(pixels.iter().all(|alpha| *alpha == 0));
+            } else {
                 assert!(
                     pixels.iter().any(|alpha| *alpha != 0),
                     "{character} at {size}px"
