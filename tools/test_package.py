@@ -156,6 +156,51 @@ url = "https://packages.example/hello.osapp"
                 (self.root / "bad.app").write_bytes(data)
                 self.run_tool("inspect", "bad.app", ok=False)
 
+    def test_signed_list_of_opened_files(self):
+        window = self.manifest.replace("[package]", '''[package]
+entry = "window"
+width = 640
+height = 480
+surfaces = 1
+permissions = 1''')
+        def opens(names, manifest=window):
+            return manifest + f"[opens]\nnames = {names}\n"
+        for names in ('["wav", "mp4", "y4m"]', '["wav"]', '["abcdefghijkl"]'):
+            (self.root / "app.toml").write_text(opens(names))
+            (self.root / "app.osapp").unlink(missing_ok=True)
+            self.pack()
+            expected = " ".join(sorted(names.strip('[]').replace('"', "").split(", ")))
+            self.assertIn(f"opens={expected}\n", self.run_tool("inspect", "app.osapp").stdout)
+        many = [f"a{n}" for n in range(100)]
+        for bad in (opens("[]"), opens('["MP4"]'), opens('[".mp4"]'), opens('["mp4", "mp4"]'),
+                    opens('["abcdefghijklm"]'), opens('["osapp"]'), opens('["txt", "pkg"]'),
+                    opens("[1]"), opens('"mp4"'), opens(many), opens('["mp4"]') + "other = 1\n",
+                    opens('["mp4"]', self.manifest), opens('["mp4"]', window.replace("permissions = 1", ""))):
+            (self.root / "app.toml").write_text(bad)
+            self.run_tool("pack", "app.toml", "--key", "private", "--output", "bad.app", ok=False)
+        # The stack and the budget keep their places beside the list.
+        extra = window.replace("[package]", "[package]\nstack_bytes = 262144\nprivate_data_bytes = 0")
+        for manifest, present in ((window, False), (extra, True)):
+            (self.root / "app.toml").write_text(opens('["mp4", "wav"]', manifest))
+            (self.root / "app.osapp").unlink(missing_ok=True)
+            self.pack()
+            report = self.run_tool("inspect", "app.osapp").stdout
+            self.assertEqual("stack_bytes=262144" in report, present)
+            self.assertEqual("private_data_bytes=0" in report, present)
+        original = (self.root / "app.osapp").read_bytes()
+        table = original.index(b"mp4 wav\0") - 192
+        for change in ({450: b"\4"}, {451: b"\1"}, {470: b"\1"}, {511: b"\1"}, {24: b"\0"}, {54: b"\1"},
+                       {468: b"\0"}, {468: b"\x08"}, {468: b"\6"}, {468: b"\1\1"}, {8: b"\4"}, {450: b"\1"},
+                       {table: b"wav mp4"}, {table: b"mp4 mp4"}, {table: b"MP4 wav"}, {table: b"mp4  wa"},
+                       {table: b"app wav"}, {table + 7: b"x"}):
+            data = bytearray(original)
+            for offset, value in change.items():
+                data[192 + offset:192 + offset + len(value)] = value
+            data[64:96] = hashlib.sha256(data[192:]).digest()
+            data[128:192] = self.key.sign(b"OSAIKU/application-package/v1\0" + data[:128])
+            (self.root / "bad.app").write_bytes(data)
+            self.run_tool("inspect", "bad.app", ok=False)
+
     def test_signed_category_and_unknown_category_refusal(self):
         manifest = self.manifest.replace('[package]', '[package]\ncategory = "office"')
         (self.root / "app.toml").write_text(manifest)

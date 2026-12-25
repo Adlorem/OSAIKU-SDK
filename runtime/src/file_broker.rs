@@ -98,7 +98,7 @@ impl Map {
                 }
                 binding.operations.iter().all(|op| match *op {
                     0 => true,
-                    a::OPEN => row.is_some_and(|r| r.kind == 1),
+                    a::OPEN | a::OPEN_WITH => row.is_some_and(|r| r.kind == 1),
                     a::ENTER => row.is_some_and(|r| r.kind == 2),
                     a::INSPECT => row.is_some_and(|r| r.kind == 3),
                     a::SELECT

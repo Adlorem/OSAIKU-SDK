@@ -53,6 +53,7 @@ pub mod packaged;
 pub mod private_data;
 pub mod private_memory;
 pub mod process;
+pub mod questions;
 #[cfg(target_arch = "x86_64")]
 pub mod raw;
 pub mod remote_work;
@@ -73,6 +74,7 @@ pub use native::*;
 
 pub mod devices;
 pub mod keyboard;
+pub mod opens;
 pub mod package_service;
 
 pub mod picker;

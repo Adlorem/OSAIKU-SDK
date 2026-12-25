@@ -12,6 +12,14 @@ unsafe impl Sync for Wire {}
 static WIRE: Wire = Wire(UnsafeCell::new([0; osaiku_ui::MAX_WIRE]));
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static RASTER: HostedRaster = HostedRaster::new();
+/// The question on its way and its answer, too large for the application stack.
+struct Inquiry(UnsafeCell<(crate::questions::Question, crate::questions::Answer)>);
+// As for WIRE: only the process's unique run() invocation accesses it.
+unsafe impl Sync for Inquiry {}
+static INQUIRY: Inquiry = Inquiry(UnsafeCell::new((
+    crate::questions::Question::EMPTY,
+    crate::questions::Answer::EMPTY,
+)));
 const INITD: ProcessId = ProcessId(1);
 
 struct State<A> {
@@ -101,6 +109,9 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                         }
                     }
                 }
+            }
+            if context.permissions & crate::launch::permission::AGENT_ANSWERS != 0 {
+                answer(&mut state.app, state.current);
             }
             let changed = state.app.poll()
                 | if state.app.tooltips() && state.tooltip.active() {
@@ -618,6 +629,27 @@ fn log_present_failure(app: u64, stage: &str, error: &impl core::fmt::Debug) {
     {
         let _ = crate::log_write(line.as_str());
     }
+}
+
+/// Let the application answer the question that an agent has for this window.
+#[inline(never)]
+fn answer(app: &mut impl WindowApplication, current: Identity) {
+    // SAFETY: run's process-wide guard uniquely owns INQUIRY forever.
+    let (question, answer) = unsafe { &mut *INQUIRY.0.get() };
+    if !crate::questions::next(question) {
+        return;
+    }
+    let own = (question.window, question.incarnation) == (current.window, current.incarnation);
+    // An unanswered question ends at its time limit.
+    if let Some(text) = question.text().filter(|_| own) {
+        let mut page = crate::questions::Page::new(&mut answer.text, question.offset as usize);
+        answer.revision = app.answer(text, &mut page);
+        answer.length = page.written() as u32;
+        answer.total = page.total().min(u32::MAX as usize) as u32;
+        let _ = crate::questions::reply(question.id, answer);
+    }
+    clear(&mut question.text);
+    clear(&mut answer.text);
 }
 
 fn send(target: ProcessEndpoint, bytes: &[u8], handoff: bool, kind: u64, id: u64) {
