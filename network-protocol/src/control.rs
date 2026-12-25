@@ -39,6 +39,17 @@ pub const ACTIVE_REMEMBERED: u64 = 7;
 pub const SAVING_PERMISSION: u64 = 8;
 pub const SAVE_FAILED: u64 = 9;
 
+/// Where a request leads. The broker decides it from the address and from the
+/// subnet of this computer and overwrites what the application wrote here. A
+/// permission for one place never covers the other. Looking up a name counts
+/// as the internet, whatever address it returns.
+pub const SCOPE: usize = 383;
+pub const SCOPE_INTERNET: u8 = 1;
+pub const SCOPE_LOCAL: u8 = 2;
+pub fn local(m: &super::Message) -> bool {
+    m.data[SCOPE] == SCOPE_LOCAL
+}
+
 /// One compact slot in OUTBOUND_LIST. An empty slot has ID zero.
 pub const LIST_ENTRY: usize = 9;
 pub const LIST_BYTES: usize = LIST_ENTRY * OUTBOUND_ROWS;

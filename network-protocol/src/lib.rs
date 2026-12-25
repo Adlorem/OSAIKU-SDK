@@ -207,6 +207,18 @@ pub fn ipv4(bytes: [u8; 4]) -> u64 {
 pub fn unicast(address: u64) -> bool {
     address <= u32::MAX as u64 && !matches!((address >> 24) as u8, 0 | 127 | 224..=255)
 }
+/// Addresses that lead to devices nearby and never to the internet: private
+/// networks, link-local ones and the shared range of an operator.
+pub fn private(address: u64) -> bool {
+    let within = |[a, b]: [u8; 2], bits: u32| {
+        address <= u32::MAX as u64 && (address ^ ipv4([a, b, 0, 0])) >> (32 - bits) == 0
+    };
+    within([10, 0], 8)
+        || within([172, 16], 12)
+        || within([192, 168], 16)
+        || within([169, 254], 16)
+        || within([100, 64], 10)
+}
 pub fn hostname(name: &[u8]) -> bool {
     !name.is_empty()
         && name.len() <= 253
