@@ -551,6 +551,40 @@ the answer after an unlock. Names consist of letters, digits, spaces and ASCII
 punctuation, at most 48 bytes. No signature, no recovery code and nobody's
 documents reach an application.
 
+## Questions of an agent
+
+A window can answer questions about its data with text. An agent then knows every
+part of a schematic or every row of a list, and never has to read a picture. The
+package needs `AGENT_ANSWERS` (bit 13), which the person sees at the installation,
+and the application implements one method:
+
+```rust
+fn answer(&mut self, question: &str, page: &mut questions::Page<'_>) -> u64 {
+    // Write the whole answer each time. `Page` keeps the part that was asked for.
+    query::answer(&self.data, question, page);
+    self.data.revision
+}
+```
+
+A question is one line of at most 512 bytes: a command of the application and its
+words. Two commands mean the same in every window. `help` lists the commands.
+`about SENTENCE` gives the facts that belong to what a person wrote, in short. The
+names, the rest of the commands and the form of the answers are the application's.
+Prefer lines with tabs between the fields, exact names from the data, and a clear
+sentence where there is nothing to show.
+
+An answer has any length and travels in pages of 4096 bytes, each asked for again
+with a larger offset. The number that the method returns must change with the data:
+pages with different numbers do not fit together. Answer from memory, within a
+second; after five the question is given up. An answer changes nothing in the
+window, and it must not contain what the person would not expect an agent to read.
+
+Only the Assistant can ask, and only a window that the person has shared: with the
+agent of Remote work, or with the conversation of the Assistant by a press on
+**Talk about this window**. The system checks the permission, the share and the
+window for each question, and refuses all of them while the login page covers the
+desktop. `osaiku_runtime::questions` has the records and the native calls.
+
 ## Files opened from outside
 
 `picker::OpenScope` is a 40-byte authenticated host message for the exact file

@@ -69,6 +69,9 @@ pub mod permission {
     /// the session of an administrator, whom the system asks before an account
     /// gains or loses anything.
     pub const ACCOUNTS_WRITE: u64 = 2048;
+    /// Answer an agent's questions about the data of a window that the person
+    /// has shared with it. The answers only read, see `questions` in the runtime.
+    pub const AGENT_ANSWERS: u64 = 8192;
     pub const KNOWN: u64 = SELECTED_FILE_READ
         | SELECTED_FILE_WRITE
         | DESKTOP_APPEARANCE_WRITE
@@ -80,7 +83,8 @@ pub mod permission {
         | RUN_OWN_CODE
         | INTERNET
         | KEYBOARD_LAYOUT_WRITE
-        | ACCOUNTS_WRITE;
+        | ACCOUNTS_WRITE
+        | AGENT_ANSWERS;
 }
 
 #[derive(Clone, Copy, Debug)]
