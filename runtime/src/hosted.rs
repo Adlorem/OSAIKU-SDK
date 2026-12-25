@@ -108,6 +108,14 @@ pub trait WindowApplication: Sized {
     fn image_damage(&self) -> Option<osaiku_ui::surface::Rect> {
         None
     }
+    /// Answer an agent's question about this window's data, from the tables of
+    /// the application and without changing anything. Write the whole answer; the
+    /// page keeps the part that was asked for. The result is the revision of the
+    /// data: parts with different numbers do not fit together. Needs
+    /// `permission::AGENT_ANSWERS`; `questions` says what every window answers.
+    fn answer(&mut self, _question: &str, _page: &mut crate::questions::Page<'_>) -> u64 {
+        0
+    }
     /// Private extension message from the authenticated lifecycle host. The
     /// sender is supplied by kernel IPC. A successful reply only acknowledges
     /// the extension; the host must request ordinary presentation separately.

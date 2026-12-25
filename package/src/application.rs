@@ -75,6 +75,9 @@ pub mod permission {
     /// Read which program opens which files, and choose it for the person whose
     /// session is open.
     pub const FILE_PROGRAMS_WRITE: u64 = 4096;
+    /// Answer an agent's questions about the data of a window that the person
+    /// has shared with it. The answers only read, see `questions` in the runtime.
+    pub const AGENT_ANSWERS: u64 = 8192;
     pub const KNOWN: u64 = SELECTED_FILE_READ
         | SELECTED_FILE_WRITE
         | DESKTOP_APPEARANCE_WRITE
@@ -87,7 +90,8 @@ pub mod permission {
         | INTERNET
         | KEYBOARD_LAYOUT_WRITE
         | ACCOUNTS_WRITE
-        | FILE_PROGRAMS_WRITE;
+        | FILE_PROGRAMS_WRITE
+        | AGENT_ANSWERS;
 }
 
 #[derive(Clone, Copy, Debug)]
