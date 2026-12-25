@@ -24,6 +24,9 @@ pub const DEFAULT_PRIVATE_DATA_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_PRIVATE_DATA_BYTES: u64 = 256 * 1024 * 1024;
 pub const MIN_STACK_BYTES: u32 = 16 * 1024;
 pub const MAX_STACK_BYTES: u32 = 1024 * 1024;
+/// Which optional values byte 450 of the manifest says are given.
+const PRIVATE_DATA_GIVEN: u8 = 1;
+const STACK_GIVEN: u8 = 2;
 
 /// Signed discovery metadata only; categories confer no runtime privileges.
 pub mod category {
@@ -69,6 +72,9 @@ pub mod permission {
     /// the session of an administrator, whom the system asks before an account
     /// gains or loses anything.
     pub const ACCOUNTS_WRITE: u64 = 2048;
+    /// Read which program opens which files, and choose it for the person whose
+    /// session is open.
+    pub const FILE_PROGRAMS_WRITE: u64 = 4096;
     pub const KNOWN: u64 = SELECTED_FILE_READ
         | SELECTED_FILE_WRITE
         | DESKTOP_APPEARANCE_WRITE
@@ -80,7 +86,8 @@ pub mod permission {
         | RUN_OWN_CODE
         | INTERNET
         | KEYBOARD_LAYOUT_WRITE
-        | ACCOUNTS_WRITE;
+        | ACCOUNTS_WRITE
+        | FILE_PROGRAMS_WRITE;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -127,7 +134,7 @@ impl<'a> Manifest<'a> {
         }
         let version = u32_at(bytes, 8);
         if (domain == Domain::Application
-            && (&bytes[..8] != b"OSAMNF01" || !matches!(version, 1..=4)))
+            && (&bytes[..8] != b"OSAMNF01" || !matches!(version, 1..=5)))
             || (domain == Domain::Driver
                 && (&bytes[..8] != b"OSADMF01" || !matches!(version, 1 | 2 | 3)))
         {
@@ -146,10 +153,18 @@ impl<'a> Manifest<'a> {
         {
             return Err(Error::Limit);
         }
+        let opens = if domain == Domain::Application && version == 5 {
+            usize::from(u16_at(bytes, 468))
+        } else {
+            0
+        };
+        if opens > crate::opens::MAX_BYTES {
+            return Err(Error::Limit);
+        }
         let extra = if domain == Domain::Driver {
             crate::driver::extension(bytes)?
         } else {
-            0
+            (opens + 7) & !7
         };
         let table = ((MANIFEST_BYTES + compatibility_len + 7) & !7) + extra;
         if table + count * DESCRIPTOR_BYTES != bytes.len() {
@@ -173,13 +188,19 @@ impl<'a> Manifest<'a> {
                     p.id == id && !p.optional && p.version.major == 1 && p.version.minor >= 1
                 })
             };
-            // v4 bit 0 distinguishes an explicit zero disk budget from the default.
-            if version == 4 {
-                if bytes[450] > 1 {
-                    return Err(Error::Manifest);
-                }
-                zero(&bytes[451..456])?;
-                zero(&bytes[468..512])?;
+            // An explicit zero disk budget differs from the default one. The
+            // stack is always given in v4, and in v5 when its bit is set.
+            let given = match version {
+                4 => PRIVATE_DATA_GIVEN,
+                5 => PRIVATE_DATA_GIVEN | STACK_GIVEN,
+                _ => 0,
+            };
+            if bytes[450] & !given != 0 {
+                return Err(Error::Manifest);
+            }
+            zero(&bytes[451..456])?;
+            zero(&bytes[470..512])?;
+            if version == 4 || bytes[450] & STACK_GIVEN != 0 {
                 let stack = u32_at(bytes, 464);
                 if !(MIN_STACK_BYTES..=MAX_STACK_BYTES).contains(&stack)
                     || stack % 4096 != 0
@@ -191,10 +212,21 @@ impl<'a> Manifest<'a> {
                     return Err(Error::Compatibility);
                 }
             } else {
-                zero(&bytes[450..456])?;
-                zero(&bytes[464..512])?;
+                zero(&bytes[464..468])?;
             }
-            if version == 3 || bytes[450] == 1 {
+            if version == 5 {
+                // Only a window can show the file, and only this right reads it.
+                if u16_at(bytes, 54) != 2 || u64_at(bytes, 24) & permission::SELECTED_FILE_READ == 0
+                {
+                    return Err(Error::Manifest);
+                }
+                let list = &bytes[table - extra..table];
+                crate::opens::Opens::parse(&list[..opens])?;
+                zero(&list[opens..])?;
+            } else {
+                zero(&bytes[468..470])?;
+            }
+            if version == 3 || bytes[450] & PRIVATE_DATA_GIVEN != 0 {
                 if u64_at(bytes, 456) > MAX_PRIVATE_DATA_BYTES {
                     return Err(Error::Limit);
                 }
@@ -353,13 +385,24 @@ impl<'a> Manifest<'a> {
     }
     /// Signed per-release disk limit. None preserves the v1/v2 storage contract.
     pub fn private_data_bytes(&self) -> Option<u64> {
-        (self.domain == Domain::Application && (u32_at(self.bytes, 8) == 3 || self.bytes[450] == 1))
+        (self.domain == Domain::Application
+            && (u32_at(self.bytes, 8) == 3 || self.bytes[450] & PRIVATE_DATA_GIVEN != 0))
             .then(|| u64_at(self.bytes, 456))
     }
     /// Initial application thread only. Earlier manifests keep the platform default.
     pub fn stack_bytes(&self) -> Option<u32> {
-        (self.domain == Domain::Application && u32_at(self.bytes, 8) == 4)
+        (self.domain == Domain::Application
+            && (u32_at(self.bytes, 8) == 4 || self.bytes[450] & STACK_GIVEN != 0))
             .then(|| u32_at(self.bytes, 464))
+    }
+    /// The files it opens, by the ending of their names.
+    pub fn opens(&self) -> crate::opens::Opens<'a> {
+        if self.domain != Domain::Application || u32_at(self.bytes, 8) != 5 {
+            return crate::opens::Opens::NONE;
+        }
+        let at = (MANIFEST_BYTES + usize::from(u16_at(self.bytes, 60)) + 7) & !7;
+        crate::opens::Opens::parse(&self.bytes[at..at + usize::from(u16_at(self.bytes, 468))])
+            .unwrap()
     }
     pub fn threads(&self) -> u16 {
         u16_at(self.bytes, 48)

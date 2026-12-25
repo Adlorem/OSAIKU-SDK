@@ -24,9 +24,8 @@ pub mod feedback {
     // Feedback values 2 and 3 are retired.
     pub const FILE_CREATED: u64 = 4;
     pub const ARTIFACT_SELECTED: u64 = 5;
-    /// Opening is unavailable; the file remains selectable and copyable.
-    pub const USB_COPY_ONLY: u64 = 6;
-    // Feedback 7 (model picker hint) is retired and refused.
+    // Feedback 6 (no opening from USB) and 7 (model picker hint) are retired
+    // and refused.
 }
 pub mod action {
     pub const OPEN: u64 = 1;
@@ -56,6 +55,8 @@ pub mod action {
     pub const DISMISS: u64 = 48;
     /// Select a native file/folder for an already bound model chooser.
     pub const CHOOSE_MODEL: u64 = 54;
+    /// Let the person choose the program that opens this file.
+    pub const OPEN_WITH: u64 = 55;
 }
 // Compile-time protocol guard, including each command rather than assuming
 // future additions will preserve the numeric ordering of either family.
@@ -70,6 +71,7 @@ const _: () = {
         action::REMOVE,
         action::COMMIT_RENAME,
         action::DISMISS,
+        action::OPEN_WITH,
     ];
     let mut i = 0;
     while i < commands.len() {
@@ -316,7 +318,6 @@ impl View {
                     | feedback::FOLDER_CREATED
                     | feedback::FILE_CREATED
                     | feedback::ARTIFACT_SELECTED
-                    | feedback::USB_COPY_ONLY
             )
             || (self.feedback != feedback::NONE
                 && !matches!(

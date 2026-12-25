@@ -73,6 +73,7 @@ pub use native::*;
 
 pub mod devices;
 pub mod keyboard;
+pub mod opens;
 pub mod package_service;
 
 pub mod picker;

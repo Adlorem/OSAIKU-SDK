@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -26,6 +27,8 @@ DOMAINS = {"application": (1, b"OSAPPK01", b"OSAIKU/application-package/v1\0"),
            "driver-gpu": (9, b"OSADGP01", b"OSAIKU/driver-gpu/v1\0")}
 PACKAGE_LIMIT = 256 * 1024 * 1024
 APPLICATION_ELF_LIMIT = 192 * 1024 * 1024
+# Files that only the system opens: packages, keys, sources and updates.
+SYSTEM_ENDINGS = {"app", "osadrv", "osakey", "osap", "osapp", "osasrc", "pkg"}
 
 
 def read(path, limit):
@@ -155,8 +158,27 @@ def require_1_1(requirements, ident, field, name):
     return requirements
 
 
+def opens_list(config, package):
+    """The endings of the files that the application opens, in their one form."""
+    fields(config, ("names",), ("names",))
+    names = config["names"]
+    if (not isinstance(names, list) or not names
+            or not all(isinstance(n, str) and re.fullmatch("[a-z0-9]{1,12}", n) for n in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("opens.names must be different endings of small letters and digits, without a dot")
+    system = sorted(set(names) & SYSTEM_ENDINGS)
+    if system:
+        raise ValueError(f"only the system opens files with these endings: {', '.join(system)}")
+    if package.get("entry", "native") != "window" or not package.get("permissions", 0) & 1:
+        raise ValueError("opens needs a window and permission 1, selected-file read")
+    data = " ".join(sorted(names)).encode("ascii")
+    if len(data) > 256:
+        raise ValueError("opens.names takes more than 256 bytes")
+    return data
+
+
 def pack(config, base, key, driver=False):
-    fields(config, ("package", "compatibility", "resources", "driver", "matches", "dependencies", "gpu") if driver else ("package", "compatibility", "resources"), ("package", "compatibility", "driver", "matches") if driver else ("package", "compatibility"))
+    fields(config, ("package", "compatibility", "resources", "driver", "matches", "dependencies", "gpu") if driver else ("package", "compatibility", "resources", "opens"), ("package", "compatibility", "driver", "matches") if driver else ("package", "compatibility"))
     gpu = config.get("gpu") if driver else None
     p = config["package"]
     fields(p, ("id", "name", "version", "sdk", "release", "epoch", "executable", "permissions",
@@ -177,6 +199,10 @@ def pack(config, base, key, driver=False):
             raise ValueError("stack_bytes must fit application RAM and be 16 KiB to 1 MiB in 4096-byte pages")
         version = 4
         requirements = require_1_1(requirements, 1, "stack_bytes", "PROCESS_CONTEXT")
+    opens = b""
+    if "opens" in config:
+        opens = opens_list(config["opens"], p)
+        version = 5
     compat = compatibility(requirements)
     resources = config.get("resources", [])
     if len(resources) > 128:
@@ -210,7 +236,8 @@ def pack(config, base, key, driver=False):
         if content_bytes > PACKAGE_LIMIT:
             raise ValueError("package exceeds limit")
         components.append((kind, resource["name"], data))
-    extension = bytearray()
+    # The files that an application opens, or what a driver adds.
+    extension = opens.ljust((len(opens) + 7) & ~7, b"\0")
     if driver:
         d = config["driver"]
         fields(d, ("classes", "cpu_permille", "irq_per_second", "queue", "isolation", "reset", "include_public_key"), ("classes", "cpu_permille", "queue", "isolation", "reset"))
@@ -248,9 +275,10 @@ def pack(config, base, key, driver=False):
     metadata[320:384] = fixed(p["version"], 64)
     metadata[384:448] = fixed(p.get("sdk", "0.1.0"), 64)
     struct.pack_into("<H", metadata, 448, category)
-    if not driver and version == 4:
-        metadata[450] = int("private_data_bytes" in p)
-        struct.pack_into("<I", metadata, 464, p["stack_bytes"])
+    if not driver and version >= 4:
+        metadata[450] = int("private_data_bytes" in p) | (2 if version == 5 and "stack_bytes" in p else 0)
+        struct.pack_into("<IH", metadata, 464, p.get("stack_bytes", 0), len(opens))
+        metadata[table-len(extension):table] = extension
     if "private_data_bytes" in p:
         struct.pack_into("<Q", metadata, 456, p["private_data_bytes"])
     if driver:

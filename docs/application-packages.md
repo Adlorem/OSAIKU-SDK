@@ -55,6 +55,29 @@ not infer that approval or update a runtime catalog. A catalog must additionally
 reject a different digest for an already published release and bind approval to
 its current identity, policy and operation generation.
 
+## Files an application opens
+
+A package names the files it can open by their endings, without the dot:
+
+```toml
+[opens]
+names = ["mp4", "wav"]
+```
+
+Files and the desktop use the lists of all installed applications to find the one
+for a double click. With one application the file opens at once. With several the
+system asks which one to use and can remember the answer for that person. The
+person changes it with "Open with..." in Files or in System Settings.
+
+The list is signed with the package and shown before installation. It grants no
+permission: the application still gets each file only after a person opened it.
+Every list needs `SELECTED_FILE_READ` and a window. An ending has at most 12
+lower-case letters and digits and the list at most 256 bytes. The endings of
+packages and drivers (`osapp`, `osap`, `osadrv`, ...) belong to the system.
+
+An application that declares files has to accept `picker::OpenScope`, see
+[Files opened from outside](#files-opened-from-outside).
+
 ## Application categories
 
 Set `category = "system"` (for example) in an application's `[package]`
@@ -190,7 +213,7 @@ bytes, and the envelope additionally covers all padding.
 
 | Manifest offset | Field |
 | --- | --- |
-| 0 / 8 / 12 | `OSAMNF01`, u32 manifest version 1 through 4, u32 metadata size |
+| 0 / 8 / 12 | `OSAMNF01`, u32 manifest version 1 through 5, u32 metadata size |
 | 16 / 24 | u64 monotonic release / requested permission bits |
 | 32 / 40 | u64 memory budget / I/O budget |
 | 48 / 50 / 52 | u16 threads (1–63 for applications, 1–16 for drivers), instances (1–64), surfaces (0–16) |
@@ -198,15 +221,25 @@ bytes, and the envelope additionally covers all padding.
 | 60 / 62 | u16 compatibility length / component count |
 | 64 / 192 | 128-byte ID / 128-byte display name |
 | 320 / 384 | 64-byte version label / 64-byte SDK label |
-| 448 | v2–v4 u16 category. In v1 bytes 448–511 are zero. |
-| 450–455 | v4 byte 450 is 1 for an explicit private data budget, 0 for the platform default. All remaining bytes and earlier versions use zeros. |
-| 456–463 | u64 private data budget for v3 or v4 with byte 450 set, otherwise zero. |
-| 464–511 | v4 u32 initial stack size in bytes at 464 followed by 44 zeros. Earlier versions use zeros throughout. |
+| 448 | v2–v5 u16 category. In v1 bytes 448–511 are zero. |
+| 450–455 | v4 and v5: bit 0 of byte 450 says that the private data budget is given, otherwise the platform default applies. v5: bit 1 says that the stack size is given. All remaining bits, bytes and earlier versions use zeros. |
+| 456–463 | u64 private data budget for v3, or with bit 0 of byte 450, otherwise zero. |
+| 464–467 | u32 initial stack size in bytes for v4, or with bit 1 of byte 450, otherwise zero. |
+| 468–469 | v5 u16 length of the list of opened files, 1–256 bytes, otherwise zero. |
+| 470–511 | Zeros. |
 
-Manifest v2–v4 category numbers are 0 Other, 1 System, 2 Utilities, 3 Office,
+In v5 the list of opened files stands between the padded compatibility record and
+the component descriptors, itself padded with zeros to eight bytes. It is the
+endings of file names, without the dot, in alphabetical order, each once, with one
+space between them: `mp4 wav y4m`. An ending has 1–12 small ASCII letters and
+digits. A package with a list has a window and asks for selected-file read. The
+endings `app`, `osadrv`, `osakey`, `osap`, `osapp`, `osasrc` and `pkg` belong to
+the system and are rejected.
+
+Manifest v2–v5 category numbers are 0 Other, 1 System, 2 Utilities, 3 Office,
 4 Graphics, 5 Multimedia, 6 Internet, 7 Games, 8 Development, 9 Education.
 All other numbers, unknown manifest versions and nonzero reserved bytes are
-rejected. The packer emits v4 for `stack_bytes`, v3 for `private_data_bytes`
+rejected. The packer emits v5 for `[opens]`, v4 for `stack_bytes`, v3 for `private_data_bytes`
 alone or with a category, v2 for a category alone and v1 when all are omitted.
 The v1–v3 encodings and existing known-answer vectors remain unchanged.
 The signed envelope and component format remain v1; a category change alters
@@ -534,6 +567,15 @@ administrator `install` a layout file for everybody or `remove` an installed one
 The system checks the file and saves it; ask for the `outcome`. The format is in
 `sdk/runtime/src/keyboard.rs`.
 
+## Programs for files
+
+`osaiku_runtime::opens` lists the kinds of files that the installed applications
+open, the applications for each kind and the choices of the person whose session is
+open. `choose` changes a choice, or lets the system ask again. All of it needs
+`FILE_PROGRAMS_WRITE` (bit 12), because the list names what is installed. It opens
+no file and starts no application. `BUSY` means that the system is still reading the
+list: ask again later.
+
 ## Accounts
 
 `osaiku_runtime::accounts` lists the people who may use the computer and asks for
@@ -554,8 +596,16 @@ documents reach an application.
 ## Files opened from outside
 
 `picker::OpenScope` is a 40-byte authenticated host message for the exact file
-opened in Files. The scope permits reading. For a native file it also permits
-editing when the recipient has selected-file WRITE permission.
+opened in Files or on the desktop. The scope permits reading. For a native file it
+also permits editing when the recipient has selected-file WRITE permission. A file
+on a stick or on another disk can only be read.
+
+The system starts the application like the Start menu does, waits for its window
+and then delivers the scope. An application with one instance that runs already
+gets the file in the open window. It may refuse, for example because of unsaved
+work: answer with `reply(false)`. The system then tells the person that the
+application cannot take the file now, and the application goes on undisturbed.
+
 Accept it only through `hosted::host_message`,
 for the exact window/incarnation and a fresh sequence, while the document can
 safely accept replacement. Return its correlated 24-byte acknowledgement. The

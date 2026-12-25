@@ -95,6 +95,9 @@ fn run() -> Result<(), String> {
                 if let Some(bytes) = package.manifest().private_data_bytes() {
                     println!("private_data_bytes={bytes}");
                 }
+                if !package.manifest().opens().is_empty() {
+                    println!("opens={}", package.manifest().opens().as_str());
+                }
             }
             if command == "verify" || command == "verify-driver" {
                 let policy_bytes = read(arg(2)?, policy::MAX_BYTES as u64)?;
