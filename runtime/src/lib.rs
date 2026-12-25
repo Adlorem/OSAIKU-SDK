@@ -5,6 +5,7 @@
 //! Safe native operations exist only on the freestanding x86_64 target. Host
 //! builds expose contracts for tooling/tests; they must not invoke raw traps.
 pub mod abi;
+pub mod accounts;
 pub mod agent;
 pub mod appearance;
 pub mod application;
@@ -42,6 +43,7 @@ pub mod metrics;
 pub mod model_manager;
 pub mod native_library;
 pub mod network;
+pub mod note;
 pub mod packages;
 pub mod reply_slot;
 pub mod threads;
@@ -70,6 +72,7 @@ mod native;
 pub use native::*;
 
 pub mod devices;
+pub mod keyboard;
 pub mod package_service;
 
 pub mod picker;

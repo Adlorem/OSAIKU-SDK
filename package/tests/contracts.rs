@@ -861,6 +861,86 @@ fn streaming_errors_poison_state_and_never_produce_a_verified_digest() {
     assert_eq!(v.finish(), Err(Error::Failed));
 }
 
+fn recheck(
+    b: &[u8],
+    installed: [u8; 32],
+    keys: &[TrustedKey],
+) -> Result<application::stream::Recheck<sha2::Sha256>, Error> {
+    application::stream::Recheck::begin(
+        &b[..192],
+        &b[192..848],
+        b.len() as u64,
+        &policy(keys),
+        Domain::Application,
+        installed,
+    )
+}
+#[test]
+fn an_installed_package_is_checked_again_with_one_hash() {
+    let b = app();
+    let keys = [trust(Domain::Application)];
+    let first =
+        application::stream::Verifier::new(&b[..192], &b[192..848], b.len() as u64, &policy(&keys))
+            .and_then(|mut v| v.push(&b[848..]).and_then(|()| v.finish_verified()))
+            .unwrap();
+    for chunk in 1..=65 {
+        let mut v = recheck(&b, first.sha256(), &keys).unwrap();
+        // The manifest helps to prepare before the last byte has passed.
+        assert_eq!(v.manifest().id(), first.manifest().id());
+        for bytes in b[848..].chunks(chunk) {
+            v.push(bytes).unwrap();
+        }
+        let again = v.finish().unwrap();
+        assert_eq!(again.sha256(), first.sha256());
+        assert_eq!(again.publisher(), first.publisher());
+        assert_eq!(again.length(), b.len() as u64);
+    }
+}
+#[test]
+fn a_changed_byte_or_a_wrong_length_never_passes_the_second_check() {
+    let b = app();
+    let keys = [trust(Domain::Application)];
+    let installed = digest(&b);
+    for offset in 192..b.len() {
+        let mut bad = b.clone();
+        bad[offset] ^= 1;
+        // A manifest that still reads well fails with the rest of the bytes.
+        let Ok(mut v) = recheck(&bad, installed, &keys) else {
+            continue;
+        };
+        v.push(&bad[848..]).unwrap();
+        assert_eq!(v.finish().err(), Some(Error::Digest), "{offset}");
+    }
+    let mut short = recheck(&b, installed, &keys).unwrap();
+    short.push(&b[848..b.len() - 1]).unwrap();
+    assert_eq!(short.finish().err(), Some(Error::Incomplete));
+    let mut long = recheck(&b, installed, &keys).unwrap();
+    long.push(&b[848..]).unwrap();
+    assert_eq!(long.push(&[0]), Err(Error::Chunk));
+    assert_eq!(long.finish().err(), Some(Error::Failed));
+}
+#[test]
+fn the_second_check_is_bound_to_the_installed_digest_and_to_today_s_trust() {
+    let b = app();
+    let keys = [trust(Domain::Application)];
+    // Another package of the same publisher is not the installed one.
+    let mut other = recheck(&b, digest(b"another package"), &keys).unwrap();
+    other.push(&b[848..]).unwrap();
+    assert_eq!(other.finish().err(), Some(Error::Digest));
+    let mut revoked = trust(Domain::Application);
+    revoked.revoked = true;
+    assert_eq!(
+        recheck(&b, digest(&b), &[revoked]).err(),
+        Some(Error::RevokedKey)
+    );
+    let mut forged = b.clone();
+    forged[130] ^= 1;
+    assert_eq!(
+        recheck(&forged, digest(&forged), &keys).err(),
+        Some(Error::Signature)
+    );
+}
+
 #[test]
 fn streaming_checks_resource_padding_hash_and_icon_shape_across_chunks() {
     let original = app();

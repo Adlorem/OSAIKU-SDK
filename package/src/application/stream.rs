@@ -138,6 +138,86 @@ impl Verifier {
     }
 }
 
+/// Reads a package again that `Verifier` accepted before, when it was
+/// installed. The same bytes have the same components, zero padding and signed
+/// payload, so one hash over the whole package replaces the three. The trust in
+/// its publisher can have changed since, so the signature is checked again.
+/// `H` is a SHA-256: the system brings one that uses its processor better.
+pub struct Recheck<H> {
+    /// Handed out only by `finish`, when every byte has passed.
+    proof: VerifiedManifest,
+    hash: H,
+    remaining: u64,
+    failed: bool,
+}
+impl<H: Digest> Recheck<H> {
+    /// `installed` is what `Verifier` returned for this package, kept where
+    /// only the system can write.
+    pub fn begin(
+        header: &[u8],
+        metadata: &[u8],
+        total: u64,
+        policy: &TrustPolicy<'_>,
+        domain: Domain,
+        installed: [u8; 32],
+    ) -> Result<Self, Error> {
+        let manifest = Manifest::parse_for(metadata, total, domain)?;
+        let envelope = Envelope::parse(header, total, domain)?;
+        if domain == Domain::Driver {
+            crate::driver::authorize(policy, envelope.key_id(), envelope.epoch(), &manifest)?;
+        }
+        envelope.authenticate(policy)?;
+        let mut hash = H::new();
+        hash.update(header);
+        hash.update(metadata);
+        let mut owned = [0; MAX_METADATA_BYTES];
+        owned[..metadata.len()].copy_from_slice(metadata);
+        Ok(Self {
+            remaining: envelope.payload_bytes() - metadata.len() as u64,
+            proof: VerifiedManifest {
+                domain,
+                metadata: owned,
+                metadata_len: metadata.len(),
+                total,
+                publisher: envelope.key_id(),
+                digest: installed,
+            },
+            hash,
+            failed: false,
+        })
+    }
+    /// What the package says of itself, to prepare for it while its bytes are
+    /// still being read. Nothing of it may run or be granted before `finish`.
+    pub fn manifest(&self) -> Manifest<'_> {
+        self.proof.manifest()
+    }
+    /// The bytes behind the metadata, in their order.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        if self.failed {
+            return Err(Error::Failed);
+        }
+        if bytes.is_empty() || bytes.len() > CHUNK_BYTES || bytes.len() as u64 > self.remaining {
+            self.failed = true;
+            return Err(Error::Chunk);
+        }
+        self.hash.update(bytes);
+        self.remaining -= bytes.len() as u64;
+        Ok(())
+    }
+    pub fn finish(self) -> Result<VerifiedManifest, Error> {
+        if self.failed {
+            return Err(Error::Failed);
+        }
+        if self.remaining != 0 {
+            return Err(Error::Incomplete);
+        }
+        if self.hash.finalize().as_slice() != self.proof.digest {
+            return Err(Error::Digest);
+        }
+        Ok(self.proof)
+    }
+}
+
 /// Authenticated metadata retained without keeping the complete package in RAM.
 /// This proves package verification, not approval or continued storage ownership.
 #[derive(Clone)]

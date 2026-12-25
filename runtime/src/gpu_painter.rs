@@ -439,6 +439,28 @@ impl<F: FnMut(&mut Command) -> Result<(), u32>> Painter for GpuPainter<'_, F> {
         );
     }
     fn image(&mut self, at: Rect, image: &'static osaiku_ui::image::Image, clip: Rect) {
+        self.strips(at, image, clip, false);
+    }
+    fn picture(&mut self, at: Rect, image: &'static osaiku_ui::image::Image, clip: Rect) {
+        self.strips(at, image, clip, true);
+    }
+}
+/// Whether every pixel has the mark of a picture. A strip without it costs no
+/// more than its first pixels.
+fn all_marked(pixels: &[u32]) -> bool {
+    const MARK: u32 = osaiku_ui::image::PICTURE_ALPHA as u32;
+    pixels
+        .chunks(256)
+        .all(|part| part.iter().fold(true, |all, p| all & (p >> 24 == MARK)))
+}
+impl<F: FnMut(&mut Command) -> Result<(), u32>> GpuPainter<'_, F> {
+    fn strips(
+        &mut self,
+        at: Rect,
+        image: &'static osaiku_ui::image::Image,
+        clip: Rect,
+        picture: bool,
+    ) {
         if VOLATILE_IMAGES.load(Ordering::Acquire) {
             osaiku_ui::image::runs(self, at, image, clip);
             return;
@@ -467,22 +489,17 @@ impl<F: FnMut(&mut Command) -> Result<(), u32>> Painter for GpuPainter<'_, F> {
                 ..at
             };
             let visible = band.intersect(clip);
+            // Blending with the opaque window behind it would make a marked
+            // pixel opaque too, and the desktop would show through it again.
+            let exact = image.pixels.as_ptr() as usize == self.video_page
+                || (picture && all_marked(pixels));
             self.emit(
                 Command {
                     op: 6,
                     rect: rect(band),
                     data: pixels.as_ptr().cast(),
                     len: core::mem::size_of_val(pixels),
-                    params: [
-                        255,
-                        band.width,
-                        band.height,
-                        u32::from(image.pixels.as_ptr() as usize == self.video_page),
-                        0,
-                        0,
-                        0,
-                        0,
-                    ],
+                    params: [255, band.width, band.height, u32::from(exact), 0, 0, 0, 0],
                     ..Command::EMPTY
                 },
                 visible,

@@ -586,6 +586,46 @@ fn painter_clips_large_browser_surfaces_before_upload_and_reuses_unchanged_strip
     );
 }
 #[test]
+fn a_marked_picture_reaches_the_window_without_blending() {
+    use osaiku_runtime::gpu_painter::{GpuPainter, COMMAND_CAPACITY};
+    use osaiku_ui::{
+        image::{marked, Image},
+        layout::Rect,
+        paint::Painter,
+    };
+    // Strips of 32 rows. Only the second has a pixel without the mark.
+    let bounds = Rect {
+        x: 0,
+        y: 0,
+        width: 1024,
+        height: 96,
+    };
+    let mut pixels = vec![marked(0xff0f0f0f); 1024 * 96];
+    pixels[1024 * 64 - 1] = 0xff0f0f0f;
+    let image = Box::leak(Box::new(Image {
+        width: 1024,
+        height: 96,
+        pixels: pixels.leak(),
+    }));
+    let (mut client, state) = client();
+    begin(&mut client, 1024, 96);
+    let mut commands = [Command::EMPTY; COMMAND_CAPACITY];
+    let mut painter = GpuPainter::new(bounds, &mut commands, |c| {
+        unsafe { client.dispatch(c) }.map_err(|_| 5u32)
+    });
+    painter.picture(bounds, image, bounds);
+    painter.image(bounds, image, bounds);
+    painter.finish().unwrap();
+    let state = state.borrow();
+    let exact: Vec<_> = state
+        .draws
+        .iter()
+        .filter(|d| d.operation == 6)
+        .map(|d| d.params[3])
+        .collect();
+    assert_eq!(exact, [1, 0, 1, 0, 0, 0]);
+}
+#[test]
 fn bad_last_command_is_rejected_before_upload_or_first_draw() {
     let (mut c, s) = client();
     begin(&mut c, 64, 64);

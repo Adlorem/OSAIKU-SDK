@@ -651,7 +651,9 @@ is behind them, and their alpha in the window's surface is 254
 refuses a frame with a channel above its pixel's alpha. The compositor lets the desktop show through pixels
 with the colour of the window's background. The mark keeps it from doing that
 with dark parts of a picture. A system that does not know the mark shows the
-picture as any other image.
+picture as any other image. The CPU raster writes the mark itself. A window
+drawn by the GPU keeps it in strips where every pixel already has it, so an
+application that can draw this way passes its pixels through `image::marked`.
 
 ## Popup menus
 

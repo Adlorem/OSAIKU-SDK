@@ -67,7 +67,18 @@ pub const PICTURE_PREFIX: &str = "picture-";
 /// through pixels that have the colour of the window's background, and a dark
 /// picture has many of those. This value says that it is a picture. To anybody
 /// who does not know that, it is opaque but for one part in 255.
+/// The raster writes it. A window drawn by the GPU keeps it only where the
+/// application's own pixels already have it, see [`marked`].
 pub const PICTURE_ALPHA: u8 = 254;
+
+/// A picture's pixel with the alpha that says so. A surface holds premultiplied
+/// colours and the system refuses a whole frame for one channel above its
+/// pixel's alpha, so the channels at 255 come down by one.
+pub const fn marked(pixel: u32) -> u32 {
+    const { assert!(PICTURE_ALPHA == 254) };
+    let full = ((pixel & 0x007f_7f7f) + 0x0001_0101) & pixel & 0x0080_8080;
+    ((pixel & 0x00ff_ffff) - (full >> 7)) | ((PICTURE_ALPHA as u32) << 24)
+}
 
 /// `runs` for a mask (a set named `tint-...`): each pixel's alpha, scaled by
 /// `alpha`, in `color` (RGB).

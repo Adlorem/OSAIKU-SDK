@@ -55,6 +55,15 @@ fn main() {
             set.entries().len()
         );
     }
+    let embedded = base
+        .entries()
+        .find(|e| e.role == system::catalog::BANK_ROLE)
+        .unwrap();
+    let bank = system::catalog::Bank::parse(
+        &bytes[embedded.offset as usize..(embedded.offset + embedded.length) as usize],
+    )
+    .expect("bank applications");
+    verify_catalog(&bank.catalog, bank.bodies, &policy, "bank");
     let e = base
         .entries()
         .find(|e| e.role == system::catalog::ROLE)
@@ -63,27 +72,36 @@ fn main() {
         system::catalog::Catalog::parse(&bytes[e.offset as usize..(e.offset + e.length) as usize])
             .expect("catalog");
     let bodies = read(&root.join("APPS.PKG"));
-    assert_eq!(bodies.len() as u64, catalog.bundle_bytes());
-    assert_eq!(digest(&bodies), catalog.bundle_digest());
-    for entry in catalog.entries() {
-        let data = &bodies[entry.offset() as usize..(entry.offset() + entry.length()) as usize];
-        entry
-            .verify_indexed_body(data, &policy)
-            .expect("publisher block index");
-        let package = Package::parse(data).expect("ordinary package");
-        let verified = package.verify(&policy).expect("application authentication");
-        assert_eq!(verified.sha256(), entry.digest());
-        assert_eq!(&data[..entry.metadata().len()], entry.metadata());
-        println!(
-            "package={} bytes={} role=ordinary",
-            verified.manifest().id(),
-            data.len()
-        );
-    }
+    verify_catalog(&catalog, &bodies, &policy, "ordinary");
     println!(
         "release={} handoff=7 base_bytes={} disk_app_bytes={}",
         release.generation(),
         bytes.len(),
         bodies.len()
     );
+}
+
+fn verify_catalog(
+    catalog: &system::catalog::Catalog<'_>,
+    bodies: &[u8],
+    policy: &TrustPolicy<'_>,
+    role: &str,
+) {
+    assert_eq!(bodies.len() as u64, catalog.bundle_bytes());
+    assert_eq!(digest(bodies), catalog.bundle_digest());
+    for entry in catalog.entries() {
+        let data = &bodies[entry.offset() as usize..(entry.offset() + entry.length()) as usize];
+        entry
+            .verify_indexed_body(data, policy)
+            .expect("publisher block index");
+        let package = Package::parse(data).expect("ordinary package");
+        let verified = package.verify(policy).expect("application authentication");
+        assert_eq!(verified.sha256(), entry.digest());
+        assert_eq!(&data[..entry.metadata().len()], entry.metadata());
+        println!(
+            "package={} bytes={} role={role}",
+            verified.manifest().id(),
+            data.len()
+        );
+    }
 }

@@ -1,6 +1,7 @@
-//! Read-only default catalog authenticated as data inside the system base.
-//! Bodies remain on disk. Entries carry ordinary application packages only.
+//! Ordinary signed applications in the authenticated base. The bank catalog
+//! is followed by its bodies. The installer catalog refers to APPS.PKG.
 use crate::*;
+pub const BANK_ROLE: u32 = 27;
 pub const ROLE: u32 = 32;
 pub const MAX_ENTRIES: usize = 32;
 pub const HEADER: usize = 64;
@@ -9,6 +10,30 @@ pub const IMAGE_BLOCK_BYTES: usize = 32 * 1024;
 pub const MAX_METADATA: usize = HEADER
     + MAX_ENTRIES * (RECORD + HEADER_BYTES + application::MAX_METADATA_BYTES + 7 + 64 + 32)
     + MAX_PACKAGE_BYTES as usize / IMAGE_BLOCK_BYTES * 32;
+/// A single immutable base entry, already bound to the verified release.
+/// Neither a package name nor this container confers a service identity.
+pub struct Bank<'a> {
+    pub catalog: Catalog<'a>,
+    pub bodies: &'a [u8],
+}
+impl<'a> Bank<'a> {
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
+        if bytes.len() < HEADER {
+            return Err(Error::Length);
+        }
+        let split = usize::try_from(u64_at(bytes, 24)).map_err(|_| Error::Length)?;
+        let (metadata, bodies) = bytes.split_at_checked(split).ok_or(Error::Length)?;
+        let catalog = Catalog::parse(metadata)?;
+        if catalog.bundle_bytes() != bodies.len() as u64 {
+            return Err(Error::Length);
+        }
+        if catalog.bundle_digest() != digest(bodies) {
+            return Err(Error::Digest);
+        }
+        Ok(Self { catalog, bodies })
+    }
+}
+
 pub struct Catalog<'a> {
     bytes: &'a [u8],
 }

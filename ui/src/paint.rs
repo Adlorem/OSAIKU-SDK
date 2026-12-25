@@ -69,8 +69,8 @@ pub trait Painter {
         crate::image::tinted_runs(self, at, image, color, alpha, clip);
     }
     /// A picture (a `picture-` image set) at `at`: opaque, whatever its own
-    /// alpha says. An adapter that keeps a window's surface marks its pixels
-    /// with `image::PICTURE_ALPHA`; the others draw it as an image.
+    /// alpha says. The raster marks its pixels with `image::PICTURE_ALPHA`, the
+    /// GPU keeps marks that are there; the others draw it as an image.
     fn picture(&mut self, at: Rect, image: &'static crate::image::Image, clip: Rect) {
         self.image(at, image, clip);
     }

@@ -99,6 +99,8 @@ impl Decoder {
                 0x33 => 0x36,
                 0x34 => 0x37,
                 0x35 => 0x38,
+                // Beside the left Shift of a European keyboard.
+                0x56 => 0x64,
                 0x01 => 0x29,
                 0x0e => 0x2a,
                 0x0f => 0x2b,

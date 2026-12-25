@@ -318,6 +318,16 @@ borrow the same storage as bytes, whole native-endian u16s and whole u32s.
 Each view has a mutable counterpart. `truncate(len)` shortens every view
 without copying. No view includes page padding.
 
+### Memory for machine code
+
+An application that compiles scripts needs memory it can fill and then run.
+Its package names permission bit 8, `RUN_OWN_CODE`. `process_mapping::CODE`
+lends whole pages, writable at first. `EXECUTE` turns a range of them into code
+and `WRITE` turns it back. The kernel never makes a page both. Every change
+stops the application's other threads for a moment, so gather changes and make
+them together. Unmap with `UNMAP`. Without the permission `CODE` is refused and
+the application should interpret instead.
+
 ## Window metadata and event identity
 
 `window::UiDocumentWindowChannelStatusRecord` is the existing ABI v10 record,
@@ -1018,3 +1028,12 @@ driver EBUSY, latency to reply and responses taking at least 100 ms.
 capacity refusals. Release refusals are a subset of those counts.
 `overlap_releases` counts releases admitted while START is pending.
 `release_errors` counts unsuccessful or malformed release replies.
+
+### Notes for the saved report
+
+`note::write(format_args!(...))` leaves one remark of up to 120 printable ASCII
+characters, for example that a source changed or a request was refused. The
+kernel keeps the last 96 notes of all applications together and puts them,
+with the process and the time, into the report that the user saves. They are
+what an application says and prove nothing. Never write an address, a name or
+any contents of the user's files or pages.
