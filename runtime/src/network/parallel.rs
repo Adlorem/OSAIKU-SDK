@@ -1,5 +1,5 @@
 //! Opt-in parallelism on a single application event loop. No additional threads.
-use super::{error, flag, op, Message, CLIENT_SLOTS};
+use super::{error, flag, op, Message, CLIENT_SLOTS, RECEIPTS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capacity {
@@ -42,7 +42,7 @@ impl Capacity {
 /// A point-in-time hint. Unknown (including expired) IDs must still be polled.
 /// Always fall back to ordinary POLL if this query fails.
 pub struct Waiting {
-    ids: [u64; CLIENT_SLOTS],
+    ids: [u64; RECEIPTS],
     count: usize,
 }
 impl Waiting {
@@ -50,12 +50,12 @@ impl Waiting {
         let data = m.payload()?;
         if m.operation != op::WAITING
             || m.result != 0
-            || data.len() > CLIENT_SLOTS * 8
+            || data.len() > RECEIPTS * 8
             || data.len() % 8 != 0
         {
             return Err(error::INVALID);
         }
-        let mut ids = [0; CLIENT_SLOTS];
+        let mut ids = [0; RECEIPTS];
         for (i, chunk) in data.chunks_exact(8).enumerate() {
             ids[i] = u64::from_le_bytes(chunk.try_into().map_err(|_| error::INVALID)?);
         }

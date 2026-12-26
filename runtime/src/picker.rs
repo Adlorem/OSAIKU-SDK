@@ -13,8 +13,10 @@ pub const CREATE: u64 = 6;
 pub const OPEN_MODEL: u64 = 7;
 /// Start replacing the scope's file with more than one request holds:
 /// `offset` is the replacement's whole length (over CAPACITY, at most
-/// MAX_REPLACE), with no bytes. Any earlier staged replacement of the same
-/// application is abandoned.
+/// MAX_REPLACE), with no bytes. Zero stands for a length that is not known yet:
+/// END then says where the file ends. Any earlier staged replacement of the same
+/// application is abandoned. The system keeps two of different applications at a
+/// time and answers BUSY to a third.
 pub const BEGIN_REPLACE: u64 = 8;
 /// The next part of a staged replacement at `offset`, the bytes written so
 /// far. The part that completes the declared length commits the file at once,
@@ -33,6 +35,12 @@ pub const SIZE: u64 = 11;
 /// the number of that picture from one, and how many there are (u64,
 /// little-endian). Needs `permission::FOLDER_PICTURES_READ`.
 pub const BESIDE: u64 = 12;
+/// Commit a staged replacement without a declared length: `offset` is the bytes
+/// written so far, at least one.
+pub const END: u64 = 13;
+/// A status of the operations that write: the volume has no room for the file.
+/// The replacement is abandoned and the old file stays as it was.
+pub const NO_SPACE: u64 = 7;
 pub mod beside {
     pub const HERE: u64 = 0;
     pub const NEXT: u64 = 1;
@@ -47,10 +55,9 @@ pub fn picture(name: &[u8]) -> bool {
     ending.len() < name.len() && ENDINGS.iter().any(|e| ending.eq_ignore_ascii_case(e))
 }
 pub const CAPACITY: usize = 4096;
-/// Large enough for a layered picture. The parts go straight to the volume, so
-/// only its free space matters to the host, and the writer has to hold the
-/// file: applications with less memory set a lower limit of their own.
-pub const MAX_REPLACE: u64 = 256 * 1024 * 1024;
+/// The parts go straight to the volume, so only its free space matters to the
+/// host. A writer that has to hold its file sets a lower limit of its own.
+pub const MAX_REPLACE: u64 = 64 << 30;
 /// Authenticated host delivery of the selected file. A native editor with
 /// selected-file WRITE permission can also save through this scope.
 /// Receiving these bytes from another app never authorizes an open.
@@ -196,7 +203,15 @@ impl Request {
                 BEGIN_REPLACE => {
                     self.token != 0
                         && self.rights == 0
-                        && self.offset > CAPACITY as u64
+                        && (self.offset == 0
+                            || (self.offset > CAPACITY as u64 && self.offset <= MAX_REPLACE))
+                        && self.length == 0
+                        && self.bytes == [0; CAPACITY]
+                }
+                END => {
+                    self.token != 0
+                        && self.rights == 0
+                        && self.offset != 0
                         && self.offset <= MAX_REPLACE
                         && self.length == 0
                         && self.bytes == [0; CAPACITY]
@@ -236,7 +251,7 @@ impl Reply {
         r.canonical()
             && self.version == r.version
             && self.sequence == r.sequence
-            && self.status <= 6
+            && self.status <= NO_SPACE
             && (matches!(r.operation, OPEN | CREATE)
                 || self.token == r.token
                 || (moved && self.token != 0))
@@ -327,6 +342,16 @@ mod tests {
         begin.offset = MAX_REPLACE;
         begin.length = 1;
         assert!(!begin.canonical());
+        // A length nobody knows yet, and the end that then has to name it.
+        begin.length = 0;
+        begin.offset = 0;
+        assert!(begin.canonical());
+        let mut end = request(END);
+        assert!(!end.canonical(), "an empty file is one REPLACE");
+        end.offset = 10;
+        assert!(end.canonical());
+        end.length = 1;
+        assert!(!end.canonical());
         let mut part = request(WRITE);
         part.offset = 8192;
         part.length = 3;

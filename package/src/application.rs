@@ -81,6 +81,10 @@ pub mod permission {
     /// With AGENT_ANSWERS: put text from the Assistant into such a window, each
     /// time after the person has approved it, see `questions::Change`.
     pub const AGENT_CHANGES: u64 = 16384;
+    /// With INTERNET: ask for connections without a limit of time or bytes
+    /// (`network::control::lasting`), such as web sockets and large downloads.
+    /// Every one still needs the person's consent for its site.
+    pub const LONG_CONNECTIONS: u64 = 32768;
     /// Tell the person something in a notification. They can switch the
     /// notifications of an application off, and it is not told.
     pub const NOTIFICATIONS: u64 = 65536;
@@ -102,6 +106,7 @@ pub mod permission {
         | FILE_PROGRAMS_WRITE
         | AGENT_ANSWERS
         | AGENT_CHANGES
+        | LONG_CONNECTIONS
         | NOTIFICATIONS
         | NOTIFICATIONS_READ;
 }

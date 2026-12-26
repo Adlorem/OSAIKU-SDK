@@ -70,6 +70,45 @@ By default only one unconsumed request per process is allowed.
 | `CANCEL (10)` | Pending request id; removes the request **and revokes its grant**. Never replay accepted SEND bytes. |
 | `POLL (11)` | Request id; `BUSY` until complete, then consumes the result exactly once. Inspect the returned `result`, not only the syscall result. |
 
+### Lasting connections
+
+A web socket or the download of a large file does not fit 60 seconds and 8 MiB.
+An application whose manifest holds the permission `LONG_CONNECTIONS` (32768,
+beside asking for connections, 512) can turn a TCP intent for a named site into
+one for a connection which lasts until either side closes it:
+
+```rust
+let mut m = control::outbound(destination, purpose, class, redaction, deadline, budget)?;
+control::for_site(&mut m, host, port, secure)?;
+control::lasting(&mut m)?; // the budget becomes `control::LASTING`
+```
+
+The deadline of the request is still the time for the person's answer, at most
+60 seconds. Consent for ordinary transfers to a site does not cover a lasting
+connection: the panel asks once more and says that the connection has no limit
+of time or data. Consent for this application instance and a saved one cover it.
+
+The granted handle has no byte limit, and its operations may name the deadline
+`u64::MAX`. One RECEIVE may wait on it while SEND, STATUS or CLOSE run beside
+it. The system wakes the main thread when an operation is complete, so a silent
+connection needs no polling. The service probes a silent peer every 45 seconds
+and gives up after 150 seconds without an answer.
+
+RECEIVE answers CLOSED when the peer has said all it wanted, and RESET when the
+connection broke before that. Bytes without an announced length are complete only
+after CLOSED.
+
+The handle ends with the process, with a withdrawn consent and with another
+network configuration. POLL then answers STALE or a result other than zero. A
+CLOSE ends it too, even one which runs into its deadline because the peer does
+not answer. Collect every receipt: when all places are taken, the oldest one of
+a handle that is gone makes room, and its POLL answers STALE.
+An application holds at most `LASTING_PER_APPLICATION` (8) of them, and all
+applications together `LASTING_SLOTS` (12) of the 32 handles. The request beyond
+them is answered with LIMIT, and one without the permission with DENIED. Of
+connections allowed one at a time, without consent for their site, four fit at
+once. The next request gets BUSY.
+
 Operation deadline zero selects now + 3 seconds. An explicit deadline must be
 in the future and no later than the grant deadline. SEND charges requested
 length, RECEIVE charges requested capacity, DNS charges one query. Charges are
@@ -198,7 +237,8 @@ literal IPv4 address. Each TCP operation still has its own byte budget. HTTPS
 clients authenticate the requested hostname against the peer's TLS certificate.
 
 The panel holds eight individual requests and eight site or application sessions.
-Previously authorized transfers have a separate 32-entry ledger and never occupy
+Previously authorized transfers have a separate ledger with room for every
+receipt and never occupy
 the saved-rule rows or create new permissions.
 An Internet session covers new destinations for the same process instance.
 The protected OSAIFS system volume can remember 16 applications by verified
