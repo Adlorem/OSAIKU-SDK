@@ -16,6 +16,9 @@ pub const INPUT: u64 = 12;
 /// Redeem a physical activation on a specific consent button in the conversation.
 pub const ACCEPT_SHARE: u64 = 13;
 pub const ACCEPT_LAUNCH: u64 = 14;
+/// What the catalog says about the program with the same number as in
+/// `APPLICATION`. No session and no consent: nothing of a document is in it.
+pub const DETAILS: u64 = 15;
 pub const MAX_REPORT: usize = 8 * 1024 * 1024 + 256 * 1024;
 pub const PAGE: usize = 4096;
 
@@ -39,15 +42,55 @@ impl Item {
         owner: 0,
     };
     pub fn label(&self) -> &str {
-        let end = self
-            .name
-            .iter()
-            .position(|b| *b == 0)
-            .unwrap_or(self.name.len());
-        core::str::from_utf8(&self.name[..end]).unwrap_or("")
+        text(&self.name)
     }
 }
 const _: () = assert!(core::mem::size_of::<Item>() == 216);
+/// A program as its package and the desktop describe it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct Details {
+    pub name: [u8; 128],
+    pub version: [u8; 64],
+    /// Endings of the files that it opens, with a space between them.
+    pub opens: [u8; 256],
+    pub release: u64,
+    pub traits: u64,
+    /// How many windows of it are open.
+    pub windows: u64,
+}
+impl Details {
+    pub const EMPTY: Self = Self {
+        name: [0; 128],
+        version: [0; 64],
+        opens: [0; 256],
+        release: 0,
+        traits: 0,
+        windows: 0,
+    };
+    pub fn is(&self, one: u64) -> bool {
+        self.traits & one != 0
+    }
+}
+const _: () = assert!(core::mem::size_of::<Details>() == 472);
+/// `Details::traits`.
+pub mod program {
+    /// Comes with the system and is updated with it.
+    pub const PART_OF_THE_SYSTEM: u64 = 1;
+    /// Runs from the medium that the system was started from.
+    pub const ON_THE_MEDIUM: u64 = 2;
+    /// Its package may ask for connections to the internet.
+    pub const INTERNET: u64 = 4;
+    /// Its window answers questions of an agent, after consent.
+    pub const ANSWERS: u64 = 8;
+    /// Its window takes text of an agent that the person has approved.
+    pub const CHANGES: u64 = 16;
+}
+/// The text of a field that ends with zeros.
+pub fn text(field: &[u8]) -> &str {
+    let end = field.iter().position(|b| *b == 0).unwrap_or(field.len());
+    core::str::from_utf8(&field[..end]).unwrap_or("")
+}
 pub mod key {
     pub const CLICK: u8 = 4;
     pub const KEY: u8 = 5;
@@ -148,6 +191,11 @@ pub fn item(op: u64, index: u64, record: &mut Item) -> Result<u64, isize> {
         record as *mut Item as u64,
         core::mem::size_of::<Item>(),
     )
+}
+#[cfg(target_os = "none")]
+pub fn details(index: u64, record: &mut Details) -> Result<u64, isize> {
+    let bytes = core::mem::size_of::<Details>();
+    call(DETAILS, index, 0, record as *mut Details as u64, bytes)
 }
 #[cfg(target_os = "none")]
 pub fn view(info: &mut crate::context::Info) -> Result<u64, isize> {

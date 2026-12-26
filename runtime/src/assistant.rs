@@ -3,6 +3,7 @@
 pub mod connection;
 pub mod evidence;
 pub mod execution;
+pub mod facts;
 pub mod failure;
 pub mod settings;
 /// V2: CANCEL acceptance is separate from the terminal result and preserves text.
@@ -878,27 +879,4 @@ impl Client {
         let started = *self.started.get_or_insert(now);
         self.elapsed = now.saturating_sub(started);
     }
-}
-
-/// Explicit user intents only. Generated text never passes through this gate.
-pub fn resource_question(prompt: &str) -> bool {
-    [
-        "ile mam ram?",
-        "ile pamięci jest dostępne?",
-        "jakie jest obciążenie systemu?",
-        "pokaż zasoby systemu",
-    ]
-    .iter()
-    .any(|q| prompt.trim().eq_ignore_ascii_case(q))
-}
-
-/// Exact user intent only; never inspect model output for this command.
-pub fn diagnostic_question(prompt: &str) -> bool {
-    [
-        "/diagnostics",
-        "explain recent errors",
-        "wyjaśnij ostatnie błędy",
-    ]
-    .iter()
-    .any(|q| prompt.trim().eq_ignore_ascii_case(q))
 }

@@ -12,13 +12,14 @@ unsafe impl Sync for Wire {}
 static WIRE: Wire = Wire(UnsafeCell::new([0; osaiku_ui::MAX_WIRE]));
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static RASTER: HostedRaster = HostedRaster::new();
-/// The question on its way and its answer, too large for the application stack.
-struct Inquiry(UnsafeCell<(crate::questions::Question, crate::questions::Answer)>);
+/// What an agent asks for and the answer, too large for the application stack.
+struct Inquiry(UnsafeCell<(questions::Question, questions::Change, questions::Answer)>);
 // As for WIRE: only the process's unique run() invocation accesses it.
 unsafe impl Sync for Inquiry {}
 static INQUIRY: Inquiry = Inquiry(UnsafeCell::new((
-    crate::questions::Question::EMPTY,
-    crate::questions::Answer::EMPTY,
+    questions::Question::EMPTY,
+    questions::Change::EMPTY,
+    questions::Answer::EMPTY,
 )));
 const INITD: ProcessId = ProcessId(1);
 
@@ -111,7 +112,9 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                 }
             }
             if context.permissions & crate::launch::permission::AGENT_ANSWERS != 0 {
-                answer(&mut state.app, state.current);
+                let changed = answer(&mut state.app, state.current);
+                state.model_changed |= changed;
+                state.dirty |= changed;
             }
             let changed = state.app.poll()
                 | if state.app.tooltips() && state.tooltip.active() {
@@ -631,25 +634,45 @@ fn log_present_failure(app: u64, stage: &str, error: &impl core::fmt::Debug) {
     }
 }
 
-/// Let the application answer the question that an agent has for this window.
+/// Let the application answer the question that an agent has for this window, or
+/// carry out the change that the person has approved. True when it has changed.
 #[inline(never)]
-fn answer(app: &mut impl WindowApplication, current: Identity) {
+fn answer(app: &mut impl WindowApplication, current: Identity) -> bool {
     // SAFETY: run's process-wide guard uniquely owns INQUIRY forever.
-    let (question, answer) = unsafe { &mut *INQUIRY.0.get() };
-    if !crate::questions::next(question) {
-        return;
+    let (question, change, answer) = unsafe { &mut *INQUIRY.0.get() };
+    let own = |window, incarnation| (window, incarnation) == (current.window, current.incarnation);
+    match questions::next(question) {
+        None => return false,
+        Some(true) => {}
+        Some(false) => {
+            if !questions::next_change(change) {
+                return false;
+            }
+            let outcome = match change.act() {
+                Some(act) if own(change.window, change.incarnation) => {
+                    app.change(act, change.revision)
+                }
+                _ => questions::Outcome::Refused,
+            };
+            answer.revision = outcome as u64;
+            (answer.length, answer.total) = (0, 0);
+            let _ = questions::reply(change.id, answer);
+            change.clear();
+            return outcome == questions::Outcome::Done;
+        }
     }
-    let own = (question.window, question.incarnation) == (current.window, current.incarnation);
     // An unanswered question ends at its time limit.
+    let own = own(question.window, question.incarnation);
     if let Some(text) = question.text().filter(|_| own) {
-        let mut page = crate::questions::Page::new(&mut answer.text, question.offset as usize);
+        let mut page = questions::Page::new(&mut answer.text, question.offset as usize);
         answer.revision = app.answer(text, &mut page);
         answer.length = page.written() as u32;
         answer.total = page.total().min(u32::MAX as usize) as u32;
-        let _ = crate::questions::reply(question.id, answer);
+        let _ = questions::reply(question.id, answer);
     }
     clear(&mut question.text);
     clear(&mut answer.text);
+    false
 }
 
 fn send(target: ProcessEndpoint, bytes: &[u8], handoff: bool, kind: u64, id: u64) {

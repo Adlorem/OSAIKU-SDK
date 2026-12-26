@@ -116,6 +116,16 @@ pub trait WindowApplication: Sized {
     fn answer(&mut self, _question: &str, _page: &mut crate::questions::Page<'_>) -> u64 {
         0
     }
+    /// The person has approved a change of this window's data in the Assistant.
+    /// `revision` is the number that `answer` gave before that: refuse when the
+    /// data are others now. Needs `permission::AGENT_CHANGES`.
+    fn change(
+        &mut self,
+        _act: crate::questions::Act<'_>,
+        _revision: u64,
+    ) -> crate::questions::Outcome {
+        crate::questions::Outcome::Refused
+    }
     /// Private extension message from the authenticated lifecycle host. The
     /// sender is supplied by kernel IPC. A successful reply only acknowledges
     /// the extension; the host must request ordinary presentation separately.

@@ -625,7 +625,31 @@ Only the Assistant can ask, and only a window that the person has shared: with t
 agent of Remote work, or with the conversation of the Assistant by a press on
 **Talk about this window**. The system checks the permission, the share and the
 window for each question, and refuses all of them while the login page covers the
-desktop. `osaiku_runtime::questions` has the records and the native calls.
+desktop. `osaiku_runtime::questions` has the records and the native calls. A
+conversation ends by itself after 15 minutes without a question.
+
+### Text that the person has approved
+
+A window can also take text from the Assistant. The person sees the text and the
+name of the window, and presses a button for each change. The package needs
+`AGENT_CHANGES` (bit 14) besides `AGENT_ANSWERS`, and one more method:
+
+```rust
+fn change(&mut self, act: questions::Act<'_>, revision: u64) -> questions::Outcome {
+    match act {
+        // `revision` is the number that `answer` gave before the person was asked.
+        Act::Insert(_) if revision != self.data.revision => Outcome::Outdated,
+        Act::Insert(text) => self.data.insert(text),
+        Act::Undo => self.data.undo_inserted(),
+    }
+}
+```
+
+Insert behind the cursor and replace nothing, as one step of the application's own
+undo. Take text back only while nothing else has changed. Everything but `Done`
+means that the data are as before. The text has at most 8192 bytes, with no control
+characters but line ends and tabs. The system delivers a change once. An answer that
+comes later than five seconds is shown to the person as unknown.
 
 ## Files opened from outside
 
