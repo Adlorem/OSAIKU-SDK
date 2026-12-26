@@ -265,6 +265,12 @@ consent in the network panel. Without it the request is refused at once. The
 installation question names both, and the list of installed applications shows
 which of them can reach the internet.
 
+Bit 15 (32768) goes with bit 9. The application may then ask for connections
+without a limit of time or data, such as web sockets and large downloads. The
+installation question and the list name it "Long connections to the internet".
+Every such connection still needs consent for its site, see
+[lasting connections](network-service-v1.md#lasting-connections).
+
 Each component record stores its kind at offset 0 (u16), six zero bytes, the
 absolute offset at 8 (u64), the length at 16 (u64), the SHA-256 at 24 and a
 56-byte logical name at 56. The first entry is `executable`, kind 1.
@@ -509,7 +515,8 @@ system reads and checks the package that was chosen.
 `SELECTED_FILES` (3). Version 1.1 adds SIZE (11). A read scope can query the
 selected revision's length before allocating. The successful reply carries
 eight little-endian bytes. Each subsequent READ checks that revision. Version
-1.2 adds BESIDE (12), described below.
+1.2 adds BESIDE (12), described below. Version 1.3 adds END (13), a staged
+replacement whose length is not known at the start, and the status NO_SPACE.
 OPEN names the caller's exact live window,
 incarnation and requested selected-file READ/WRITE rights. Use a new nonzero
 sequence for each new chooser; repeating the same OPEN returns the same token.
@@ -525,8 +532,8 @@ The token binds actual endpoint, launch context/policy, window incarnation and
 exact native object/version or USB attachment/entry. READ returns up to 4096
 bytes at an offset. REPLACE atomically replaces a native file with 0–4096 bytes
 and advances only that scope's expected version. USB scopes are read-only;
-requesting WRITE for USB is refused. REPLACE is a bounded small-file operation,
-not append or chunked overwrite. CANCEL releases a pending request or scope.
+requesting WRITE for USB is refused. A larger file goes in parts, see below.
+CANCEL releases a pending request or scope.
 Closing the window, process reuse, changed authority/policy and detached media
 invalidate access. There are at most 64 scopes and one pending chooser.
 Request/Reply sizes are 4168/4136 bytes; initialize with EMPTY. Failed replies
@@ -543,6 +550,16 @@ REPLACE publishes the complete new file atomically, only if the name is absent;
 it never overwrites a collision or first exposes an empty placeholder. Success
 turns this scope into a version-bound file WRITE scope. A refused, stale or
 uncertain operation requires an explicit user retry; preserve the draft.
+
+A file above 4096 bytes is a staged replacement. BEGIN_REPLACE (8) names the
+whole length in `offset`, up to `MAX_REPLACE` (64 GiB), or zero when nobody knows
+it yet. WRITE (9) adds up to 4096 bytes at `offset`, the bytes written so far.
+The part which completes a declared length publishes the file. Without a declared
+length END (13) does, with the bytes written in `offset`. Until then the old file
+stays, or no file at all, and nothing is visible under the name. CANCEL, the end
+of the process and a power cut give the space back. When the volume is full a
+part is answered with NO_SPACE (7): the replacement is over. The system keeps two
+staged replacements of different applications and answers BUSY to a third.
 
 BESIDE (12) lets a viewer browse other pictures in the selected file's folder.
 The package must declare both `SELECTED_FILE_READ` (bit 0) and

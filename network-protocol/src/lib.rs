@@ -13,6 +13,13 @@ pub const MAGIC: u64 = 0x3154454e4941534f;
 pub const BULK: usize = 32 * 1024;
 /// Storage bound shared by the broker and IPv4 service, not a concurrency target.
 pub const CLIENT_SLOTS: usize = 32;
+/// Lasting connections (`control::lasting`) share those slots. These bounds
+/// keep room for ordinary transfers of every application.
+pub const LASTING_SLOTS: usize = 12;
+pub const LASTING_PER_APPLICATION: usize = 8;
+/// Submissions the broker holds at once: one for each handle, and a second one
+/// for a lasting connection, which reads and writes side by side.
+pub const RECEIPTS: usize = CLIENT_SLOTS + LASTING_SLOTS;
 pub const TCP_WINDOW: usize = 8 * 1024 * 1024;
 /// Flags are operation-specific. Applications may only opt into independent submission.
 pub mod flag {
@@ -87,7 +94,10 @@ pub mod error {
     pub const BUSY: i64 = -13;
     pub const TIMEOUT: i64 = -14;
     pub const OFFLINE: i64 = -15;
+    /// The peer has said all it wanted, or nobody listens to it any more.
     pub const CLOSED: i64 = -16;
+    /// RECEIVE: the connection broke before the peer had said all it wanted.
+    pub const RESET: i64 = -17;
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Message {

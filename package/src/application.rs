@@ -78,6 +78,10 @@ pub mod permission {
     /// Answer an agent's questions about the data of a window that the person
     /// has shared with it. The answers only read, see `questions` in the runtime.
     pub const AGENT_ANSWERS: u64 = 8192;
+    /// With INTERNET: ask for connections without a limit of time or bytes
+    /// (`network::control::lasting`), such as web sockets and large downloads.
+    /// Every one still needs the person's consent for its site.
+    pub const LONG_CONNECTIONS: u64 = 32768;
     pub const KNOWN: u64 = SELECTED_FILE_READ
         | SELECTED_FILE_WRITE
         | DESKTOP_APPEARANCE_WRITE
@@ -91,7 +95,8 @@ pub mod permission {
         | KEYBOARD_LAYOUT_WRITE
         | ACCOUNTS_WRITE
         | FILE_PROGRAMS_WRITE
-        | AGENT_ANSWERS;
+        | AGENT_ANSWERS
+        | LONG_CONNECTIONS;
 }
 
 #[derive(Clone, Copy, Debug)]
