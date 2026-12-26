@@ -1163,15 +1163,34 @@ fn a_refused_renderer_is_asked_for_again_after_a_pause() {
         state.borrow_mut().clock += 49;
     }
     assert_eq!(opens(&state), 1);
-    state.borrow_mut().clock += 100;
-    state.borrow_mut().pending_identity = true;
-    assert_eq!(client.prepare_vp9(64, 64), Err(-12));
-    assert_eq!(opens(&state), 2);
-    // Memory is free again.
-    state.borrow_mut().clock += 5_000;
+    // The pause doubles with every refusal, up to a minute.
+    let mut asked = 1;
+    for pause in [5_000, 10_000, 20_000, 40_000, 60_000, 60_000] {
+        state.borrow_mut().clock += pause;
+        state.borrow_mut().pending_identity = true;
+        assert_eq!(client.prepare_vp9(64, 64), Err(-12));
+        asked += 1;
+        assert_eq!(opens(&state), asked);
+        state.borrow_mut().clock += (pause * 2).min(60_000) - 1;
+        assert_eq!(unsafe { client.dispatch(&mut start()) }, Err(-5));
+        assert_eq!(opens(&state), asked);
+        state.borrow_mut().clock -= (pause * 2).min(60_000) - 1;
+    }
+    // Memory is free again. The processor draws while the renderer starts:
+    // no call waits for it.
+    state.borrow_mut().clock += 60_000;
     state.borrow_mut().refuse_renderer = false;
+    let before = state.borrow().clock;
+    for _ in 0..3 {
+        state.borrow_mut().pending_identity = true;
+        assert_eq!(unsafe { client.dispatch(&mut start()) }, Err(-5));
+        assert!(client.healthy());
+    }
+    assert_eq!(state.borrow().clock, before);
+    assert_eq!(opens(&state), asked + 1);
+    state.borrow_mut().pending_identity = false;
     begin(&mut client, 64, 64);
-    assert_eq!(opens(&state), 3);
+    assert_eq!(opens(&state), asked + 1);
     assert_eq!(client.prepare_vp9(64, 64), Ok(true));
     draw(&mut client, &[glyph(&[42; 32])]).unwrap();
 }
