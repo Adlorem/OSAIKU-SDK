@@ -6,6 +6,8 @@ extern crate alloc;
 mod provider;
 mod response;
 
+pub use osaiku_package::repository::address;
+
 use alloc::{format, string::ToString, sync::Arc, vec, vec::Vec};
 use response::Response;
 use rustls::{
@@ -122,13 +124,6 @@ impl Client {
         part.advance(&mut |_| ())?;
         Ok(part)
     }
-}
-
-/// The name of the server and the path, without the first slash.
-pub fn address(url: &str) -> Option<(&str, &str)> {
-    osaiku_package::repository::https_url(url)
-        .then(|| url.strip_prefix("https://")?.split_once('/'))
-        .flatten()
 }
 
 /// One download. Send all of `outgoing` first, then receive into `room`, until

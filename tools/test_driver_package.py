@@ -155,6 +155,7 @@ epoch = 2
 [[entries]]
 package = "driver.osadrv"
 url = "https://example.invalid/driver.osadrv"
+description = "A driver."
 ''')
         self.run_tool('index-pack', 'index.toml', '--key', 'private', '--output', 'foreign.index', ok=False)
         self.run_tool('driver-index-pack', 'index.toml', '--key', 'private', '--output', 'driver.index')

@@ -1,7 +1,11 @@
-use crate::application::VerifiedPackage;
+use crate::application::{stream::VerifiedManifest, Manifest, VerifiedPackage};
 use crate::*;
 pub const PREFIX_BYTES: usize = 160;
-pub const ENTRY_BYTES: usize = 512;
+pub const ENTRY_BYTES: usize = 896;
+const NAME: core::ops::Range<usize> = 512..640;
+const VERSION: core::ops::Range<usize> = 640..704;
+const ENGLISH: core::ops::Range<usize> = 704..800;
+const POLISH: core::ops::Range<usize> = 800..896;
 pub const MAX_ENTRIES: usize = 1024;
 /// An index without a new package is signed again this often. Until it expires,
 /// whoever controls the server can go on serving it and hide a newer one.
@@ -31,14 +35,52 @@ impl<'a> Entry<'a> {
     pub fn url(&self) -> &'a str {
         text(&self.bytes[216..512]).unwrap()
     }
+    /// The name and the version label are those of the package.
+    pub fn name(&self) -> &'a str {
+        text(&self.bytes[NAME]).unwrap()
+    }
+    pub fn version(&self) -> &'a str {
+        text(&self.bytes[VERSION]).unwrap()
+    }
+    /// One line about it from whoever has signed the index: in English, and in
+    /// Polish where there is one.
+    pub fn description(&self, polish: bool) -> &'a str {
+        let polish = text(&self.bytes[POLISH]).ok().filter(|_| polish);
+        polish.unwrap_or_else(|| text(&self.bytes[ENGLISH]).unwrap())
+    }
     pub fn bind(&self, package: &VerifiedPackage<'_>) -> Result<(), Error> {
-        let profile = package.manifest().compatibility().profile();
-        if self.domain != package.manifest().domain()
-            || self.publisher() != package.publisher()
-            || self.id() != package.manifest().id()
-            || self.release() != package.manifest().release()
-            || self.package_bytes() != package.length()
-            || self.sha256() != package.sha256()
+        self.fits(
+            package.manifest(),
+            package.publisher(),
+            package.length(),
+            package.sha256(),
+        )
+    }
+    /// The same for a package that was read and verified in pieces.
+    pub fn bind_streamed(&self, package: &VerifiedManifest) -> Result<(), Error> {
+        self.fits(
+            &package.manifest(),
+            package.publisher(),
+            package.length(),
+            package.sha256(),
+        )
+    }
+    fn fits(
+        &self,
+        manifest: &Manifest<'_>,
+        publisher: [u8; 32],
+        length: u64,
+        sha256: [u8; 32],
+    ) -> Result<(), Error> {
+        let profile = manifest.compatibility().profile();
+        if self.domain != manifest.domain()
+            || self.publisher() != publisher
+            || self.id() != manifest.id()
+            || self.release() != manifest.release()
+            || self.package_bytes() != length
+            || self.sha256() != sha256
+            || self.name() != manifest.name()
+            || self.version() != manifest.version()
             || u16_at(self.bytes, 208) != profile.architecture
             || u16_at(self.bytes, 210) != profile.process_abi.major
             || u16_at(self.bytes, 212) != profile.process_abi.minor
@@ -115,6 +157,12 @@ impl<'a> Index<'a> {
             if !https_url(text(&record[216..512])?) {
                 return Err(Error::Url);
             }
+            for label in [NAME, VERSION, ENGLISH] {
+                text(&record[label])?;
+            }
+            if record[POLISH].iter().any(|&b| b != 0) {
+                text(&record[POLISH])?;
+            }
         }
         Ok(Self {
             bytes,
@@ -135,6 +183,13 @@ impl<'a> Index<'a> {
                 bytes,
                 domain: self.domain,
             })
+    }
+    pub fn entry(&self, at: usize) -> Option<Entry<'a>> {
+        let start = PREFIX_BYTES + at.checked_mul(ENTRY_BYTES)?;
+        Some(Entry {
+            bytes: self.payload.get(start..start + ENTRY_BYTES)?,
+            domain: self.domain,
+        })
     }
     /// Returned checkpoint MUST be committed durably before any entry is used.
     /// `now` must come from the trusted clock, never the downloaded index.
@@ -202,6 +257,13 @@ pub fn https_url(url: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
     })
+}
+
+/// The name of the server and the path, without the first slash.
+pub fn address(url: &str) -> Option<(&str, &str)> {
+    https_url(url)
+        .then(|| url.strip_prefix("https://")?.split_once('/'))
+        .flatten()
 }
 
 /// Package domains and repository signature domains are deliberately distinct.

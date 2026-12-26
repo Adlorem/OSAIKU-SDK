@@ -79,7 +79,7 @@ fn app_with_threads(threads: u16) -> Vec<u8> {
     signed(Domain::Application, &p, 2)
 }
 fn index(app: &[u8]) -> Vec<u8> {
-    let mut p = vec![0; 160 + 512];
+    let mut p = vec![0; 160 + ENTRY_BYTES];
     string(&mut p, 0, "dev.example.repository");
     put64(&mut p, 128, 3);
     put64(&mut p, 136, 100);
@@ -93,6 +93,10 @@ fn index(app: &[u8]) -> Vec<u8> {
     put16(&mut p, 368, 62);
     put16(&mut p, 370, 1);
     string(&mut p, 376, "https://packages.example/hello.osapp");
+    string(&mut p, 160 + 512, "Hello");
+    string(&mut p, 160 + 640, "1.0");
+    string(&mut p, 160 + 704, "Says hello.");
+    string(&mut p, 160 + 800, "Wita się.");
     signed(Domain::Repository, &p, 2)
 }
 fn policy<'a>(keys: &'a [TrustedKey]) -> TrustPolicy<'a> {
@@ -439,6 +443,48 @@ fn repository_cannot_smuggle_credentials_redirect_targets_or_duplicate_entries()
     }
 }
 #[test]
+fn an_entry_says_what_the_package_is_and_only_what_is_in_it() {
+    let data = app();
+    let repo = index(&data);
+    let list = Index::parse(&repo).unwrap();
+    let entry = list.entries().next().unwrap();
+    assert_eq!((entry.name(), entry.version()), ("Hello", "1.0"));
+    assert_eq!(entry.description(false), "Says hello.");
+    assert_eq!(entry.description(true), "Wita się.");
+    let keys = [trust(Domain::Application)];
+    let policy = policy(&keys);
+    let package = Package::parse(&data).unwrap().verify(&policy).unwrap();
+    entry.bind(&package).unwrap();
+    let with = |at: usize, bytes: &[u8]| {
+        let mut p = repo[192..].to_vec();
+        p[160 + at..160 + at + bytes.len()].copy_from_slice(bytes);
+        signed(Domain::Repository, &p, 2)
+    };
+    // Another name or version than that of the package binds nothing.
+    for at in [512, 640] {
+        let other = with(at, b"9");
+        let other = Index::parse(&other).unwrap();
+        assert_eq!(
+            other.entries().next().unwrap().bind(&package),
+            Err(Error::Binding)
+        );
+    }
+    // The Polish line can be missing, nothing else can.
+    let english = with(800, &[0; 96]);
+    let english = Index::parse(&english).unwrap();
+    assert_eq!(
+        english.entries().next().unwrap().description(true),
+        "Says hello."
+    );
+    for (at, length) in [(512, 128), (640, 64), (704, 96)] {
+        assert!(Index::parse(&with(at, &vec![0; length])).is_err());
+    }
+    for at in [512, 640, 704, 800] {
+        assert!(Index::parse(&with(at, b"\n")).is_err());
+        assert!(Index::parse(&with(at, "\u{202e}".as_bytes())).is_err());
+    }
+}
+#[test]
 fn an_index_lasts_ninety_days_and_not_a_second_longer() {
     const DAYS_90: u64 = 90 * 86_400;
     let keys = [trust(Domain::Repository)];
@@ -774,7 +820,7 @@ fn frozen_python_ed25519_vectors_match_independent_rust_serialization() {
     let repo = unhex(include_str!("vectors/repository.hex"));
     assert_eq!(
         digest(&repo).to_vec(),
-        unhex("a4bb395be74366778e226644ee33d35123ec30dc704759b703d528008142b2de")
+        unhex("2ffed753560397f76552255f00346d77e976bf2a01b47417ec592cb649dfd376")
     );
     let keys = [trust(Domain::Application), trust(Domain::Repository)];
     let policy = TrustPolicy {
