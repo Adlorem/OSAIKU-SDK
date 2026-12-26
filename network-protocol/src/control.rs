@@ -20,6 +20,8 @@ pub const SITE_HTTP: u8 = 1;
 pub const SITE_HTTPS: u8 = 2;
 pub const TRANSFER_BYTES: u64 = 1 << 20;
 pub const SITE_TRANSFER_BYTES: u64 = 8 << 20;
+/// The budget of a connection without a limit of bytes or time, see `lasting`.
+pub const LASTING: u64 = u64::MAX;
 pub const ALLOW_SITE: u64 = 2;
 pub const ACTIVE_SITE: u64 = 3;
 /// Grant outbound access to this application instance until revocation or exit.
@@ -76,8 +78,41 @@ pub fn site_name(m: &super::Message) -> Option<&[u8]> {
     (name.len() <= 253 && super::hostname(name)).then_some(name)
 }
 
+/// Whether an intent asks for a lasting connection.
+pub fn is_lasting(m: &super::Message) -> bool {
+    m.budget == LASTING && m.kind == super::kind::TCP && site_name(m).is_some()
+}
+
+/// Turn a TCP intent for a named site (`for_site`) into one for a connection
+/// that lasts until either side closes it, such as a web socket or the download
+/// of a large file. The application needs `permission::LONG_CONNECTIONS` beside
+/// `INTERNET`, and the person consents as for any other connection to the site.
+///
+/// The granted handle has no limit of bytes and its operations may name the
+/// deadline `u64::MAX`. One RECEIVE may wait on it while SEND, STATUS or CLOSE
+/// run, so a silent connection needs no polling: the system wakes the main
+/// thread when an operation on the handle is complete. The handle ends with the
+/// process, with a withdrawn consent and with a change of the network. A POLL of
+/// its operations then returns STALE or a result other than zero.
+///
+/// `LASTING_PER_APPLICATION` and `LASTING_SLOTS` bound their number. The request
+/// beyond them is answered with LIMIT.
+pub fn lasting(m: &mut super::Message) -> Result<(), i64> {
+    if m.operation != super::op::OUTBOUND_REQUEST
+        || m.kind != super::kind::TCP
+        || site_name(m).is_none()
+    {
+        return Err(super::error::INVALID);
+    }
+    m.budget = LASTING;
+    Ok(())
+}
+
 /// The larger byte ceiling applies only to a TCP request for a named HTTP origin.
 pub fn within_transfer_budget(m: &super::Message) -> bool {
+    if is_lasting(m) {
+        return true;
+    }
     let ceiling = if m.kind == super::kind::TCP && site_name(m).is_some() {
         SITE_TRANSFER_BYTES
     } else {
