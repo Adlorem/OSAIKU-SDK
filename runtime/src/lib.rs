@@ -41,6 +41,7 @@ pub mod lifecycle;
 pub mod media;
 pub mod metrics;
 pub mod model_manager;
+pub mod model_slot;
 pub mod native_library;
 pub mod network;
 pub mod note;

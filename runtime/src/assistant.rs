@@ -6,6 +6,7 @@ pub mod execution;
 pub mod facts;
 pub mod failure;
 pub mod settings;
+pub mod subjects;
 /// V2: CANCEL acceptance is separate from the terminal result and preserves text.
 pub const MAGIC: u64 = 0x324e4f434941534f;
 pub const BYTES: usize = 160;
@@ -62,6 +63,9 @@ pub mod op {
     /// One output credit, deferred until data or a terminal state is available.
     pub const OBSERVE: u64 = 10;
     pub const INPUT_CONFIGURED: u64 = 11;
+    /// The text of a question for the small model, in parts. The last part is
+    /// answered with the number of a `subjects::Subject`.
+    pub const SUBJECT: u64 = 12;
 }
 #[repr(u64)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +118,7 @@ impl Packet {
             offset: word(6),
             value: word(7),
         };
-        if !(op::NEW..=op::INPUT_CONFIGURED).contains(&p.operation)
+        if !(op::NEW..=op::SUBJECT).contains(&p.operation)
             || p.session == 0
             || p.request == 0
             || p.window == 0

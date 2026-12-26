@@ -1,4 +1,5 @@
 //! Assistant-owned model lifecycle. Copied scalars only; no paths or memory grants.
+pub use crate::model_slot::{Slot, SLOTS};
 pub const SYSCALL: u64 = 387;
 pub const STATUS: u64 = 0;
 /// Retired operation, always refused.
@@ -13,7 +14,7 @@ pub const LOAD_SELECTED: u64 = 6;
 pub const LIST: u64 = 7;
 pub const READ_SETTINGS: u64 = 8;
 pub const WRITE_SETTINGS: u64 = 9;
-pub const VERSION: u64 = 4;
+pub const VERSION: u64 = 5;
 pub const IDLE: u64 = 0;
 pub const PENDING: u64 = 1;
 pub const COMPLETE: u64 = 2;
@@ -53,6 +54,8 @@ pub struct Record {
     /// Bounded inert catalog label. Never interpreted as a path or command.
     pub name: [u8; 80],
     pub settings: [u8; 40],
+    /// The slot of the request, and of the active model in the reply.
+    pub slot: u64,
 }
 impl Record {
     pub const EMPTY: Self = Self {
@@ -78,9 +81,12 @@ impl Record {
         package: [0; 32],
         name: [0; 80],
         settings: [0; 40],
+        slot: 0,
     };
     pub fn valid_request(self, operation: u64) -> bool {
+        let slot = Slot::decode(self.slot);
         self.version == VERSION
+            && slot.is_some()
             && self.window != 0
             && self.incarnation != 0
             && match operation {
@@ -99,7 +105,7 @@ impl Record {
                         && self.token == 0
                         && self.object == 0
                         && self.revision == 0
-                        && matches!(self.context, 2048 | 4096)
+                        && slot.is_some_and(|slot| slot.takes(self.context))
                         && self.after == 0
                 }
                 READ_SETTINGS | WRITE_SETTINGS => {
@@ -169,4 +175,4 @@ pub fn transition(operation: u64, record: &mut Record) -> isize {
     }
 }
 
-const _: [(); 304] = [(); core::mem::size_of::<Record>()];
+const _: [(); 312] = [(); core::mem::size_of::<Record>()];

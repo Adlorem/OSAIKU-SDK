@@ -92,7 +92,7 @@ impl Preferences {
             return None;
         }
         let context = u32::from_le_bytes(b[32..36].try_into().ok()?);
-        if !matches!(context, 2048 | 4096) {
+        if !crate::model_slot::Slot::Main.takes(u64::from(context)) {
             return None;
         }
         Some(Self {
