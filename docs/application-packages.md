@@ -621,6 +621,31 @@ pages with different numbers do not fit together. Answer from memory, within a
 second; after five the question is given up. An answer changes nothing in the
 window, and it must not contain what the person would not expect an agent to read.
 
+## Notifications
+
+An application can tell the person something while they look at something else: work that
+has finished, a message that has arrived. The package needs `NOTIFICATIONS` (bit 16), which
+the person sees at the installation.
+
+```rust
+use osaiku_runtime::notifications;
+notifications::post("The video is ready", "holiday.mp4", false);
+```
+
+The title has at most 48 bytes and the second line 96; a longer one ends in dots. The last
+argument asks for a sound. Use it only for what cannot wait. The system adds the name and
+the time, shows a card for a few seconds and keeps the notification in the panel at the
+right edge until the person deletes it or logs out. Its button opens your application, so
+show there what the notification is about. The panel keeps the last five of an application
+and 25 of all.
+
+The person can switch the notifications of each application off in the Package Manager.
+`post` then succeeds with `false`, and there is no other sign of it. Do not repeat the text
+in a window of your own, and post nothing about what the person is already looking at.
+
+`NOTIFICATIONS_READ` (bit 17) gives the text of every application's notifications and is for
+a program that shows them all.
+
 Only the Assistant can ask, and only a window that the person has shared: with the
 agent of Remote work, or with the conversation of the Assistant by a press on
 **Talk about this window**. The system checks the permission, the share and the

@@ -78,6 +78,12 @@ pub mod permission {
     /// Answer an agent's questions about the data of a window that the person
     /// has shared with it. The answers only read, see `questions` in the runtime.
     pub const AGENT_ANSWERS: u64 = 8192;
+    /// Tell the person something in a notification. They can switch the
+    /// notifications of an application off, and it is not told.
+    pub const NOTIFICATIONS: u64 = 65536;
+    /// Read the notifications of every application, delete them and carry out
+    /// what they offer, see `notifications` in the runtime.
+    pub const NOTIFICATIONS_READ: u64 = 131072;
     pub const KNOWN: u64 = SELECTED_FILE_READ
         | SELECTED_FILE_WRITE
         | DESKTOP_APPEARANCE_WRITE
@@ -91,7 +97,9 @@ pub mod permission {
         | KEYBOARD_LAYOUT_WRITE
         | ACCOUNTS_WRITE
         | FILE_PROGRAMS_WRITE
-        | AGENT_ANSWERS;
+        | AGENT_ANSWERS
+        | NOTIFICATIONS
+        | NOTIFICATIONS_READ;
 }
 
 #[derive(Clone, Copy, Debug)]
