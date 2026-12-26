@@ -162,7 +162,8 @@ Zero sequence/checkpoint is for a newly approved repository only. Persist the
 returned sequence and digest before using its entries; pass the persisted values
 on later checks. Equal sequence requires identical bytes; a smaller sequence is
 rejected. The index must not be from the future or expired, and its validity
-interval is at most seven days. Missing trusted time is an error. `--package`
+interval is at most 90 days. Sign it again before that, also when no package has
+changed; the packages themselves do not expire. Missing trusted time is an error. `--package`
 also checks the selected package's publisher policy and exact entry binding;
 repository trust alone never approves a publisher.
 

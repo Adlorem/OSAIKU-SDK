@@ -1,0 +1,35 @@
+[locale]
+source = "en"
+domain = "dev.sdk-examples.https"
+
+[messages."app.name"]
+text = "HTTPS Download"
+role = "label"
+
+[messages."title"]
+text = "Download over HTTPS"
+role = "heading"
+
+[messages."start"]
+text = "Download"
+role = "button"
+
+[messages."msg.ready"]
+text = "Nothing downloaded yet."
+role = "status"
+
+[messages."msg.consent"]
+text = "Waiting for consent in the Network panel."
+role = "status"
+
+[messages."msg.progress"]
+text = "{0} of {1} KiB"
+role = "status"
+
+[messages."msg.done"]
+text = "Done: {0} bytes in {1} ms."
+role = "status"
+
+[messages."msg.failed"]
+text = "Failed: {0}"
+role = "status"

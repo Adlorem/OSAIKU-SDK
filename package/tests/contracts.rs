@@ -439,6 +439,30 @@ fn repository_cannot_smuggle_credentials_redirect_targets_or_duplicate_entries()
     }
 }
 #[test]
+fn an_index_lasts_ninety_days_and_not_a_second_longer() {
+    const DAYS_90: u64 = 90 * 86_400;
+    let keys = [trust(Domain::Repository)];
+    let policy = policy(&keys);
+    let state = RepositoryState {
+        id: "dev.example.repository",
+        sequence: 0,
+        digest: [0; 32],
+    };
+    let mut payload = index(&app())[192..].to_vec();
+    put64(&mut payload, 136, 100);
+    put64(&mut payload, 144, 100 + DAYS_90);
+    let bytes = signed(Domain::Repository, &payload, 2);
+    let index = Index::parse(&bytes).unwrap();
+    assert!(index.verify(&policy, Some(99 + DAYS_90), &state).is_ok());
+    assert_eq!(
+        index.verify(&policy, Some(100 + DAYS_90), &state),
+        Err(Error::Time)
+    );
+    put64(&mut payload, 144, 101 + DAYS_90);
+    let bytes = signed(Domain::Repository, &payload, 2);
+    assert_eq!(Index::parse(&bytes).unwrap_err(), Error::Time);
+}
+#[test]
 fn public_policy_record_cannot_reinterpret_status_domain_or_duplicate_keys() {
     let mut bytes = vec![0; 96];
     bytes[..8].copy_from_slice(b"OSAPOL01");

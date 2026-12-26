@@ -1,0 +1,13 @@
+[locale]
+language = "pl"
+domain = "dev.sdk-examples.https"
+
+[translations]
+"app.name" = "Pobieranie HTTPS"
+"title" = "Pobieranie przez HTTPS"
+"start" = "Pobierz"
+"msg.ready" = "Nic jeszcze nie pobrano."
+"msg.consent" = "Czekam na zgodę w panelu Sieć."
+"msg.progress" = "{0} z {1} KiB"
+"msg.done" = "Gotowe: {0} bajtów w {1} ms."
+"msg.failed" = "Nie udało się: {0}"

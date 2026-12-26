@@ -3,7 +3,9 @@ use crate::*;
 pub const PREFIX_BYTES: usize = 160;
 pub const ENTRY_BYTES: usize = 512;
 pub const MAX_ENTRIES: usize = 1024;
-pub const MAX_VALIDITY_SECONDS: u64 = 7 * 24 * 60 * 60;
+/// An index without a new package is signed again this often. Until it expires,
+/// whoever controls the server can go on serving it and hide a newer one.
+pub const MAX_VALIDITY_SECONDS: u64 = 90 * 24 * 60 * 60;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Entry<'a> {
