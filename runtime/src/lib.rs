@@ -45,6 +45,7 @@ pub mod model_slot;
 pub mod native_library;
 pub mod network;
 pub mod note;
+pub mod notifications;
 pub mod packages;
 pub mod reply_slot;
 pub mod threads;

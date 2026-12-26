@@ -50,6 +50,9 @@ pub fn local(m: &super::Message) -> bool {
     m.data[SCOPE] == SCOPE_LOCAL
 }
 
+/// In `flags` of the reply to OUTBOUND_LIST, once: the person opened the panel
+/// from a notification about an application that waits for permission.
+pub const SHOW_PERMISSIONS: u64 = 1;
 /// One compact slot in OUTBOUND_LIST. An empty slot has ID zero.
 pub const LIST_ENTRY: usize = 9;
 pub const LIST_BYTES: usize = LIST_ENTRY * OUTBOUND_ROWS;

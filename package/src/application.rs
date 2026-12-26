@@ -81,6 +81,12 @@ pub mod permission {
     /// With AGENT_ANSWERS: put text from the Assistant into such a window, each
     /// time after the person has approved it, see `questions::Change`.
     pub const AGENT_CHANGES: u64 = 16384;
+    /// Tell the person something in a notification. They can switch the
+    /// notifications of an application off, and it is not told.
+    pub const NOTIFICATIONS: u64 = 65536;
+    /// Read the notifications of every application, delete them and carry out
+    /// what they offer, see `notifications` in the runtime.
+    pub const NOTIFICATIONS_READ: u64 = 131072;
     pub const KNOWN: u64 = SELECTED_FILE_READ
         | SELECTED_FILE_WRITE
         | DESKTOP_APPEARANCE_WRITE
@@ -95,7 +101,9 @@ pub mod permission {
         | ACCOUNTS_WRITE
         | FILE_PROGRAMS_WRITE
         | AGENT_ANSWERS
-        | AGENT_CHANGES;
+        | AGENT_CHANGES
+        | NOTIFICATIONS
+        | NOTIFICATIONS_READ;
 }
 
 #[derive(Clone, Copy, Debug)]
