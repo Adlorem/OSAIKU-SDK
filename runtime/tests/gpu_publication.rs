@@ -8,6 +8,7 @@ use osaiku_runtime::{
 use std::sync::atomic::{AtomicU32, Ordering::*};
 static BUSY_OP: AtomicU32 = AtomicU32::new(0);
 static FAIL: AtomicU32 = AtomicU32::new(0);
+static FAIL_CODE: AtomicU32 = AtomicU32::new(5);
 static RESETS: AtomicU32 = AtomicU32::new(0);
 static DRAWS: AtomicU32 = AtomicU32::new(0);
 static VIDEO_DRAWS: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
@@ -61,7 +62,7 @@ unsafe extern "C" fn dispatch(c: *mut Command) -> i32 {
     }
     if c.op == 1 && FAIL.load(Relaxed) > 0 {
         FAIL.fetch_sub(1, Relaxed);
-        return 5;
+        return FAIL_CODE.load(Relaxed) as i32;
     }
     if c.op == 2 {
         c.result = [11, 12, 256, ARGB8888 as u64];
@@ -107,7 +108,7 @@ fn sdk_gpu_revision_atomicity_context_recreation_and_explicit_cpu_recovery() {
     wire.truncate(n);
     // The identical application scene and publication API work when the host
     // withholds GPU permission, with GPU permission, and after GPU failure.
-    for phase in -1..4 {
+    for phase in -1..6 {
         let previous_resets = RESETS.load(Relaxed);
         if phase == 0 {
             gpu_painter::install_video_layers_provider(dual_video, || {
@@ -120,6 +121,11 @@ fn sdk_gpu_revision_atomicity_context_recreation_and_explicit_cpu_recovery() {
             FAIL.store(1, Relaxed);
         }
         if phase == 3 {
+            FAIL_CODE.store(gpu_painter::NO_RENDERER, Relaxed);
+            FAIL.store(1, Relaxed);
+        }
+        if phase == 5 {
+            FAIL_CODE.store(5, Relaxed);
             FAIL.store(2, Relaxed);
         }
         let raster = Box::new(HostedRaster::new());
@@ -183,10 +189,12 @@ fn sdk_gpu_revision_atomicity_context_recreation_and_explicit_cpu_recovery() {
             draws.clear();
         }
         // Phase 2 resets on device change and retries a failed BEGIN.
-        // Phase 3 retries and then discards the failed context after the second failure.
+        // The system starts no renderer in phase 3: the processor draws that
+        // frame, and phase 4 uses the GPU again.
+        // Phase 5 retries and then discards the failed context after the second failure.
         assert_eq!(
             RESETS.load(Relaxed) - previous_resets,
-            if phase >= 2 { 2 } else { 0 }
+            if matches!(phase, 2 | 5) { 2 } else { 0 }
         );
         if phase == -1 {
             assert_eq!(
@@ -196,7 +204,7 @@ fn sdk_gpu_revision_atomicity_context_recreation_and_explicit_cpu_recovery() {
             );
             assert!(operations.contains(&UPLOAD));
             assert!(!operations.contains(&BEGIN_GPU));
-        } else if phase < 3 {
+        } else if !matches!(phase, 3 | 5) {
             assert!(!operations.contains(&UPLOAD));
             assert!(operations.contains(&BEGIN_GPU));
         } else {

@@ -523,3 +523,5 @@ pub struct GpuOffer {
 /// Concurrent access to the process-local painter, before any command was submitted.
 pub const CLIENT_CONTENDED: u32 = 11; // EAGAIN
 pub const CHANNEL_BUSY: u32 = 16; // EBUSY
+/// The system could not start a renderer now. A later frame may ask again.
+pub const NO_RENDERER: u32 = 19; // ENODEV

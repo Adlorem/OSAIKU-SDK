@@ -191,6 +191,10 @@ impl<T: Transport> Channel<T> {
     pub fn identity(&self) -> Identity {
         self.identity
     }
+    /// The transport of a session that never got a renderer, to open another.
+    pub fn into_transport(self) -> T {
+        self.transport
+    }
     pub fn healthy(&self) -> bool {
         !self.failed
     }
