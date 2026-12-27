@@ -80,6 +80,7 @@ pub mod opens;
 pub mod package_service;
 
 pub mod picker;
+pub mod pointer;
 pub mod temperature;
 pub mod wall_clock;
 

@@ -594,6 +594,19 @@ administrator `install` a layout file for everybody or `remove` an installed one
 The system checks the file and saves it; ask for the `outcome`. The format is in
 `sdk/runtime/src/keyboard.rs`.
 
+## Mouse pointer
+
+The system draws the pointer and knows where windows and text fields are.
+`osaiku_runtime::pointer::show` says what it looks like over one picture of the
+application, a `ui-icon` with an action: `Hand` over a link, `Move` while something
+is pulled, `Cross` for an exact place. Call it only when the answer changes. It needs
+no permission, because it counts only over that picture and in the window that has the
+focus. While a button that was pressed on the picture is down, the shape stays.
+
+`chosen` names the set of pointers that the person has. `choose` changes it at once
+and for later sessions; that needs `DESKTOP_APPEARANCE_WRITE` (bit 2). Every set has
+every shape.
+
 ## Programs for files
 
 `osaiku_runtime::opens` lists the kinds of files that the installed applications

@@ -148,9 +148,13 @@ fn compact_hover_hit_testing_matches_scene_geometry_and_popup_occlusion() {
             .collect();
         for y in (0..160).step_by(3) {
             for x in (0..220).step_by(3) {
-                let expected = scene
-                    .layout()
-                    .hit(&d, x, y)
+                let hit = scene.layout().hit(&d, x, y);
+                assert_eq!(
+                    tooltip::hit_index(&d, &elements, x, y),
+                    hit,
+                    "mode={mode}, ({x},{y})"
+                );
+                let expected = hit
                     .filter(|i| d.nodes[*i].kind == Kind::Tooltip)
                     .map_or(0, |i| d.nodes[i].id);
                 assert_eq!(
