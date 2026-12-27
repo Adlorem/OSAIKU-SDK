@@ -169,14 +169,25 @@ impl Hover {
     }
 }
 
-/// Help hit testing directly on already validated, sealed semantics. This is
+/// The help icon at a place; zero without one.
+pub fn hit_elements(view: &Document, elements: &[crate::surface::Element], x: i32, y: i32) -> u32 {
+    hit_index(view, elements, x, y)
+        .filter(|i| view.nodes[*i].kind == Kind::Tooltip)
+        .map_or(0, |i| view.nodes[i].id)
+}
+/// Hit testing directly on already validated, sealed semantics. This is
 /// the same layer/clip policy as Layout::hit, without expanding or allocating
 /// a Layout for each physical mouse sample. Never use unvalidated metadata.
-pub fn hit_elements(view: &Document, elements: &[crate::surface::Element], x: i32, y: i32) -> u32 {
+pub fn hit_index(
+    view: &Document,
+    elements: &[crate::surface::Element],
+    x: i32,
+    y: i32,
+) -> Option<usize> {
     use crate::surface::{DISABLED, HIDDEN};
     let len = view.len as usize;
     if elements.len() != len {
-        return 0;
+        return None;
     }
     let contains = |i: usize| {
         let r = elements[i].bounds;
@@ -195,23 +206,19 @@ pub fn hit_elements(view: &Document, elements: &[crate::surface::Element], x: i3
             && elements[i].bounds.height != 0
     };
     let layer = (0..len).rev().find(|i| open(*i) && contains(*i));
-    if layer.is_none()
-        && (0..len)
-            .any(|i| open(i) && view.nodes[i].action != 0 && elements[i].state & DISABLED == 0)
-    {
-        return 0;
-    }
-    (0..len)
+    let modal = (0..len)
         .rev()
-        .find(|i| {
-            view.nodes[*i].action != 0
-                && elements[*i].state & (HIDDEN | DISABLED) == 0
-                && contains(*i)
-                && Layout::popup_of(view, *i) == layer
-                && Some(*i) != layer
-        })
-        .filter(|i| view.nodes[*i].kind == Kind::Tooltip)
-        .map_or(0, |i| view.nodes[i].id)
+        .find(|i| open(*i) && view.nodes[*i].action != 0 && elements[*i].state & DISABLED == 0);
+    if layer.is_none() && modal.is_some() {
+        return modal;
+    }
+    (0..len).rev().find(|i| {
+        view.nodes[*i].action != 0
+            && elements[*i].state & (HIDDEN | DISABLED) == 0
+            && contains(*i)
+            && Layout::popup_of(view, *i) == layer
+            && Some(*i) != layer
+    })
 }
 
 /// Word wrapping shared by overlay measurement and paint, including long words.

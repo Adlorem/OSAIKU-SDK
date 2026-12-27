@@ -880,6 +880,17 @@ fn area_geometry(
         style.font_size,
     ))
 }
+/// Whether a press there moves the text of an area instead of its caret.
+pub fn over_area_scrollbar(
+    view: &Document,
+    scene: &crate::paint::Scene<'_, impl AsRef<crate::layout::Layout>>,
+    index: usize,
+    x: i32,
+    y: i32,
+) -> bool {
+    area_strip_holds(view, scene, index, x, y)
+        || area_horizontal_scrollbar_contains(view, scene, index, x, y)
+}
 fn area_horizontal_scrollbar_contains(
     view: &Document,
     scene: &crate::paint::Scene<'_, impl AsRef<crate::layout::Layout>>,
