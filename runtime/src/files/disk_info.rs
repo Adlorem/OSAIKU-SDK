@@ -65,11 +65,7 @@ impl Disk {
     }
     /// The name without its padding, and only when it is plain text.
     pub fn name(&self) -> Option<&str> {
-        let end = self.name.iter().rposition(|b| !matches!(b, 0 | b' '))? + 1;
-        let start = self.name.iter().position(|b| *b != b' ')?;
-        core::str::from_utf8(self.name.get(start..end)?)
-            .ok()
-            .filter(|s| s.bytes().all(|b| (32..127).contains(&b)))
+        plain(&self.name)
     }
     pub(crate) fn encode(&self, b: &mut [u8]) {
         b[..8].copy_from_slice(&self.id.to_le_bytes());
@@ -94,6 +90,15 @@ impl Disk {
             && disk.flags & !flag::ALL == 0)
             .then_some(disk)
     }
+}
+
+/// The text in a padded name.
+pub(crate) fn plain(name: &[u8]) -> Option<&str> {
+    let end = name.iter().rposition(|b| !matches!(b, 0 | b' '))? + 1;
+    let start = name.iter().position(|b| *b != b' ')?;
+    core::str::from_utf8(name.get(start..end)?)
+        .ok()
+        .filter(|s| s.bytes().all(|b| (32..127).contains(&b)))
 }
 
 /// A page of one inventory generation. Even the empty inventory carries a

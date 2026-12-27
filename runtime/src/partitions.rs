@@ -22,8 +22,11 @@ pub const WAIT: u64 = 1 << 32;
 /// Copy the list of disks: a buffer and `Disks::BYTES`.
 pub const LIST: u64 = 5;
 
-pub use crate::files::disk_info::{bus, flag, state, Disk};
-use crate::files::disk_info::{ENTRY_BYTES, MAX_DISKS};
+use crate::files::disk_info::{self, ENTRY_BYTES};
+pub use crate::{
+    file_browser::format,
+    files::disk_info::{bus, flag, state, Disk, MAX_DISKS},
+};
 
 /// Partitions and the free areas between them.
 pub const PIECES: usize = 48;
@@ -48,6 +51,11 @@ impl Disks {
     }
     pub fn disks(&self) -> impl Iterator<Item = Disk> + '_ {
         self.0.chunks_exact(ENTRY_BYTES).map_while(Disk::decode)
+    }
+    /// `Disk::name` of the disk in this place, borrowed from the list.
+    pub fn name(&self, at: usize) -> Option<&str> {
+        let entry = self.0.chunks_exact(ENTRY_BYTES).nth(at)?;
+        disk_info::plain(&entry[ENTRY_BYTES - disk_info::NAME_BYTES..])
     }
     pub fn bytes(&self) -> &[u8; Self::BYTES] {
         &self.0
@@ -120,7 +128,8 @@ pub struct Piece<'a> {
     /// The first block, which also names the piece in a request.
     pub start: u64,
     pub blocks: u64,
-    /// The sizes it can get. Both are zero where the size cannot change.
+    /// The sizes it can get, or a new partition in a free area can have. Both
+    /// are zero where the size cannot change.
     pub least: u64,
     pub most: u64,
     pub used_for: Use,
