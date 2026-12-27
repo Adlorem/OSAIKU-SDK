@@ -6,7 +6,7 @@ pub const CATEGORIES: usize = crate::report::metadata::CATEGORIES;
 const SPACE_TAG: &[u8; 8] = b"OSASPC01";
 const HEALTH_TAG: &[u8; 8] = b"OSANVM01";
 const DISK_TAG: &[u8; 8] = b"OSADSK02";
-const ENTRY_BYTES: usize = 22 + NAME_BYTES;
+pub(crate) const ENTRY_BYTES: usize = 22 + NAME_BYTES;
 pub const PAGE_ENTRIES: usize = (super::CONTENT_BYTES - DISK_TAG.len()) / ENTRY_BYTES;
 pub const MAX_DISKS: usize = 17;
 /// A disk's name: 40 characters in both the NVMe and the ATA identification.
@@ -71,7 +71,7 @@ impl Disk {
             .ok()
             .filter(|s| s.bytes().all(|b| (32..127).contains(&b)))
     }
-    fn encode(&self, b: &mut [u8]) {
+    pub(crate) fn encode(&self, b: &mut [u8]) {
         b[..8].copy_from_slice(&self.id.to_le_bytes());
         b[8..16].copy_from_slice(&self.capacity.to_le_bytes());
         b[16..20].copy_from_slice(&self.bus.to_le_bytes());
@@ -79,7 +79,7 @@ impl Disk {
         b[21] = self.flags;
         b[22..].copy_from_slice(&self.name);
     }
-    fn decode(b: &[u8]) -> Option<Self> {
+    pub(crate) fn decode(b: &[u8]) -> Option<Self> {
         let disk = Self {
             id: u64::from_le_bytes(b[..8].try_into().unwrap()),
             capacity: u64::from_le_bytes(b[8..16].try_into().unwrap()),

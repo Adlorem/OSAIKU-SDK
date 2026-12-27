@@ -19,6 +19,11 @@ pub const OUTCOME: u64 = 3;
 /// Stop a change that is being made, as soon as the files allow it.
 pub const CANCEL: u64 = 4;
 pub const WAIT: u64 = 1 << 32;
+/// Copy the list of disks: a buffer and `Disks::BYTES`.
+pub const LIST: u64 = 5;
+
+pub use crate::files::disk_info::{bus, flag, state, Disk};
+use crate::files::disk_info::{ENTRY_BYTES, MAX_DISKS};
 
 /// Partitions and the free areas between them.
 pub const PIECES: usize = 48;
@@ -26,6 +31,28 @@ pub const LABEL_BYTES: usize = 40;
 /// What a FAT32 volume can be called: plain capitals.
 pub const NAME_BYTES: usize = 11;
 pub const BLOCK_BYTES: u64 = 512;
+
+/// Every disk of the computer, the same ones that Disk Info names.
+#[derive(Clone, Eq, PartialEq)]
+pub struct Disks([u8; Self::BYTES]);
+impl Disks {
+    pub const BYTES: usize = MAX_DISKS * ENTRY_BYTES;
+    pub const EMPTY: Self = Self([0; Self::BYTES]);
+
+    pub fn new(disks: &[Disk]) -> Self {
+        let mut list = Self::EMPTY;
+        for (entry, disk) in list.0.chunks_exact_mut(ENTRY_BYTES).zip(disks) {
+            disk.encode(entry);
+        }
+        list
+    }
+    pub fn disks(&self) -> impl Iterator<Item = Disk> + '_ {
+        self.0.chunks_exact(ENTRY_BYTES).map_while(Disk::decode)
+    }
+    pub fn bytes(&self) -> &[u8; Self::BYTES] {
+        &self.0
+    }
+}
 
 /// How the disk is divided.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -229,6 +256,8 @@ pub enum Request<'a> {
 pub struct Message([u8; Self::BYTES]);
 impl Message {
     pub const BYTES: usize = 48;
+    /// Asks for nothing.
+    pub const EMPTY: Self = Self([0; Self::BYTES]);
     /// None for a name that is too long.
     pub fn new(disk: u64, revision: u64, request: Request<'_>) -> Option<Self> {
         let (operation, start, blocks, name) = match request {
@@ -336,5 +365,141 @@ impl Outcome {
         ]
         .into_iter()
         .find(|outcome| *outcome as u64 == value)
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+mod calls {
+    use super::*;
+
+    fn call(operation: u64, address: u64, length: usize) -> Result<(), isize> {
+        let arguments = [operation, address, length as u64, 0, 0];
+        // SAFETY: every caller below passes a buffer of exactly this length. The
+        // system reads or writes only in it, and any bytes are allowed there.
+        match unsafe { crate::raw::syscall(SYSCALL, arguments) } as isize {
+            0 => Ok(()),
+            error => Err(error),
+        }
+    }
+    /// PERMISSION_DENIED unless an administrator uses the computer.
+    pub fn list(disks: &mut Disks) -> Result<(), isize> {
+        call(LIST, disks.0.as_mut_ptr() as u64, Disks::BYTES)
+    }
+    /// What the last finished `Request::Look` of this application found.
+    pub fn read(layout: &mut Layout) -> Result<(), isize> {
+        call(READ, layout.0.as_mut_ptr() as u64, Layout::BYTES)
+    }
+    pub fn ask(message: &Message) -> Result<(), isize> {
+        call(ASK, message.0.as_ptr() as u64, Message::BYTES)
+    }
+    pub fn cancel() -> Result<(), isize> {
+        call(CANCEL, 0, 0)
+    }
+    /// The finished part in percent while the system still works on the request
+    /// or the person has not answered.
+    pub fn outcome() -> Result<Outcome, u8> {
+        // SAFETY: there are no pointers.
+        let answer = unsafe { crate::raw::syscall(SYSCALL, [OUTCOME, 0, 0, 0, 0]) };
+        match answer & !0xff == WAIT {
+            true => Err(answer as u8),
+            false => Ok(Outcome::from_wire(answer).unwrap_or(Outcome::Failed)),
+        }
+    }
+}
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub use calls::*;
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec::Vec;
+
+    fn piece(start: u64, label: &str) -> Piece<'_> {
+        Piece {
+            start,
+            blocks: 2048,
+            least: 1024,
+            most: 4096,
+            used_for: Use::Files,
+            format: 1,
+            label,
+        }
+    }
+
+    #[test]
+    fn a_layout_keeps_every_piece_and_its_order() {
+        let mut layout = Layout::new(3, 9, 1 << 40, Table::Gpt, true);
+        for at in 1..=PIECES as u64 {
+            assert!(layout.push(piece(at, "Zdjęcia")));
+        }
+        assert!(!layout.push(piece(99, "")));
+        assert_eq!(
+            (layout.disk(), layout.revision(), layout.blocks()),
+            (3, 9, 1 << 40)
+        );
+        assert_eq!((layout.table(), layout.changeable()), (Table::Gpt, true));
+        let all: Vec<_> = layout.pieces().collect();
+        assert_eq!(all.len(), PIECES);
+        assert_eq!(all[7], piece(8, "Zdjęcia"));
+        // A name is cut between letters.
+        let mut layout = Layout::new(3, 9, 1, Table::Whole, false);
+        assert!(layout.push(piece(1, &"ł".repeat(LABEL_BYTES))));
+        let label = layout.pieces().next().unwrap().label;
+        assert_eq!(label, "ł".repeat(LABEL_BYTES / 2));
+    }
+
+    #[test]
+    fn a_request_has_exactly_one_form() {
+        let name = "ZDJECIA";
+        let (start, blocks) = (2048, 1 << 30);
+        for request in [
+            Request::Look,
+            Request::Clear,
+            Request::Whole { name },
+            Request::Add {
+                start,
+                blocks,
+                name,
+            },
+            Request::Format { start, name },
+            Request::Remove { start },
+            Request::Resize { start, blocks },
+        ] {
+            let message = Message::new(5, 6, request).unwrap();
+            assert_eq!(message.request(), Some(request));
+            assert_eq!((message.disk(), message.revision()), (5, 6));
+            for at in 16..Message::BYTES {
+                let mut bytes = *message.bytes();
+                bytes[at] ^= 0x80;
+                assert_ne!(Message::from_bytes(bytes).request(), Some(request));
+            }
+        }
+        let name = "A NAME TOO LONG";
+        assert!(Message::new(5, 6, Request::Whole { name }).is_none());
+    }
+
+    #[test]
+    fn a_list_names_every_disk() {
+        let disk = |id| Disk {
+            id,
+            capacity: 1 << 40,
+            bus: bus::USB,
+            state: state::READY,
+            ..Disk::EMPTY
+        };
+        let all: Vec<_> = (1..=MAX_DISKS as u64).map(disk).collect();
+        assert!(Disks::new(&all).disks().eq(all.iter().copied()));
+        assert_eq!(Disks::EMPTY.disks().count(), 0);
+    }
+
+    #[test]
+    fn an_outcome_is_never_taken_for_waiting() {
+        for value in 0..32 {
+            if let Some(outcome) = Outcome::from_wire(value) {
+                assert_eq!(outcome as u64, value);
+            }
+        }
+        assert_eq!(Outcome::from_wire(WAIT), None);
     }
 }
