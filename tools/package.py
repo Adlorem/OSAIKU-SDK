@@ -307,35 +307,63 @@ def pack(config, base, key, driver=False):
     return envelope(bytes(metadata) + body, "driver" if driver else "application", p["epoch"], key)
 
 
+def index_record(identity, release, data, profile, url, labels, description, description_pl=None):
+    """One record of an index: which bytes `url` serves and what they are."""
+    return (identity + struct.pack("<QQ", release, len(data)) + hashlib.sha256(data).digest()
+            + profile + b"\0\0" + fixed(url, 296) + labels + fixed(description, 96)
+            + (fixed(description_pl, 96) if description_pl is not None else bytes(96)))
+
+
+def driver_rules(data):
+    """What an index says about a driver only: its classes, whose memory a
+    graphics driver uses, and the devices it is for."""
+    metadata = data[192:]
+    compatibility, = struct.unpack_from("<H", metadata, 60)
+    classes, = struct.unpack_from("<Q", metadata, 448)
+    matches, dependencies, contract = struct.unpack_from("<HHH", metadata, 470)
+    start = (512 + compatibility + 7) & ~7
+    end = start + 32 * matches
+    memory = metadata[end + 208 * dependencies + 178] if contract else 0
+    return struct.pack("<QB7x", classes, memory) + metadata[start:end].ljust(16 * 32, b"\0")
+
+
+def package_record(args, data, url, description, description_pl=None, driver=False):
+    # The index binds precisely these bytes. The shared parser checks this
+    # snapshot, not a second read of a pathname that could have changed.
+    with tempfile.NamedTemporaryFile(delete=False) as snapshot:
+        snapshot.write(data)
+        name = snapshot.name
+    try:
+        checker(args, "inspect-driver" if driver else "inspect", name)
+    finally:
+        Path(name).unlink(missing_ok=True)
+    release, = struct.unpack_from("<Q", data, 208)
+    record = index_record(data[32:64] + data[256:384], release, data, data[706:712], url,
+                          data[384:576], description, description_pl)
+    return record + driver_rules(data) if driver else record
+
+
+def index(repository, records, key, driver=False):
+    fields(repository, ("id", "sequence", "issued_at", "expires_at", "epoch"), ("id", "sequence", "issued_at", "expires_at", "epoch"))
+    records = sorted(records, key=lambda b: b[:160])
+    payload = (fixed(repository["id"], 128)
+               + struct.pack("<QQQI4x", repository["sequence"], repository["issued_at"], repository["expires_at"], len(records))
+               + b"".join(records))
+    return envelope(payload, "driver-repository" if driver else "repository", repository["epoch"], key)
+
+
 def pack_index(args, config, base, key, driver=False):
     fields(config, ("repository", "entries"), ("repository",))
-    r = config["repository"]
-    fields(r, ("id", "sequence", "issued_at", "expires_at", "epoch"), ("id", "sequence", "issued_at", "expires_at", "epoch"))
     entries = config.get("entries", [])
     if len(entries) > 1024:
         raise ValueError("too many index entries")
     records = []
     for entry in entries:
-        fields(entry, ("package", "url"), ("package", "url"))
-        path = base / entry["package"]
-        data = read(path, PACKAGE_LIMIT)
-        # The index binds precisely these bytes. The shared parser checks this
-        # snapshot, not a second read of a pathname that could have changed.
-        with tempfile.NamedTemporaryFile(delete=False) as snapshot:
-            snapshot.write(data)
-            name = snapshot.name
-        try:
-            checker(args, "inspect-driver" if driver else "inspect", name)
-        finally:
-            Path(name).unlink(missing_ok=True)
-        record = (data[32:64] + data[256:384]
-                  + struct.pack("<QQ", struct.unpack_from("<Q", data, 208)[0], len(data))
-                  + hashlib.sha256(data).digest() + data[706:712] + b"\0\0" + fixed(entry["url"], 296))
-        records.append(record)
-    records.sort(key=lambda b: b[:160])
-    payload = (fixed(r["id"], 128) + struct.pack("<QQQI4x", r["sequence"], r["issued_at"], r["expires_at"], len(records))
-               + b"".join(records))
-    return envelope(payload, "driver-repository" if driver else "repository", r["epoch"], key)
+        fields(entry, ("package", "url", "description", "description_pl"), ("package", "url", "description"))
+        data = read(base / entry["package"], PACKAGE_LIMIT)
+        records.append(package_record(args, data, entry["url"], entry["description"],
+                                      entry.get("description_pl"), driver))
+    return index(config["repository"], records, key, driver)
 
 
 def pack_source(config, base):

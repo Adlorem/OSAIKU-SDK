@@ -155,11 +155,18 @@ epoch = 2
 [[entries]]
 package = "driver.osadrv"
 url = "https://example.invalid/driver.osadrv"
+description = "A driver."
 ''')
         self.run_tool('index-pack', 'index.toml', '--key', 'private', '--output', 'foreign.index', ok=False)
         self.run_tool('driver-index-pack', 'index.toml', '--key', 'private', '--output', 'driver.index')
         self.run_tool('index-inspect', 'driver.index', ok=False)
         self.run_tool('driver-index-inspect', 'driver.index')
+        # The line says itself which devices the driver is for.
+        line = (self.root / 'driver.index').read_bytes()[192 + 160:]
+        driver = (self.root / 'driver.osadrv').read_bytes()
+        rule = struct.pack('<7H18x', 2, 65535, 65535, 3, 65535, 65535, 65535)
+        self.assertEqual(driver.count(rule), 1)
+        self.assertEqual(line[896:], driver[192 + 448:192 + 456] + bytes(8) + rule + bytes(15 * 32))
         self.approve('repository', 1)
         args = ('--policy', 'policy', '--now', 150, '--repository', 'example.drivers',
                 '--sequence-floor', 0, '--checkpoint', '0' * 64)

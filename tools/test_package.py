@@ -67,7 +67,9 @@ epoch = 3
 [[entries]]
 package = "app.osapp"
 url = "https://packages.example/hello.osapp"
-''')
+description = "Says hello."
+description_pl = "Wita się."
+''', encoding="utf-8")
         self.run_tool("index-pack", "index.toml", "--key", "private", "--output", "index.osaidx")
 
     def test_fixed_external_vectors_and_no_automatic_trust(self):

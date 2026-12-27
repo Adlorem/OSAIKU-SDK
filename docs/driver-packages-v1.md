@@ -205,6 +205,16 @@ python tools/package.py --checker /path/package-check driver-index-inspect stabl
 The index manifest uses the existing `[repository]` and `[[entries]]` format,
 but each entry must name a driver package. Driver indexes use `OSADIX01` and
 `OSAIKU/driver-repository-index/v1\0`; application indexes retain `OSAIDX01`.
+
+An entry about a driver is longer than one about an application by 528 bytes:
+the class mask (u64), whose memory a graphics driver uses (u8: 1 the computer's,
+2 its own, 0 for other drivers), seven zeros, and the package's match records in
+their 32-byte form, up to sixteen, the rest zeros. `driver-index-pack` copies them
+from the package. A computer therefore finds the drivers for its devices in the
+signed index alone, and `Entry::bind` refuses a package that is for others.
+`driver::Rules::fit` compares a device with the records of an index or a package
+and says how many fields the closest record names, so that a driver for exactly
+this device comes before one for every device of its vendor.
 For application sources use `domain = "application"` and `.osasrc`.
 Import configuration via the corresponding manager's file chooser, review the
 complete origin, fingerprint, channel, compatibility and priority, then confirm.
@@ -220,6 +230,6 @@ source configuration update. Repository keys cannot authorize driver/input/stora
 packages. The fixed-capacity checkpoint table retains anti-rollback history and
 refuses exhaustion instead of silently dropping old checkpoints.
 
-These are local metadata contracts. No HTTPS fetching, online search or background
-installation is implemented here; the common transport and its independent domain
-queues require Stage 33 acceptance. No local fixture qualifies network retrieval.
+Nothing here fetches anything: the system that installs drivers brings the index
+and the packages, see [HTTPS downloads](https-downloads.md) for a client. An index
+or a package from a server is trusted no more than one from a file.

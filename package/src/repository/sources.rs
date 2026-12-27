@@ -131,6 +131,9 @@ impl<'a> VerifiedIndex<'a> {
     pub fn checkpoint(&self) -> (u64, [u8; 32]) {
         (self.index.sequence(), self.digest)
     }
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = Entry<'a>> + '_ {
+        self.index.entries()
+    }
     /// The caller durably checkpoints before using candidates. Each candidate
     /// remains bound to this exact source, package domain and authenticated index.
     pub fn candidate(

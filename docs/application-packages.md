@@ -150,7 +150,13 @@ epoch = 2
 [[entries]]
 package = "hello.osapp"
 url = "https://packages.example/hello.osapp"
+description = "Says hello."
+description_pl = "Wita się."
 ```
+
+The description is one line of at most 96 bytes that the Package Manager shows
+under the name, `description_pl` where the system speaks Polish. The Polish line
+is optional. The name and the version come from the package itself.
 
 ```text
 python tools/package.py --checker target/debug/examples/package-check index-pack repository.toml --key /private/location/repository.seed --output catalog.osaidx
@@ -162,7 +168,8 @@ Zero sequence/checkpoint is for a newly approved repository only. Persist the
 returned sequence and digest before using its entries; pass the persisted values
 on later checks. Equal sequence requires identical bytes; a smaller sequence is
 rejected. The index must not be from the future or expired, and its validity
-interval is at most seven days. Missing trusted time is an error. `--package`
+interval is at most 90 days. Sign it again before that, also when no package has
+changed; the packages themselves do not expire. Missing trusted time is an error. `--package`
 also checks the selected package's publisher policy and exact entry binding;
 repository trust alone never approves a publisher.
 
@@ -297,11 +304,14 @@ SSE3/SSSE3/SSE4.1/SSE4.2/AVX/AVX2; AVX requires host state support.
 
 Index payload: 128-byte repository ID, u64 sequence/issued-at/expires-at at
 128/136/144, u32 entry count at 152, four zeros. Up to 1024 entries, max object
-1 MiB. Each 512-byte entry is publisher fingerprint (32), package ID (128),
+1 MiB. Each 896-byte entry is publisher fingerprint (32), package ID (128),
 u64 release/size, SHA-256 package (32), u16 architecture/ABI major/minor,
-two zeros, and URL (296). Entries strictly sort by fingerprint then padded ID;
-one current release per identity. The package's complete digest, size,
-publisher, ID, release and profile must all match the chosen entry.
+two zeros, URL (296), display name (128), version label (64), and a description
+in English (96) and in Polish (96, may be zeros). Entries strictly sort by
+fingerprint then padded ID; one current release per identity. The package's
+complete digest, size, publisher, ID, release, name, version and profile must
+all match the chosen entry. An entry about a driver is longer, see
+[driver packages](driver-packages-v1.md).
 
 Policy records: `OSAPOL01`, u32 version 1/count, u64 current epoch, eight zeros
 (32 bytes total), then up to 64 records of 64 bytes: public key (32), u8 domain

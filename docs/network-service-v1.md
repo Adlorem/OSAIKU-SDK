@@ -188,12 +188,13 @@ the kernel. Runtime stack/image memory is separately charged to this service.
 
 ## Stage 33 / HTTPS boundary
 
-This API supplies transport and consent, not authenticated encryption.
+This API supplies transport and consent, not authenticated encryption. A program
+adds that itself with [`osaiku-https`](https-downloads.md).
 Stage 33A/33C now bind typed outbound intents to exact application instances,
 purpose, data class, declared redaction and approved destinations.
-TLS 1.3, trusted UTC, certificate-chain and hostname validation, trust-store
-lifecycle, bounded HTTPS response streaming and cancellation remain required
-before package downloads or browser integration. Plain TCP success is not HTTPS
+That library checks the certificate chain, the hostname and the dates, against
+roots the program gives. Trusted UTC and the download service of the system
+remain required before package downloads. Plain TCP success is not HTTPS
 acceptance. DNS is unauthenticated; validate both policy destination and TLS
 identity after resolving. Keep package URL/redirect and timeout restrictions
 in the OS installation plan. VM/browser/file/clipboard gates in 33D–33Z remain
