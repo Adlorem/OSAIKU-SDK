@@ -390,7 +390,8 @@ mod calls {
             error => Err(error),
         }
     }
-    /// PERMISSION_DENIED unless an administrator uses the computer.
+    /// PERMISSION_DENIED unless an administrator uses the computer. Any other
+    /// error says that the disks are busy: what was read before still holds.
     pub fn list(disks: &mut Disks) -> Result<(), isize> {
         call(LIST, disks.0.as_mut_ptr() as u64, Disks::BYTES)
     }
