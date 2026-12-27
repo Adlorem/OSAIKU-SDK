@@ -276,10 +276,14 @@ impl TrustClass {
     /// Installable class drivers use mediated transports; direct assignment
     /// needs its own qualified platform contract before this can be extended.
     pub fn admit(self, manifest: &Manifest<'_>) -> Result<(), Error> {
-        let classes = classes(manifest)?;
-        if self == Self::Installable && classes & 4 != 0 {
-            return Err(Error::Policy);
+        if self.admits(classes(manifest)?) {
+            Ok(())
+        } else {
+            Err(Error::Policy)
         }
-        Ok(())
+    }
+    /// The same about the classes that an index names.
+    pub const fn admits(self, classes: u64) -> bool {
+        !matches!(self, Self::Installable) || classes & 4 == 0
     }
 }
