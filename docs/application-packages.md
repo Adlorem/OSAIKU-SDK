@@ -150,7 +150,13 @@ epoch = 2
 [[entries]]
 package = "hello.osapp"
 url = "https://packages.example/hello.osapp"
+description = "Says hello."
+description_pl = "Wita się."
 ```
+
+The description is one line of at most 96 bytes that the Package Manager shows
+under the name, `description_pl` where the system speaks Polish. The Polish line
+is optional. The name and the version come from the package itself.
 
 ```text
 python tools/package.py --checker target/debug/examples/package-check index-pack repository.toml --key /private/location/repository.seed --output catalog.osaidx
@@ -162,7 +168,8 @@ Zero sequence/checkpoint is for a newly approved repository only. Persist the
 returned sequence and digest before using its entries; pass the persisted values
 on later checks. Equal sequence requires identical bytes; a smaller sequence is
 rejected. The index must not be from the future or expired, and its validity
-interval is at most seven days. Missing trusted time is an error. `--package`
+interval is at most 90 days. Sign it again before that, also when no package has
+changed; the packages themselves do not expire. Missing trusted time is an error. `--package`
 also checks the selected package's publisher policy and exact entry binding;
 repository trust alone never approves a publisher.
 
@@ -265,6 +272,12 @@ consent in the network panel. Without it the request is refused at once. The
 installation question names both, and the list of installed applications shows
 which of them can reach the internet.
 
+Bit 15 (32768) goes with bit 9. The application may then ask for connections
+without a limit of time or data, such as web sockets and large downloads. The
+installation question and the list name it "Long connections to the internet".
+Every such connection still needs consent for its site, see
+[lasting connections](network-service-v1.md#lasting-connections).
+
 Each component record stores its kind at offset 0 (u16), six zero bytes, the
 absolute offset at 8 (u64), the length at 16 (u64), the SHA-256 at 24 and a
 56-byte logical name at 56. The first entry is `executable`, kind 1.
@@ -291,11 +304,14 @@ SSE3/SSSE3/SSE4.1/SSE4.2/AVX/AVX2; AVX requires host state support.
 
 Index payload: 128-byte repository ID, u64 sequence/issued-at/expires-at at
 128/136/144, u32 entry count at 152, four zeros. Up to 1024 entries, max object
-1 MiB. Each 512-byte entry is publisher fingerprint (32), package ID (128),
+1 MiB. Each 896-byte entry is publisher fingerprint (32), package ID (128),
 u64 release/size, SHA-256 package (32), u16 architecture/ABI major/minor,
-two zeros, and URL (296). Entries strictly sort by fingerprint then padded ID;
-one current release per identity. The package's complete digest, size,
-publisher, ID, release and profile must all match the chosen entry.
+two zeros, URL (296), display name (128), version label (64), and a description
+in English (96) and in Polish (96, may be zeros). Entries strictly sort by
+fingerprint then padded ID; one current release per identity. The package's
+complete digest, size, publisher, ID, release, name, version and profile must
+all match the chosen entry. An entry about a driver is longer, see
+[driver packages](driver-packages-v1.md).
 
 Policy records: `OSAPOL01`, u32 version 1/count, u64 current epoch, eight zeros
 (32 bytes total), then up to 64 records of 64 bytes: public key (32), u8 domain
@@ -509,7 +525,8 @@ system reads and checks the package that was chosen.
 `SELECTED_FILES` (3). Version 1.1 adds SIZE (11). A read scope can query the
 selected revision's length before allocating. The successful reply carries
 eight little-endian bytes. Each subsequent READ checks that revision. Version
-1.2 adds BESIDE (12), described below.
+1.2 adds BESIDE (12), described below. Version 1.3 adds END (13), a staged
+replacement whose length is not known at the start, and the status NO_SPACE.
 OPEN names the caller's exact live window,
 incarnation and requested selected-file READ/WRITE rights. Use a new nonzero
 sequence for each new chooser; repeating the same OPEN returns the same token.
@@ -525,8 +542,8 @@ The token binds actual endpoint, launch context/policy, window incarnation and
 exact native object/version or USB attachment/entry. READ returns up to 4096
 bytes at an offset. REPLACE atomically replaces a native file with 0–4096 bytes
 and advances only that scope's expected version. USB scopes are read-only;
-requesting WRITE for USB is refused. REPLACE is a bounded small-file operation,
-not append or chunked overwrite. CANCEL releases a pending request or scope.
+requesting WRITE for USB is refused. A larger file goes in parts, see below.
+CANCEL releases a pending request or scope.
 Closing the window, process reuse, changed authority/policy and detached media
 invalidate access. There are at most 64 scopes and one pending chooser.
 Request/Reply sizes are 4168/4136 bytes; initialize with EMPTY. Failed replies
@@ -543,6 +560,16 @@ REPLACE publishes the complete new file atomically, only if the name is absent;
 it never overwrites a collision or first exposes an empty placeholder. Success
 turns this scope into a version-bound file WRITE scope. A refused, stale or
 uncertain operation requires an explicit user retry; preserve the draft.
+
+A file above 4096 bytes is a staged replacement. BEGIN_REPLACE (8) names the
+whole length in `offset`, up to `MAX_REPLACE` (64 GiB), or zero when nobody knows
+it yet. WRITE (9) adds up to 4096 bytes at `offset`, the bytes written so far.
+The part which completes a declared length publishes the file. Without a declared
+length END (13) does, with the bytes written in `offset`. Until then the old file
+stays, or no file at all, and nothing is visible under the name. CANCEL, the end
+of the process and a power cut give the space back. When the volume is full a
+part is answered with NO_SPACE (7): the replacement is over. The system keeps two
+staged replacements of different applications and answers BUSY to a third.
 
 BESIDE (12) lets a viewer browse other pictures in the selected file's folder.
 The package must declare both `SELECTED_FILE_READ` (bit 0) and
@@ -621,11 +648,60 @@ pages with different numbers do not fit together. Answer from memory, within a
 second; after five the question is given up. An answer changes nothing in the
 window, and it must not contain what the person would not expect an agent to read.
 
+## Notifications
+
+An application can tell the person something while they look at something else: work that
+has finished, a message that has arrived. The package needs `NOTIFICATIONS` (bit 16), which
+the person sees at the installation.
+
+```rust
+use osaiku_runtime::notifications;
+notifications::post("The video is ready", "holiday.mp4", false);
+```
+
+The title has at most 48 bytes and the second line 96; a longer one ends in dots. The last
+argument asks for a sound. Use it only for what cannot wait. The system adds the name and
+the time, shows a card for a few seconds and keeps the notification in the panel at the
+right edge until the person deletes it or logs out. Its button opens your application, so
+show there what the notification is about. The panel keeps the last five of an application
+and 25 of all.
+
+The person can switch the notifications of each application off in the Package Manager.
+`post` then succeeds with `false`, and there is no other sign of it. Do not repeat the text
+in a window of your own, and post nothing about what the person is already looking at.
+
+`NOTIFICATIONS_READ` (bit 17) gives the text of every application's notifications and is for
+a program that shows them all.
+
 Only the Assistant can ask, and only a window that the person has shared: with the
 agent of Remote work, or with the conversation of the Assistant by a press on
 **Talk about this window**. The system checks the permission, the share and the
 window for each question, and refuses all of them while the login page covers the
-desktop. `osaiku_runtime::questions` has the records and the native calls.
+desktop. `osaiku_runtime::questions` has the records and the native calls. A
+conversation ends by itself after 15 minutes without a question.
+
+### Text that the person has approved
+
+A window can also take text from the Assistant. The person sees the text and the
+name of the window, and presses a button for each change. The package needs
+`AGENT_CHANGES` (bit 14) besides `AGENT_ANSWERS`, and one more method:
+
+```rust
+fn change(&mut self, act: questions::Act<'_>, revision: u64) -> questions::Outcome {
+    match act {
+        // `revision` is the number that `answer` gave before the person was asked.
+        Act::Insert(_) if revision != self.data.revision => Outcome::Outdated,
+        Act::Insert(text) => self.data.insert(text),
+        Act::Undo => self.data.undo_inserted(),
+    }
+}
+```
+
+Insert behind the cursor and replace nothing, as one step of the application's own
+undo. Take text back only while nothing else has changed. Everything but `Done`
+means that the data are as before. The text has at most 8192 bytes, with no control
+characters but line ends and tabs. The system delivers a change once. An answer that
+comes later than five seconds is shown to the person as unknown.
 
 ## Files opened from outside
 

@@ -204,10 +204,13 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
     };
     let mut rendered = render(reuse);
     let no_space = osaiku_gpu_protocol::channel::FRAME_NO_SPACE[0] as u32;
-    if rendered
-        .as_ref()
-        .is_err_and(|e| *e != no_space && !matches!(*e, gpu::CHANNEL_BUSY | gpu::CLIENT_CONTENDED))
-        && !RECOVERED.swap(true, Ordering::AcqRel)
+    if rendered.as_ref().is_err_and(|e| {
+        *e != no_space
+            && !matches!(
+                *e,
+                gpu::CHANNEL_BUSY | gpu::CLIENT_CONTENDED | gpu::NO_RENDERER
+            )
+    }) && !RECOVERED.swap(true, Ordering::AcqRel)
     {
         log(rendered.as_ref().err().copied().unwrap_or(5), 0, 0, 0);
         if gpu::call(&mut Command {
@@ -233,7 +236,8 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
             DISCARD_FRAME.store(true, Ordering::Release);
             return fallback(e);
         }
-        Err(e) if e == no_space => {
+        // No frame was begun in either case. The processor draws this one.
+        Err(e) if e == no_space || e == gpu::NO_RENDERER => {
             log(e, 0, 0, 0);
             return Ok(None);
         }

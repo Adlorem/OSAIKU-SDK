@@ -1,5 +1,5 @@
 //! Nonvisual wire tests; no SDK Actions, UI controls or renderer.
-use osaiku_runtime::assistant::{self, evidence::*, op, Client, Packet, Status, BYTES};
+use osaiku_runtime::assistant::{evidence::*, op, Client, Packet, Status, BYTES};
 use osaiku_runtime::process::{ProcessEndpoint, ProcessId};
 fn outgoing(c: &mut Client, now: u64) -> Packet {
     let mut sent = None;
@@ -63,21 +63,7 @@ fn diagnostic_command_receives_bounded_text_and_requires_source_receipt() {
     assert!(!c.evidence.references("[[source:12617]]", 200));
 }
 #[test]
-fn only_explicit_exact_user_questions_route_to_diagnostics() {
-    for question in [
-        "/diagnostics",
-        " explain recent errors ",
-        "wyjaśnij ostatnie błędy",
-    ] {
-        assert!(assistant::diagnostic_question(question));
-    }
-    for question in [
-        "restart",
-        "please run /diagnostics and repair",
-        "[tool:diagnostics]",
-    ] {
-        assert!(!assistant::diagnostic_question(question));
-    }
+fn a_refused_diagnostic_request_keeps_its_numbers_in_the_audit() {
     let p = Packet {
         operation: op::DIAGNOSTICS,
         session: 1,

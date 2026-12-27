@@ -61,6 +61,11 @@ struct Record {
     pack: usize,
     offset: u64,
 }
+/// The time between two requests for a renderer after the system refused one.
+/// It doubles with every refusal: each request makes the system read and check
+/// the whole program again.
+const RETRY_MS: u64 = 5_000;
+const LONGEST_RETRY_MS: u64 = 60_000;
 pub struct Client<C: Transport, U: upload::Transport, W: Wait> {
     transport: Option<C>,
     channel: Option<Channel<C>>,
@@ -72,6 +77,12 @@ pub struct Client<C: Transport, U: upload::Transport, W: Wait> {
     serial: u64,
     stage: [u8; upload::MAX_BYTES],
     failed: bool,
+    /// The system started no renderer. Until then none is asked for again.
+    refused_until: u64,
+    /// The pause after the last refusal, zero before the first one.
+    retry_ms: u64,
+    /// The last call failed for that reason alone.
+    refused: bool,
     wire: [u8; render::MAX_BYTES],
     group: [Command; 32],
     pending: [Option<Record>; 32],
@@ -94,6 +105,9 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
             serial: 1,
             stage: [0; upload::MAX_BYTES],
             failed: false,
+            refused_until: 0,
+            retry_ms: 0,
+            refused: false,
             wire: [0; render::MAX_BYTES],
             group: [Command::EMPTY; 32],
             pending: [None; 32],
@@ -181,13 +195,42 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
     }
     fn connect(&mut self, width: u32, height: u32) -> Result<(), isize> {
         if self.channel.is_none() {
+            if self.wait.now_ms()? < self.refused_until {
+                self.refused = true;
+                return Err(-5);
+            }
             let id =
                 Channel::open_identity(self.transport.as_mut().ok_or(-5isize)?, width, height)?;
             self.channel = Some(Channel::from_identity(self.transport.take().unwrap(), id));
         }
         let began = self.wait.now_ms()?;
-        while !self.channel.as_mut().unwrap().refresh()? {
-            self.pause(began)?;
+        loop {
+            let channel = self.channel.as_mut().unwrap();
+            match channel.refresh() {
+                Ok(true) => {
+                    self.retry_ms = 0;
+                    break;
+                }
+                // The processor already draws. It goes on while the system
+                // starts the renderer, and a later call finds it.
+                Ok(false) if self.retry_ms != 0 => {
+                    self.refused = true;
+                    return Err(-5);
+                }
+                Ok(false) => self.pause(began)?,
+                Err(e) => {
+                    // Nothing was sent over a session without a renderer, so
+                    // it leaves nothing uncertain. Lack of memory can pass:
+                    // draw with the processor and ask again later.
+                    if channel.identity().renderer == 0 && !channel.healthy() {
+                        self.transport = self.channel.take().map(Channel::into_transport);
+                        self.retry_ms = (self.retry_ms * 2).clamp(RETRY_MS, LONGEST_RETRY_MS);
+                        self.refused_until = self.wait.now_ms()?.saturating_add(self.retry_ms);
+                        self.refused = true;
+                    }
+                    return Err(e);
+                }
+            }
         }
         let i = self.channel.as_ref().unwrap().identity();
         if (i.width, i.height) != (width, height) {
@@ -260,14 +303,17 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
         if !self.healthy() {
             return Err(-5);
         }
+        self.refused = false;
         let result = unsafe { self.dispatch_inner(c) };
-        if result.as_ref().is_err_and(|e| {
-            !matches!(
-                *e,
-                BUSY | osaiku_gpu_protocol::channel::FRAME_DEFERRED
-                    | osaiku_gpu_protocol::channel::NO_SPACE
-            )
-        }) {
+        if !self.refused
+            && result.as_ref().is_err_and(|e| {
+                !matches!(
+                    *e,
+                    BUSY | osaiku_gpu_protocol::channel::FRAME_DEFERRED
+                        | osaiku_gpu_protocol::channel::NO_SPACE
+                )
+            })
+        {
             self.failed = true;
         }
         result
@@ -626,8 +672,10 @@ mod native {
         if !client.healthy() {
             VIDEO.publish(false);
         }
+        let refused = client.refused;
         LOCK.store(false, Ordering::Release);
         result.err().map_or(0, |e| match e {
+            _ if refused => gpu_painter::NO_RENDERER as i32,
             BUSY | osaiku_gpu_protocol::channel::FRAME_DEFERRED => 16,
             osaiku_gpu_protocol::channel::NO_SPACE => {
                 osaiku_gpu_protocol::channel::FRAME_NO_SPACE[0] as i32

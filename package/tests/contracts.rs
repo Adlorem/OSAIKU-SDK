@@ -79,7 +79,7 @@ fn app_with_threads(threads: u16) -> Vec<u8> {
     signed(Domain::Application, &p, 2)
 }
 fn index(app: &[u8]) -> Vec<u8> {
-    let mut p = vec![0; 160 + 512];
+    let mut p = vec![0; 160 + ENTRY_BYTES];
     string(&mut p, 0, "dev.example.repository");
     put64(&mut p, 128, 3);
     put64(&mut p, 136, 100);
@@ -93,6 +93,10 @@ fn index(app: &[u8]) -> Vec<u8> {
     put16(&mut p, 368, 62);
     put16(&mut p, 370, 1);
     string(&mut p, 376, "https://packages.example/hello.osapp");
+    string(&mut p, 160 + 512, "Hello");
+    string(&mut p, 160 + 640, "1.0");
+    string(&mut p, 160 + 704, "Says hello.");
+    string(&mut p, 160 + 800, "Wita się.");
     signed(Domain::Repository, &p, 2)
 }
 fn policy<'a>(keys: &'a [TrustedKey]) -> TrustPolicy<'a> {
@@ -439,6 +443,72 @@ fn repository_cannot_smuggle_credentials_redirect_targets_or_duplicate_entries()
     }
 }
 #[test]
+fn an_entry_says_what_the_package_is_and_only_what_is_in_it() {
+    let data = app();
+    let repo = index(&data);
+    let list = Index::parse(&repo).unwrap();
+    let entry = list.entries().next().unwrap();
+    assert_eq!((entry.name(), entry.version()), ("Hello", "1.0"));
+    assert_eq!(entry.description(false), "Says hello.");
+    assert_eq!(entry.description(true), "Wita się.");
+    let keys = [trust(Domain::Application)];
+    let policy = policy(&keys);
+    let package = Package::parse(&data).unwrap().verify(&policy).unwrap();
+    entry.bind(&package).unwrap();
+    let with = |at: usize, bytes: &[u8]| {
+        let mut p = repo[192..].to_vec();
+        p[160 + at..160 + at + bytes.len()].copy_from_slice(bytes);
+        signed(Domain::Repository, &p, 2)
+    };
+    // Another name or version than that of the package binds nothing.
+    for at in [512, 640] {
+        let other = with(at, b"9");
+        let other = Index::parse(&other).unwrap();
+        assert_eq!(
+            other.entries().next().unwrap().bind(&package),
+            Err(Error::Binding)
+        );
+    }
+    // The Polish line can be missing, nothing else can.
+    let english = with(800, &[0; 96]);
+    let english = Index::parse(&english).unwrap();
+    assert_eq!(
+        english.entries().next().unwrap().description(true),
+        "Says hello."
+    );
+    for (at, length) in [(512, 128), (640, 64), (704, 96)] {
+        assert!(Index::parse(&with(at, &vec![0; length])).is_err());
+    }
+    for at in [512, 640, 704, 800] {
+        assert!(Index::parse(&with(at, b"\n")).is_err());
+        assert!(Index::parse(&with(at, "\u{202e}".as_bytes())).is_err());
+    }
+}
+#[test]
+fn an_index_lasts_ninety_days_and_not_a_second_longer() {
+    const DAYS_90: u64 = 90 * 86_400;
+    let keys = [trust(Domain::Repository)];
+    let policy = policy(&keys);
+    let state = RepositoryState {
+        id: "dev.example.repository",
+        sequence: 0,
+        digest: [0; 32],
+    };
+    let mut payload = index(&app())[192..].to_vec();
+    put64(&mut payload, 136, 100);
+    put64(&mut payload, 144, 100 + DAYS_90);
+    let bytes = signed(Domain::Repository, &payload, 2);
+    let index = Index::parse(&bytes).unwrap();
+    assert!(index.verify(&policy, Some(99 + DAYS_90), &state).is_ok());
+    assert_eq!(
+        index.verify(&policy, Some(100 + DAYS_90), &state),
+        Err(Error::Time)
+    );
+    put64(&mut payload, 144, 101 + DAYS_90);
+    let bytes = signed(Domain::Repository, &payload, 2);
+    assert_eq!(Index::parse(&bytes).unwrap_err(), Error::Time);
+}
+#[test]
 fn public_policy_record_cannot_reinterpret_status_domain_or_duplicate_keys() {
     let mut bytes = vec![0; 96];
     bytes[..8].copy_from_slice(b"OSAPOL01");
@@ -750,7 +820,7 @@ fn frozen_python_ed25519_vectors_match_independent_rust_serialization() {
     let repo = unhex(include_str!("vectors/repository.hex"));
     assert_eq!(
         digest(&repo).to_vec(),
-        unhex("a4bb395be74366778e226644ee33d35123ec30dc704759b703d528008142b2de")
+        unhex("2ffed753560397f76552255f00346d77e976bf2a01b47417ec592cb649dfd376")
     );
     let keys = [trust(Domain::Application), trust(Domain::Repository)];
     let policy = TrustPolicy {
@@ -1089,7 +1159,13 @@ fn driver_repository_and_application_repository_have_distinct_signatures_and_can
     assert!(Source::parse(&driver.encode().unwrap(), Domain::Application).is_err());
     let blob = app();
     let app_index = index(&blob);
-    let driver_index = signed(Domain::DriverRepository, &app_index[192..], 2);
+    // A line about a driver also names its classes and its devices.
+    let mut lines = app_index[192..].to_vec();
+    lines.resize(160 + DRIVER_ENTRY_BYTES, 0);
+    put64(&mut lines, 160 + ENTRY_BYTES, 8);
+    put16(&mut lines, 160 + ENTRY_BYTES + 16, 1);
+    lines[160 + ENTRY_BYTES + 18..][..12].fill(0xff);
+    let driver_index = signed(Domain::DriverRepository, &lines, 2);
     let checkpoint = RepositoryState {
         id: "dev.example.repository",
         sequence: 0,

@@ -117,6 +117,7 @@ impl Evidence {
 
 pub const AUDIT_MAGIC: u64 = 0x314455414941534f;
 /// Numeric metadata only; no prompt hashes, paths, tokens or content buffers.
+/// Of a SUBJECT, `model` is the subject and `context` the time in milliseconds.
 #[derive(Clone, Copy)]
 pub struct Audit {
     pub packet: super::Packet,
@@ -153,7 +154,7 @@ impl Audit {
         let w = |i: usize| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap());
         if w(0) != AUDIT_MAGIC
             || w(11) != 1
-            || !(1..=super::op::CONNECTION).contains(&w(5))
+            || !(1..=super::op::CONNECTION).contains(&w(5)) && w(5) != super::op::SUBJECT
             || w(6) > super::Status::StartupTimeout as u64
             || w(7) & !FLAGS != 0
             || (1..=4).any(|i| w(i) == 0)

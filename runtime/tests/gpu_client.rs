@@ -35,6 +35,8 @@ struct State {
     stream: bool,
     context_test: Option<(Vp9Probe, bool)>,
     pending_identity: bool,
+    /// The system cannot start a renderer: the open session is withdrawn.
+    refuse_renderer: bool,
     lose_discard: bool,
     lost_op: u32,
     max_live: usize,
@@ -93,6 +95,7 @@ impl channel::Transport for Host {
                 s.seq = 1;
                 return Ok(renderer_identity(&s));
             }
+            op::IDENTITY if s.refuse_renderer => return Err(-12), // stale session
             op::IDENTITY => {
                 let id = renderer_identity(&s);
                 s.pending_identity = false;
@@ -1128,6 +1131,84 @@ fn busy_open_register_and_poll_preserve_the_channel_and_release_unregistered_pac
     assert!(state.borrow().handles.is_empty());
     assert!(state.borrow().pages.is_empty());
     draw(&mut client, &[glyph(&[42; 32])]).unwrap();
+}
+
+#[test]
+fn a_refused_renderer_is_asked_for_again_after_a_pause() {
+    let (mut client, state) = client();
+    let opens = |state: &Rc<RefCell<State>>| {
+        let calls = &state.borrow().calls;
+        calls
+            .iter()
+            .filter(|c| **c == ('c', op::OPEN as u64))
+            .count()
+    };
+    let start = || Command {
+        op: 1,
+        rect: [0, 0, 64, 64],
+        ..Command::EMPTY
+    };
+    state.borrow_mut().vp9 = Vp9Probe::Matched;
+    state.borrow_mut().stream = true;
+    state.borrow_mut().pending_identity = true;
+    state.borrow_mut().refuse_renderer = true;
+    // Both users of the client, the painter and a decoder, may meet it.
+    assert_eq!(unsafe { client.dispatch(&mut start()) }, Err(-12));
+    assert!(client.healthy());
+    assert_eq!(opens(&state), 1);
+    // The system is not asked again for every frame.
+    for _ in 0..100 {
+        assert_eq!(unsafe { client.dispatch(&mut start()) }, Err(-5));
+        assert_eq!(client.prepare_vp9(64, 64), Err(-5));
+        state.borrow_mut().clock += 49;
+    }
+    assert_eq!(opens(&state), 1);
+    // The pause doubles with every refusal, up to a minute.
+    let mut asked = 1;
+    for pause in [5_000, 10_000, 20_000, 40_000, 60_000, 60_000] {
+        state.borrow_mut().clock += pause;
+        state.borrow_mut().pending_identity = true;
+        assert_eq!(client.prepare_vp9(64, 64), Err(-12));
+        asked += 1;
+        assert_eq!(opens(&state), asked);
+        state.borrow_mut().clock += (pause * 2).min(60_000) - 1;
+        assert_eq!(unsafe { client.dispatch(&mut start()) }, Err(-5));
+        assert_eq!(opens(&state), asked);
+        state.borrow_mut().clock -= (pause * 2).min(60_000) - 1;
+    }
+    // Memory is free again. The processor draws while the renderer starts:
+    // no call waits for it.
+    state.borrow_mut().clock += 60_000;
+    state.borrow_mut().refuse_renderer = false;
+    let before = state.borrow().clock;
+    for _ in 0..3 {
+        state.borrow_mut().pending_identity = true;
+        assert_eq!(unsafe { client.dispatch(&mut start()) }, Err(-5));
+        assert!(client.healthy());
+    }
+    assert_eq!(state.borrow().clock, before);
+    assert_eq!(opens(&state), asked + 1);
+    state.borrow_mut().pending_identity = false;
+    begin(&mut client, 64, 64);
+    assert_eq!(opens(&state), asked + 1);
+    assert_eq!(client.prepare_vp9(64, 64), Ok(true));
+    draw(&mut client, &[glyph(&[42; 32])]).unwrap();
+}
+
+#[test]
+fn a_renderer_lost_after_it_worked_is_not_replaced() {
+    let (mut client, state) = client();
+    begin(&mut client, 64, 64);
+    state.borrow_mut().refuse_renderer = true;
+    let mut start = Command {
+        op: 1,
+        rect: [0, 0, 64, 64],
+        ..Command::EMPTY
+    };
+    assert_eq!(unsafe { client.dispatch(&mut start) }, Err(-12));
+    assert!(!client.healthy());
+    state.borrow_mut().clock += 60_000;
+    assert_eq!(unsafe { client.dispatch(&mut start) }, Err(-5));
 }
 
 #[test]

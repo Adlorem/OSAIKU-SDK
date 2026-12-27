@@ -6,12 +6,18 @@
 //! sees when it is installed, and with `hosted::WindowApplication::answer`. An
 //! answer only reads. The system brings a question only from the Assistant, and
 //! only to a window that the person has shared: with the agent of Remote work, or
-//! with the conversation of the Assistant by a press on its button.
+//! with the conversation of the Assistant by a press on its button. That lasts
+//! until the person ends it, covers the desktop or asks nothing for a while.
 //!
 //! A question is one line of text, a command of the application and its words.
 //! Two of them mean the same everywhere: `help` lists what may be asked, and
 //! `about` followed by what a person wrote gives the facts that belong to it.
+//!
+//! Putting text into the window is a right and a call of its own, see `Change`.
 use core::fmt;
+
+mod change;
+pub use change::{Act, Change, Outcome, CHANGE_BYTES};
 
 pub const SYSCALL: u64 = 434;
 pub const QUESTION_BYTES: usize = 512;
@@ -20,6 +26,8 @@ pub const QUESTION_BYTES: usize = 512;
 pub const PAGE: usize = 4096;
 /// How long a window may think. An application answers from tables in memory.
 pub const PATIENCE_MS: u64 = 5_000;
+/// How long a window stays connected with the conversation without a question.
+pub const CONNECTED_MS: u64 = 15 * 60_000;
 
 /// Whom the person has let ask.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,7 +45,7 @@ impl Via {
             .find(|via| *via as u64 == value)
     }
 }
-/// What the system is asked for. The first six belong to the Assistant.
+/// What the system is asked for. All but NEXT and REPLY belong to the Assistant.
 pub mod op {
     /// The window number rsi, from the top one, that answers questions.
     pub const WINDOW: u64 = 1;
@@ -54,6 +62,19 @@ pub mod op {
     pub const NEXT: u64 = 7;
     /// The application answers question rsi.
     pub const REPLY: u64 = 8;
+    /// The milliseconds that the connected window has left without a question.
+    /// TIMEOUT, once: its time has passed. PERMISSION_DENIED: there is none.
+    pub const LEFT: u64 = 9;
+    /// 1: the application of the connected window takes changes. 0: it does not.
+    pub const CHANGES: u64 = 10;
+    /// Change the connected window's data as `Change` says. Needs a fresh press on
+    /// the control `window-change`, or for rsi = 2, to undo, on `window-undo`. The
+    /// result is a ticket for TAKE. There `revision` of the answer is an `Outcome`,
+    /// and TIMEOUT means for certain that nothing has changed.
+    pub const CHANGE: u64 = 11;
+    /// The application takes the change that waits for one of its windows, after
+    /// NEXT has given 1. It answers with REPLY.
+    pub const NEXT_CHANGE: u64 = 12;
 }
 
 /// A question on its way. Who asks says only the text and the offset.
@@ -211,6 +232,10 @@ mod native {
     pub fn disconnect() {
         let _ = call(op::DISCONNECT, 0, 0, 0);
     }
+    /// How long the connection still holds, if nobody asks.
+    pub fn left() -> Result<u64, isize> {
+        call(op::LEFT, 0, 0, 0)
+    }
     /// The result is a ticket for `take`.
     pub fn ask(via: Via, question: &Question) -> Result<u64, isize> {
         let size = core::mem::size_of::<Question>();
@@ -233,10 +258,27 @@ mod native {
     pub fn cancel(ticket: u64) {
         let _ = call(op::CANCEL, ticket, 0, 0);
     }
-    /// The question that waits for a window of this application.
-    pub fn next(question: &mut Question) -> bool {
+    /// Whether the connected window's application takes changes.
+    pub fn changes() -> bool {
+        call(op::CHANGES, 0, 0, 0) == Ok(1)
+    }
+    /// Right after a press. The result is a ticket for `take`.
+    pub fn change(change: &Change) -> Result<u64, isize> {
+        let record = change.record();
+        let pointer = record.as_ptr() as u64;
+        call(op::CHANGE, change.kind.into(), pointer, record.len())
+    }
+    /// The question that waits for a window of this application, or
+    /// `Some(false)` when it is a change that waits.
+    pub fn next(question: &mut Question) -> Option<bool> {
         let size = core::mem::size_of::<Question>();
-        call(op::NEXT, 0, question as *mut Question as u64, size).is_ok()
+        let code = call(op::NEXT, 0, question as *mut Question as u64, size);
+        code.ok().map(|kind| kind == 0)
+    }
+    pub fn next_change(change: &mut Change) -> bool {
+        let record = change.record_mut();
+        let pointer = record.as_mut_ptr() as u64;
+        call(op::NEXT_CHANGE, 0, pointer, record.len()).is_ok()
     }
     pub fn reply(id: u64, answer: &Answer) -> Result<(), isize> {
         let size = core::mem::size_of::<Answer>();

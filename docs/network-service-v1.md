@@ -70,6 +70,45 @@ By default only one unconsumed request per process is allowed.
 | `CANCEL (10)` | Pending request id; removes the request **and revokes its grant**. Never replay accepted SEND bytes. |
 | `POLL (11)` | Request id; `BUSY` until complete, then consumes the result exactly once. Inspect the returned `result`, not only the syscall result. |
 
+### Lasting connections
+
+A web socket or the download of a large file does not fit 60 seconds and 8 MiB.
+An application whose manifest holds the permission `LONG_CONNECTIONS` (32768,
+beside asking for connections, 512) can turn a TCP intent for a named site into
+one for a connection which lasts until either side closes it:
+
+```rust
+let mut m = control::outbound(destination, purpose, class, redaction, deadline, budget)?;
+control::for_site(&mut m, host, port, secure)?;
+control::lasting(&mut m)?; // the budget becomes `control::LASTING`
+```
+
+The deadline of the request is still the time for the person's answer, at most
+60 seconds. Consent for ordinary transfers to a site does not cover a lasting
+connection: the panel asks once more and says that the connection has no limit
+of time or data. Consent for this application instance and a saved one cover it.
+
+The granted handle has no byte limit, and its operations may name the deadline
+`u64::MAX`. One RECEIVE may wait on it while SEND, STATUS or CLOSE run beside
+it. The system wakes the main thread when an operation is complete, so a silent
+connection needs no polling. The service probes a silent peer every 45 seconds
+and gives up after 150 seconds without an answer.
+
+RECEIVE answers CLOSED when the peer has said all it wanted, and RESET when the
+connection broke before that. Bytes without an announced length are complete only
+after CLOSED.
+
+The handle ends with the process, with a withdrawn consent and with another
+network configuration. POLL then answers STALE or a result other than zero. A
+CLOSE ends it too, even one which runs into its deadline because the peer does
+not answer. Collect every receipt: when all places are taken, the oldest one of
+a handle that is gone makes room, and its POLL answers STALE.
+An application holds at most `LASTING_PER_APPLICATION` (8) of them, and all
+applications together `LASTING_SLOTS` (12) of the 32 handles. The request beyond
+them is answered with LIMIT, and one without the permission with DENIED. Of
+connections allowed one at a time, without consent for their site, four fit at
+once. The next request gets BUSY.
+
 Operation deadline zero selects now + 3 seconds. An explicit deadline must be
 in the future and no later than the grant deadline. SEND charges requested
 length, RECEIVE charges requested capacity, DNS charges one query. Charges are
@@ -149,12 +188,13 @@ the kernel. Runtime stack/image memory is separately charged to this service.
 
 ## Stage 33 / HTTPS boundary
 
-This API supplies transport and consent, not authenticated encryption.
+This API supplies transport and consent, not authenticated encryption. A program
+adds that itself with [`osaiku-https`](https-downloads.md).
 Stage 33A/33C now bind typed outbound intents to exact application instances,
 purpose, data class, declared redaction and approved destinations.
-TLS 1.3, trusted UTC, certificate-chain and hostname validation, trust-store
-lifecycle, bounded HTTPS response streaming and cancellation remain required
-before package downloads or browser integration. Plain TCP success is not HTTPS
+That library checks the certificate chain, the hostname and the dates, against
+roots the program gives. Trusted UTC and the download service of the system
+remain required before package downloads. Plain TCP success is not HTTPS
 acceptance. DNS is unauthenticated; validate both policy destination and TLS
 identity after resolving. Keep package URL/redirect and timeout restrictions
 in the OS installation plan. VM/browser/file/clipboard gates in 33D–33Z remain
@@ -198,7 +238,8 @@ literal IPv4 address. Each TCP operation still has its own byte budget. HTTPS
 clients authenticate the requested hostname against the peer's TLS certificate.
 
 The panel holds eight individual requests and eight site or application sessions.
-Previously authorized transfers have a separate 32-entry ledger and never occupy
+Previously authorized transfers have a separate ledger with room for every
+receipt and never occupy
 the saved-rule rows or create new permissions.
 An Internet session covers new destinations for the same process instance.
 The protected OSAIFS system volume can remember 16 applications by verified

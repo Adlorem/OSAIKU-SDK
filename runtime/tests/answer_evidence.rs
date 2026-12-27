@@ -274,4 +274,15 @@ fn audit_wire_is_fixed_numeric_metadata_with_no_content_field() {
         bad[at] = 255;
         assert!(Audit::decode(&bad).is_none());
     }
+    use osaiku_runtime::assistant::op;
+    for (operation, known) in [
+        (op::CONNECTION, true),
+        (op::OBSERVE, false),
+        (op::SUBJECT, true),
+        (op::SUBJECT + 1, false),
+    ] {
+        let mut other = b;
+        other[40..48].copy_from_slice(&operation.to_le_bytes());
+        assert_eq!(Audit::decode(&other).is_some(), known, "{operation}");
+    }
 }
