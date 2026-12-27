@@ -314,6 +314,19 @@ def index_record(identity, release, data, profile, url, labels, description, des
             + (fixed(description_pl, 96) if description_pl is not None else bytes(96)))
 
 
+def driver_rules(data):
+    """What an index says about a driver only: its classes, whose memory a
+    graphics driver uses, and the devices it is for."""
+    metadata = data[192:]
+    compatibility, = struct.unpack_from("<H", metadata, 60)
+    classes, = struct.unpack_from("<Q", metadata, 448)
+    matches, dependencies, contract = struct.unpack_from("<HHH", metadata, 470)
+    start = (512 + compatibility + 7) & ~7
+    end = start + 32 * matches
+    memory = metadata[end + 208 * dependencies + 178] if contract else 0
+    return struct.pack("<QB7x", classes, memory) + metadata[start:end].ljust(16 * 32, b"\0")
+
+
 def package_record(args, data, url, description, description_pl=None, driver=False):
     # The index binds precisely these bytes. The shared parser checks this
     # snapshot, not a second read of a pathname that could have changed.
@@ -325,8 +338,9 @@ def package_record(args, data, url, description, description_pl=None, driver=Fal
     finally:
         Path(name).unlink(missing_ok=True)
     release, = struct.unpack_from("<Q", data, 208)
-    return index_record(data[32:64] + data[256:384], release, data, data[706:712], url,
-                        data[384:576], description, description_pl)
+    record = index_record(data[32:64] + data[256:384], release, data, data[706:712], url,
+                          data[384:576], description, description_pl)
+    return record + driver_rules(data) if driver else record
 
 
 def index(repository, records, key, driver=False):

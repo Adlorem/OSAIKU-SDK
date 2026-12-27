@@ -14,6 +14,8 @@ pub const MAX_MATCHES: usize = 16;
 pub const MAX_DEVICES: u16 = 1024;
 pub const MAX_DEPENDENCIES: usize = 16;
 pub mod installation;
+mod rules;
+pub use rules::{Listed, Rules, LISTED_BYTES};
 
 pub(crate) fn gpu_format(b: &[u8]) -> bool {
     matches!(u32_at(b, 8), 2 | 3) && u64_at(b, 448) == GPU_CLASS
@@ -82,32 +84,8 @@ pub(crate) fn validate_records(b: &[u8], start: usize, end: usize) -> Result<(),
     let record_end = end.checked_sub(gpu_bytes).ok_or(Error::Length)?;
     let records = b.get(start..record_end).ok_or(Error::Length)?;
     let split = usize::from(u16_at(b, 470)) * MATCH_BYTES;
+    rules::validate(&records[..split], gpu_bytes != 0)?;
     let mut previous: Option<&[u8]> = None;
-    for r in records[..split].chunks_exact(MATCH_BYTES) {
-        if !matches!(u16_at(r, 0), 1 | 2 | 3) || previous.is_some_and(|p| p >= r) {
-            return Err(Error::Manifest);
-        }
-        if gpu_bytes != 0 {
-            // GPU matches require an exact PCI vendor and display class, and
-            // one device or a bounded range of them, never a wildcard.
-            // Revision is independent of the interface/wildcard field.
-            let (first, last) = (u16_at(r, 4), u16_at(r, 16));
-            if u16_at(r, 0) != 1
-                || u16_at(r, 2) == 0xffff
-                || first == 0xffff
-                || u16_at(r, 6) != 3
-                || r[14] > r[15]
-                || last != 0 && (last == 0xffff || last <= first || last - first >= MAX_DEVICES)
-            {
-                return Err(Error::Manifest);
-            }
-            zero(&r[18..])?;
-        } else {
-            zero(&r[14..])?;
-        }
-        previous = Some(r);
-    }
-    previous = None;
     for r in records[split..].chunks_exact(DEPENDENCY_BYTES) {
         if !identifier(text(&r[32..160])?)
             || r[..32] == [0; 32]
@@ -210,23 +188,7 @@ pub fn matches_revision(
     identity: [u16; 6],
     revision: Option<u8>,
 ) -> bool {
-    if m.domain() != Domain::Driver {
-        return false;
-    }
-    let b = m.raw_metadata();
-    let start = (512 + usize::from(u16_at(b, 60)) + 7) & !7;
-    b[start..start + usize::from(u16_at(b, 470)) * MATCH_BYTES]
-        .chunks_exact(MATCH_BYTES)
-        .any(|r| {
-            u16_at(r, 0) == bus
-                && (!gpu_format(b) || revision.is_some_and(|v| (r[14]..=r[15]).contains(&v)))
-                && identity.iter().enumerate().all(|(i, v)| {
-                    let expected = u16_at(r, 2 + i * 2);
-                    // Zero in every format without ranges.
-                    let last = if i == 1 { u16_at(r, 16) } else { 0 };
-                    expected == 0xffff || (expected..=last.max(expected)).contains(v)
-                })
-        })
+    Rules::of(m).fit(bus, identity, revision).is_some()
 }
 
 pub fn gpu<'a>(m: &Manifest<'a>) -> Result<Option<gpu_protocol::Package<'a>>, Error> {

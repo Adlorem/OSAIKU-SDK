@@ -1159,7 +1159,13 @@ fn driver_repository_and_application_repository_have_distinct_signatures_and_can
     assert!(Source::parse(&driver.encode().unwrap(), Domain::Application).is_err());
     let blob = app();
     let app_index = index(&blob);
-    let driver_index = signed(Domain::DriverRepository, &app_index[192..], 2);
+    // A line about a driver also names its classes and its devices.
+    let mut lines = app_index[192..].to_vec();
+    lines.resize(160 + DRIVER_ENTRY_BYTES, 0);
+    put64(&mut lines, 160 + ENTRY_BYTES, 8);
+    put16(&mut lines, 160 + ENTRY_BYTES + 16, 1);
+    lines[160 + ENTRY_BYTES + 18..][..12].fill(0xff);
+    let driver_index = signed(Domain::DriverRepository, &lines, 2);
     let checkpoint = RepositoryState {
         id: "dev.example.repository",
         sequence: 0,

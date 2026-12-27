@@ -2,6 +2,8 @@ use crate::application::{stream::VerifiedManifest, Manifest, VerifiedPackage};
 use crate::*;
 pub const PREFIX_BYTES: usize = 160;
 pub const ENTRY_BYTES: usize = 896;
+/// An entry about a driver also says which devices it is for.
+pub const DRIVER_ENTRY_BYTES: usize = ENTRY_BYTES + driver::LISTED_BYTES;
 const NAME: core::ops::Range<usize> = 512..640;
 const VERSION: core::ops::Range<usize> = 640..704;
 const ENGLISH: core::ops::Range<usize> = 704..800;
@@ -15,6 +17,12 @@ pub const MAX_VALIDITY_SECONDS: u64 = 90 * 24 * 60 * 60;
 pub struct Entry<'a> {
     bytes: &'a [u8],
     domain: Domain,
+}
+const fn entry_bytes(domain: Domain) -> usize {
+    match domain {
+        Domain::Driver => DRIVER_ENTRY_BYTES,
+        _ => ENTRY_BYTES,
+    }
 }
 impl<'a> Entry<'a> {
     pub fn publisher(&self) -> [u8; 32] {
@@ -47,6 +55,10 @@ impl<'a> Entry<'a> {
     pub fn description(&self, polish: bool) -> &'a str {
         let polish = text(&self.bytes[POLISH]).ok().filter(|_| polish);
         polish.unwrap_or_else(|| text(&self.bytes[ENGLISH]).unwrap())
+    }
+    /// Which devices the driver is for, where this is one.
+    pub fn driver(&self) -> Option<driver::Listed<'a>> {
+        driver::Listed::parse(self.bytes.get(ENTRY_BYTES..)?).ok()
     }
     pub fn bind(&self, package: &VerifiedPackage<'_>) -> Result<(), Error> {
         self.fits(
@@ -85,10 +97,14 @@ impl<'a> Entry<'a> {
             || u16_at(self.bytes, 210) != profile.process_abi.major
             || u16_at(self.bytes, 212) != profile.process_abi.minor
         {
-            Err(Error::Binding)
-        } else {
-            Ok(())
+            return Err(Error::Binding);
         }
+        if let Some(listed) = self.driver() {
+            if !listed.agrees(manifest)? {
+                return Err(Error::Binding);
+            }
+        }
+        Ok(())
     }
 }
 pub struct RepositoryState<'a> {
@@ -124,7 +140,8 @@ impl<'a> Index<'a> {
         if count > MAX_ENTRIES {
             return Err(Error::Limit);
         }
-        if payload.len() != PREFIX_BYTES + count * ENTRY_BYTES {
+        let entry_bytes = entry_bytes(domain);
+        if payload.len() != PREFIX_BYTES + count * entry_bytes {
             return Err(Error::Length);
         }
         zero(&payload[156..160])?;
@@ -134,7 +151,7 @@ impl<'a> Index<'a> {
             return Err(Error::Time);
         }
         let mut previous: Option<&[u8]> = None;
-        for record in payload[PREFIX_BYTES..].chunks_exact(ENTRY_BYTES) {
+        for record in payload[PREFIX_BYTES..].chunks_exact(entry_bytes) {
             let id = text(&record[32..160])?;
             if !identifier(id)
                 || application::reserved_identity(id)
@@ -163,6 +180,9 @@ impl<'a> Index<'a> {
             if record[POLISH].iter().any(|&b| b != 0) {
                 text(&record[POLISH])?;
             }
+            if domain == Domain::Driver {
+                driver::Listed::parse(&record[ENTRY_BYTES..])?;
+            }
         }
         Ok(Self {
             bytes,
@@ -178,16 +198,17 @@ impl<'a> Index<'a> {
     }
     pub fn entries(&self) -> impl ExactSizeIterator<Item = Entry<'a>> + '_ {
         self.payload[PREFIX_BYTES..]
-            .chunks_exact(ENTRY_BYTES)
+            .chunks_exact(entry_bytes(self.domain))
             .map(|bytes| Entry {
                 bytes,
                 domain: self.domain,
             })
     }
     pub fn entry(&self, at: usize) -> Option<Entry<'a>> {
-        let start = PREFIX_BYTES + at.checked_mul(ENTRY_BYTES)?;
+        let length = entry_bytes(self.domain);
+        let start = PREFIX_BYTES + at.checked_mul(length)?;
         Some(Entry {
-            bytes: self.payload.get(start..start + ENTRY_BYTES)?,
+            bytes: self.payload.get(start..start + length)?,
             domain: self.domain,
         })
     }

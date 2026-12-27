@@ -304,7 +304,8 @@ two zeros, URL (296), display name (128), version label (64), and a description
 in English (96) and in Polish (96, may be zeros). Entries strictly sort by
 fingerprint then padded ID; one current release per identity. The package's
 complete digest, size, publisher, ID, release, name, version and profile must
-all match the chosen entry.
+all match the chosen entry. An entry about a driver is longer, see
+[driver packages](driver-packages-v1.md).
 
 Policy records: `OSAPOL01`, u32 version 1/count, u64 current epoch, eight zeros
 (32 bytes total), then up to 64 records of 64 bytes: public key (32), u8 domain
