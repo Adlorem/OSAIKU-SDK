@@ -143,7 +143,11 @@ impl Download {
                 if self.exchange(Message::new(op::OPEN))?.is_none() {
                     return Ok(None);
                 }
-                self.part = Some(self.client.part(self.url, self.received, PART)?);
+                let mut part = self.client.part(self.url, self.received, PART)?;
+                if self.total != 0 {
+                    part.expect_total(self.total);
+                }
+                self.part = Some(part);
                 self.step = Step::Send;
             }
             Step::Send => {
@@ -185,10 +189,6 @@ impl Download {
                     *received += body.len() as u64;
                 })?;
                 if let Some(total) = part.total() {
-                    if self.total != 0 && self.total != total {
-                        // Another file stands at the address now.
-                        return Err(Error::Answer.into());
-                    }
                     self.total = total;
                 }
                 self.step = if part.is_done() {

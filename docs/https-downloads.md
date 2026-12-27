@@ -35,8 +35,9 @@ requests with `206 Partial Content`. Addresses follow the
 a plain path. A private server can have a certificate from its own root.
 
 A file comes in parts because one network permission carries at most 8 MiB and
-60 seconds. Compare `part.total()` between the parts, and check the digest of the
-whole file at the end.
+60 seconds. Pass the first `part.total()` to `part.expect_total(size)` before receiving
+any subsequent part. The client rejects a different length before delivering
+any of that part. Check the digest of the whole file at the end.
 
 ## What the program needs
 

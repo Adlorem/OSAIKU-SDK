@@ -19,8 +19,12 @@ fn now() -> Option<u64> {
 }
 fn download(client: &Client, a: &[String], bytes: u64) -> Result<Vec<u8>, Error> {
     let mut file = Vec::new();
+    let mut total = None;
     loop {
         let mut part = client.part(&a[1], file.len() as u64, bytes)?;
+        if let Some(size) = total {
+            part.expect_total(size);
+        }
         let mut stream = TcpStream::connect(&a[2]).map_err(|_| Error::Ended)?;
         while !part.is_done() {
             while !part.outgoing().is_empty() {
@@ -33,7 +37,8 @@ fn download(client: &Client, a: &[String], bytes: u64) -> Result<Vec<u8>, Error>
             }
             part.received(count, &mut |body| file.extend_from_slice(body))?;
         }
-        if part.total() == Some(file.len() as u64) {
+        total = part.total();
+        if total == Some(file.len() as u64) {
             return Ok(file);
         }
     }

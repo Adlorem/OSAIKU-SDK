@@ -119,6 +119,7 @@ impl Client {
             start: 0,
             end: 0,
             outgoing: Vec::new(),
+            sent: 0,
             response: Response::new(from, bytes),
         };
         part.advance(&mut |_| ())?;
@@ -135,25 +136,41 @@ pub struct Part {
     start: usize,
     end: usize,
     outgoing: Vec<u8>,
+    sent: usize,
     response: Response,
 }
 impl Part {
+    /// Before receiving another part, require the total size returned by
+    /// the first one. A mismatch fails before any body bytes are delivered.
+    pub fn expect_total(&mut self, total: u64) {
+        self.response.expected = Some(total);
+    }
     /// What must go to the server now, in this order.
     pub fn outgoing(&self) -> &[u8] {
-        &self.outgoing
+        &self.outgoing[self.sent..]
     }
     pub fn sent(&mut self, bytes: usize) {
-        self.outgoing.drain(..bytes);
+        assert!(bytes <= self.outgoing().len());
+        self.sent += bytes;
+        if self.sent == self.outgoing.len() {
+            self.outgoing.clear();
+            self.sent = 0;
+        }
     }
     /// Where the next bytes from the server belong.
     pub fn room(&mut self) -> &mut [u8] {
-        self.incoming.copy_within(self.start..self.end, 0);
-        self.end -= self.start;
-        self.start = 0;
+        if self.start != 0 {
+            self.incoming.copy_within(self.start..self.end, 0);
+            self.end -= self.start;
+            self.start = 0;
+        }
         &mut self.incoming[self.end..]
     }
     /// `bytes` of `room` are filled. The file's bytes go to `body` in order.
     pub fn received(&mut self, bytes: usize, body: &mut dyn FnMut(&[u8])) -> Result<(), Error> {
+        if bytes > self.incoming.len() - self.end {
+            return Err(Error::Answer);
+        }
         self.end += bytes;
         self.advance(body)
     }

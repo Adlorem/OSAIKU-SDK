@@ -146,6 +146,15 @@ class Https(unittest.TestCase):
         self.assertIn(f"GET /repository/hello.osapp HTTP/1.1\r\nHost: {HOST}\r\n", self.requests[0])
         self.assertEqual(self.download(bytes_=1 << 20), "ok")
 
+    def test_changed_length_on_a_later_part_stops_the_download(self):
+        def changed(request):
+            answer = self.part(request)
+            if "Range: bytes=0-" in request:
+                return answer
+            return answer.replace(b"/300001\r\n", b"/300002\r\n", 1)
+        self.assertEqual(self.download(answer=changed), "Answer")
+        self.assertEqual(len(self.requests), 2)
+
     def test_other_curves_and_an_intermediate_certificate(self):
         root_key = ec.generate_private_key(ec.SECP256R1())
         root = certificate("Root", root_key, None, root_key, True, 3650)
