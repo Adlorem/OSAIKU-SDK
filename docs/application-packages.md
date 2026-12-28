@@ -608,6 +608,20 @@ both at once and for later sessions; that needs `DESKTOP_APPEARANCE_WRITE` (bit 
 Every set has every shape in 24, 32, 40, 48 and 64 pixels. `Size::Automatic` follows
 the height of the screen, and `Size::drawn` says which size that is.
 
+## Size of the desktop
+
+The desktop can be smaller than the screen. The system then draws all of it in the
+smaller size and enlarges the finished picture, so windows and text look larger.
+Every place and size that an application sees counts pixels of the desktop, and an
+application needs no change for it: an open window that gets another size is told
+in the same way as after a person resized it.
+
+`osaiku_runtime::desktop_size` names the size of the `desktop` and of the `screen`;
+that needs no permission. `Sizes::of` lists the sizes that a screen has. `choose`
+takes one of them, at once and for later sessions of the same person, and needs
+`DESKTOP_APPEARANCE_WRITE` (bit 2). `NOT_SUPPORTED` means that the driver of the
+graphics card is from before it could enlarge the desktop.
+
 ## Programs for files
 
 `osaiku_runtime::opens` lists the kinds of files that the installed applications

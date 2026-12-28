@@ -79,6 +79,7 @@ pub mod keyboard;
 pub mod opens;
 pub mod package_service;
 
+pub mod desktop_size;
 pub mod picker;
 pub mod pointer;
 pub mod temperature;
