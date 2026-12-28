@@ -73,6 +73,8 @@ components![
     ("ui-separator", Separator, Separator),
     ("ui-icon", Icon, Presentation),
     ("ui-popup-menu", Popup, Group),
+    ("ui-menu-item", MenuItem, MenuItem),
+    ("ui-menu-title", Button, MenuTitle),
 ];
 pub fn component(tag: &str) -> Option<&'static Component> {
     COMPONENTS.iter().find(|entry| entry.tag == tag)
@@ -90,6 +92,7 @@ pub const fn actionable(kind: Kind) -> bool {
             | Kind::Tooltip
             | Kind::Switch
             | Kind::Icon
+            | Kind::MenuItem
     )
 }
 

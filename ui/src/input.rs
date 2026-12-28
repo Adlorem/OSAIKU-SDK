@@ -40,6 +40,10 @@ pub const IMAGE_DRAG: u32 = 17;
 pub const IMAGE_CANCEL: u32 = 18;
 /// A key for an image with key-input: `keys::Press::decode(event.value)`.
 pub const KEY: u32 = 19;
+/// The pointer over an open menu: it came to an entry or a title of the menu
+/// bar (1) or went away (0). The runtime adds that it stays there (2). An
+/// application gives the event to `menu::State`; it activates nothing.
+pub const POINT: u32 = 20;
 
 /// Keys for a drawing surface, a game or any other image that opts in with
 /// `key-input`. They arrive only after text fields, menus, focused controls
@@ -573,9 +577,7 @@ fn control_key(
     let focused = view.nodes[..view.len as usize]
         .iter()
         .position(|n| n.state & crate::state::FOCUSED != 0)
-        .filter(|i| {
-            modal.is_none_or(|m| *i != m && crate::layout::Layout::popup_of(view, *i) == Some(m))
-        });
+        .filter(|i| modal.is_none_or(|m| crate::layout::Layout::held(view, m, *i)));
     let mut event = Event {
         target,
         ..Event::EMPTY
@@ -598,9 +600,7 @@ fn control_key(
                             && !placed.disabled
                             && visible.width != 0
                             && visible.height != 0
-                            && modal.is_none_or(|m| {
-                                *i != m && crate::layout::Layout::popup_of(view, *i) == Some(m)
-                            })
+                            && modal.is_none_or(|m| crate::layout::Layout::held(view, m, *i))
                     });
             if let Some((_, node)) = candidates.next() {
                 if candidates.next().is_some() {
@@ -634,6 +634,15 @@ fn control_key(
                 event.kind = EDIT;
                 event.value = value;
             } else {
+                // The arrows of an open menu go to the menu, which knows its
+                // levels; in any other popup they move the focus.
+                if let Some(menu) = modal.filter(|m| crate::layout::Layout::is_menu(view, *m)) {
+                    event.element = view.nodes[menu].id;
+                    event.kind = EDIT;
+                    event.value = value;
+                    event.validate(target, view).ok()?;
+                    return Some(event);
+                }
                 let key = crate::text_area::edit::key(value);
                 if modal.is_none() || !matches!(key, 3 | 4) {
                     return None;
@@ -1059,14 +1068,19 @@ pub fn context_event(
     let index = scene.layout().hit_beneath(view, x, y)?;
     activation(view, target, view.nodes[index].id)
 }
-/// Close the topmost open menu: its popup's action, as a press outside it or
-/// Escape would send. None when no popup with an action is open.
+/// Close the open menu or popup: its action, as a press outside it would send.
+/// None when no popup with an action is open.
 pub fn popup_dismiss(
     view: &Document,
     scene: &crate::paint::Scene<'_, impl AsRef<crate::layout::Layout>>,
     target: Identity,
 ) -> Option<Event> {
-    let index = scene.layout().modal_popup(view)?;
+    let layout = scene.layout();
+    let modal = layout.modal_popup(view)?;
+    let index = (0..modal)
+        .filter(|_| crate::layout::Layout::is_menu(view, modal))
+        .find(|i| layout.is_open(view, *i) && crate::layout::Layout::is_menu(view, *i))
+        .unwrap_or(modal);
     activation(view, target, view.nodes[index].id)
 }
 
@@ -1257,6 +1271,12 @@ impl Event {
             }
             FOCUS if node.action != 0 && self.value == 0 => {}
             HOVER if node.kind == crate::Kind::Tooltip && (0..=1).contains(&self.value) => {}
+            // That the pointer stays somewhere is for the runtime to say.
+            POINT
+                if (node.kind == crate::Kind::MenuItem || node.role == crate::Role::MenuTitle)
+                    && (0..=1).contains(&self.value) => {}
+            EDIT if crate::layout::Layout::is_menu(view, index)
+                && crate::text_area::edit::valid(self.value) => {}
             VALUE
                 if node.kind == crate::Kind::Slider
                     && node.action != 0
@@ -1387,13 +1407,13 @@ impl Queue {
         if self.len != 0
             && matches!(
                 event.kind,
-                SCROLL | VALUE | HOVER | SELECT | IMAGE_MOVE | IMAGE_DRAG
+                SCROLL | VALUE | HOVER | POINT | SELECT | IMAGE_MOVE | IMAGE_DRAG
             )
         {
             let last = &mut self.events[(self.start + self.len - 1) % CAPACITY];
             if last.kind == event.kind
                 && last.target == event.target
-                && (last.element == event.element || event.kind == HOVER)
+                && (last.element == event.element || matches!(event.kind, HOVER | POINT))
                 && (event.kind != IMAGE_DRAG || last.action == event.action)
             {
                 *last = event;

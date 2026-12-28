@@ -1,18 +1,12 @@
-#![cfg(feature = "compiler")]
-//! The menu bar: titles open popups beneath them; items keep accelerators.
+//! What the menus answer to events: the state of an application's menus, apart
+//! from how they look.
 use osaiku_ui::{
-    compiler::compile,
-    input::{self, Key},
-    layout::Layout,
-    menu::{self, Menu, Outcome},
-    paint::Scene,
-    text_model::{self, Model, Text},
-    *,
+    input,
+    menu::{Choice, Entry, Menu, Outcome, Rest, State, Tree, CLOSE, REST_MS},
+    symbol, Identity,
 };
 
-const HTML: &str = r#"<main id="root"><nav class="menu-bar" id="menu-bar"><button class="menu-title" id="menu-file" action="menu-file" bind:selected="file-menu-open">Plik</button><button class="menu-title" id="menu-edit" action="menu-edit" bind:selected="edit-menu-open">Edycja</button></nav><ui-text-area id="editor" action="editor"></ui-text-area><button id="undo-button" action="undo-visible" bind:hidden="undo-button-hidden">Cofnij</button><ui-popup-menu class="menu-popup" id="file-menu" action="menu-close" bind:hidden="file-menu-hidden"><ui-list-item class="menu-entry" id="item-save" action="save"><span class="menu-entry-label" id="item-save-label">Zapisz</span><span class="menu-entry-keys" id="item-save-keys">Ctrl+S</span></ui-list-item><ui-list-item class="menu-entry" id="item-off" action="find" bind:disabled="off"><span class="menu-entry-label" id="item-off-label">Off</span></ui-list-item></ui-popup-menu><ui-popup-menu class="menu-popup" id="edit-menu" action="menu-close" bind:hidden="edit-menu-hidden"><ui-list-item class="menu-entry" id="item-undo" action="undo"><span class="menu-entry-label" id="item-undo-label">Cofnij</span></ui-list-item><ui-list-item class="menu-entry" id="item-redo" action="redo"><span class="menu-entry-label" id="item-redo-label">Ponów</span></ui-list-item></ui-popup-menu></main>"#;
-const CSS: &str = "main { padding:0px; } #editor { height:120px; }";
-const MENUS: [Menu; 2] = [Menu::named("file"), Menu::named("edit")];
+const BAR: [Menu; 2] = [Menu::named("file"), Menu::named("edit")];
 const IDENTITY: Identity = Identity {
     epoch: 1,
     owner: 8,
@@ -20,26 +14,20 @@ const IDENTITY: Identity = Identity {
     incarnation: 2,
     revision: 7,
 };
-
-struct App(menu::State);
-impl Model for App {
-    fn text(&self, _: u32, _: &mut Text) -> core::fmt::Result {
-        Err(core::fmt::Error)
+struct Menus;
+impl Tree for Menus {
+    fn bar(&self) -> &[Menu] {
+        &BAR
     }
-    fn flag(&self, key: u32) -> Option<bool> {
-        if key == symbol("off") || key == symbol("undo-button-hidden") {
-            return Some(true);
+    fn entries(&self, menu: u32, each: &mut dyn FnMut(Entry<'_>)) {
+        if menu == BAR[0].menu {
+            each(Entry::new("Save", symbol("save")).keys("Ctrl+S"));
+        } else if menu == BAR[1].menu {
+            each(Entry::new("Undo", symbol("undo")));
         }
-        self.0.flag(&MENUS, key)
     }
 }
-fn bound(state: menu::State) -> Document {
-    let template = compile(HTML, CSS).unwrap();
-    let mut d = Document::EMPTY;
-    text_model::bind_into(&template, &App(state), &mut d).unwrap();
-    d
-}
-fn press(state: &mut menu::State, action: &str) -> Outcome {
+fn press(state: &mut State, action: &str) -> Outcome {
     let event = input::Event {
         target: IDENTITY,
         element: symbol(action),
@@ -47,112 +35,69 @@ fn press(state: &mut menu::State, action: &str) -> Outcome {
         value: 0,
         action: symbol(action),
     };
-    state.event(&MENUS, &event)
+    state.event(&Menus, &event)
 }
 
 #[test]
-fn a_title_toggles_its_menu_and_switches_from_another() {
-    let mut state = menu::State::CLOSED;
-    assert_eq!(press(&mut state, "menu-file"), Outcome::Changed);
-    assert_eq!(state.open(), Some(0));
-    assert_eq!(state.flag(&MENUS, symbol("file-menu-hidden")), Some(false));
-    assert_eq!(state.flag(&MENUS, symbol("edit-menu-hidden")), Some(true));
-    assert_eq!(state.flag(&MENUS, symbol("file-menu-open")), Some(true));
-    assert_eq!(press(&mut state, "menu-edit"), Outcome::Changed);
-    assert_eq!(state.open(), Some(1));
-    assert_eq!(press(&mut state, "menu-edit"), Outcome::Changed);
-    assert_eq!(state.open(), None);
-    // Choosing an item closes the menu and reports its action.
+fn one_press_on_a_title_opens_its_menu_whichever_is_open() {
+    let mut state = State::CLOSED;
+    assert_eq!(press(&mut state, "menu-file"), Outcome::Taken(true));
+    assert_eq!(state.root(), Some(symbol("file-menu")));
+    assert_eq!(state.flag(&BAR, symbol("file-menu-open")), Some(true));
+    assert_eq!(state.flag(&BAR, symbol("edit-menu-open")), Some(false));
+    assert_eq!(state.flag(&BAR, symbol("something-else")), None);
+    assert_eq!(press(&mut state, "menu-edit"), Outcome::Taken(true));
+    assert_eq!(state.root(), Some(symbol("edit-menu")));
+    assert_eq!(press(&mut state, "menu-edit"), Outcome::Taken(true));
+    assert!(!state.is_open());
+}
+
+#[test]
+fn the_dismissal_closes_and_other_input_is_the_applications() {
+    let mut state = State::CLOSED;
     press(&mut state, "menu-file");
-    assert_eq!(press(&mut state, "save"), Outcome::Command(symbol("save")));
-    assert_eq!(state.open(), None);
-    // The dismissal closes; other input is the application's.
-    press(&mut state, "menu-file");
-    assert_eq!(press(&mut state, "menu-close"), Outcome::Changed);
-    assert_eq!(press(&mut state, "menu-close"), Outcome::Ignored);
+    assert_eq!(press(&mut state, "menu-close"), Outcome::Taken(true));
+    assert!(!state.is_open());
+    // A second one, sent before the person saw the first, does nothing.
+    assert_eq!(symbol("menu-close"), CLOSE);
+    assert_eq!(press(&mut state, "menu-close"), Outcome::Taken(false));
     assert_eq!(press(&mut state, "editor"), Outcome::Ignored);
 }
 
 #[test]
-fn the_open_menu_is_placed_under_its_title() {
-    let mut state = menu::State::CLOSED;
-    press(&mut state, "menu-edit");
-    let mut d = bound(state);
-    let mut layout = Layout::EMPTY;
-    Layout::compute_into(&d, 400, 300, &[0; MAX_NODES], &mut layout).unwrap();
-    state.place(&MENUS, &mut d, &layout);
-    let title = layout.nodes[d
-        .nodes
-        .iter()
-        .position(|n| n.id == symbol("menu-edit"))
-        .unwrap()]
-    .bounds;
-    let popup = d
-        .nodes
-        .iter()
-        .position(|n| n.id == symbol("edit-menu"))
-        .unwrap();
-    assert_eq!(
-        d.nodes[popup].popup_anchor(),
-        Some((title.x as u32, title.bottom() as u32))
-    );
-    let scene = Scene::from_document(&d, 400, 300).unwrap();
-    let placed = scene.layout().nodes[popup].bounds;
-    assert_eq!((placed.x, placed.y), (title.x, title.bottom()));
+fn an_accelerator_is_a_command_like_a_press() {
+    let mut state = State::CLOSED;
+    let command = input::Event {
+        target: IDENTITY,
+        element: 5,
+        kind: input::COMMAND,
+        value: 0,
+        action: symbol("save"),
+    };
+    let choice = Choice {
+        menu: 0,
+        index: 0,
+        action: symbol("save"),
+    };
+    assert_eq!(state.event(&Menus, &command), Outcome::Command(choice));
 }
 
 #[test]
-fn accelerators_reach_items_in_closed_menus_as_commands() {
-    let d = bound(menu::State::CLOSED);
-    let scene = Scene::from_document(&d, 400, 300).unwrap();
-    let key = |name: &str| input::key_event(&d, &scene, IDENTITY, Key::Shortcut(symbol(name)));
-    let save = key("save").unwrap();
-    assert_eq!(
-        (save.kind, save.element, save.action),
-        (input::COMMAND, symbol("item-save"), symbol("save"))
-    );
-    let mut state = menu::State::CLOSED;
-    assert_eq!(state.event(&MENUS, &save), Outcome::Command(symbol("save")));
-    // A disabled item, or one no menu lists, takes nothing.
-    assert!(key("find").is_none());
-    assert!(key("print").is_none());
-    // A visible control with the action is preferred: none here is visible.
-    assert_eq!(key("undo").unwrap().kind, input::COMMAND);
-    // A forged command for a visible control or a disabled item is refused.
-    let forged = input::Event {
-        element: symbol("editor"),
-        action: symbol("editor"),
-        ..save
+fn resting_is_reported_once_and_ends_with_anything_else() {
+    let point = |value| input::Event {
+        target: IDENTITY,
+        element: 5,
+        kind: input::POINT,
+        value,
+        action: 0,
     };
-    assert!(forged.validate(IDENTITY, &d).is_err());
-    let disabled = input::Event {
-        element: symbol("item-off"),
-        action: symbol("find"),
-        ..save
-    };
-    assert!(disabled.validate(IDENTITY, &d).is_err());
-}
-
-#[test]
-fn an_open_menu_holds_accelerators_to_its_own_items_and_arrows_move_in_it() {
-    let mut state = menu::State::CLOSED;
-    press(&mut state, "menu-edit");
-    let mut d = bound(state);
-    let mut layout = Layout::EMPTY;
-    Layout::compute_into(&d, 400, 300, &[0; MAX_NODES], &mut layout).unwrap();
-    state.place(&MENUS, &mut d, &layout);
-    let scene = Scene::from_document(&d, 400, 300).unwrap();
-    let key = |k| input::key_event(&d, &scene, IDENTITY, k);
-    let undo = key(Key::Shortcut(symbol("undo"))).unwrap();
-    assert_eq!(
-        (undo.kind, undo.element),
-        (input::ACTIVATE, symbol("item-undo"))
-    );
-    // Another menu's item waits until this one closes.
-    assert!(key(Key::Shortcut(symbol("save"))).is_none());
-    let down = key(Key::Edit(osaiku_ui::text_area::edit::DOWN)).unwrap();
-    assert_eq!(
-        (down.kind, down.element),
-        (input::FOCUS, symbol("item-undo"))
-    );
+    let mut rest = Rest::EMPTY;
+    rest.event(&point(1), 1000);
+    assert_eq!(rest.due(1000 + REST_MS - 1), None);
+    assert_eq!(rest.interval_us(1000), Some(REST_MS * 1000));
+    assert_eq!(rest.due(1000 + REST_MS), Some(point(2)));
+    assert_eq!(rest.due(1000 + 2 * REST_MS), None);
+    rest.event(&point(1), 1000);
+    rest.event(&point(0), 1001);
+    assert_eq!(rest.interval_us(1001), None);
 }

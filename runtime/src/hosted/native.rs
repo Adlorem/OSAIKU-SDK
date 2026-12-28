@@ -35,6 +35,7 @@ struct State<A> {
     next_observation: u64,
     tooltip: osaiku_ui::tooltip::State,
     tooltip_geometry: u64,
+    menu_rest: osaiku_ui::menu::Rest,
 }
 
 /// Run the window-host protocol using the kernel-issued launch context.
@@ -125,8 +126,19 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                 } else {
                     false
                 };
-            state.model_changed |= changed;
-            state.dirty |= changed;
+            // The pointer stays on an entry of an open menu.
+            let rested = monotonic_ms()
+                .ok()
+                .and_then(|now| state.menu_rest.due(now))
+                .is_some_and(|event| {
+                    // The view may have been drawn again since the pointer came.
+                    let target = state.current;
+                    state
+                        .app
+                        .event(&osaiku_ui::input::Event { target, ..event })
+                });
+            state.model_changed |= changed | rested;
+            state.dirty |= changed | rested;
             let retry_us = if retry.pending() {
                 retry.poll(
                     monotonic_ms().unwrap_or(u64::MAX),
@@ -151,10 +163,14 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
             } else {
                 None
             };
+            let menu_interval = monotonic_ms()
+                .ok()
+                .and_then(|now| state.menu_rest.interval_us(now));
             if let Some(interval) = state
                 .app
                 .poll_interval_us()
                 .into_iter()
+                .chain(menu_interval)
                 .chain(tooltip_interval)
                 .chain((state.visible && state.dirty).then_some(retry_us.unwrap_or(50_000)))
                 .min()
@@ -555,6 +571,10 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                                             Err(_) => state.tooltip.cancel(),
                                         };
                                     }
+                                    match monotonic_ms() {
+                                        Ok(now) => state.menu_rest.event(&event, now),
+                                        Err(_) => state.menu_rest.cancel(),
+                                    }
                                     if event.kind != osaiku_ui::input::HOVER {
                                         // Help activation belongs to the SDK. Preserve keyboard
                                         // focus in the app without dispatching a business action.
@@ -749,6 +769,7 @@ unsafe fn open_state<A: WindowApplication>(
         next_observation: 0,
         tooltip: osaiku_ui::tooltip::State::EMPTY,
         tooltip_geometry: 0,
+        menu_rest: osaiku_ui::menu::Rest::EMPTY,
     };
     // SAFETY: the caller's.
     unsafe { SessionPage::adopt(request, mapping, status, owner_pid, value) }

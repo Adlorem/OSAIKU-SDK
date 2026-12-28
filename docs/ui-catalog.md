@@ -39,6 +39,8 @@ Document wire major: 11. Catalog versions are exact-match.
 | `ui-separator` | Separator | Separator | false |
 | `ui-icon` | Icon | Presentation | true |
 | `ui-popup-menu` | Popup | Group | true |
+| `ui-menu-item` | MenuItem | MenuItem | true |
+| `ui-menu-title` | Button | MenuTitle | true |
 
 ## Typed bindings
 

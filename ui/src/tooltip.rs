@@ -112,7 +112,26 @@ impl State {
     }
 }
 
-/// Tracks transitions only; repeated motion on the same help icon is silent.
+/// Whether the pointer's way over this view matters to its application: it has
+/// help icons or an open menu. In any other view motion costs nothing.
+pub fn follows(view: &Document) -> bool {
+    let nodes = &view.nodes[..usize::from(view.len)];
+    nodes.iter().any(|n| {
+        n.kind == Kind::Tooltip
+            || (n.kind == Kind::MenuItem
+                && n.state & state::HIDDEN == 0
+                && nodes[usize::from(n.parent)].state & state::HIDDEN == 0)
+    })
+}
+/// Of what the pointer is on, the elements that are told about it: help icons,
+/// and the entries and titles of an open menu.
+fn followed(view: &Document, i: usize) -> bool {
+    let n = &view.nodes[i];
+    matches!(n.kind, Kind::Tooltip | Kind::MenuItem)
+        || (n.role == crate::Role::MenuTitle && follows(view))
+}
+
+/// Tracks transitions only; repeated motion on the same element is silent.
 #[derive(Clone, Copy)]
 pub struct Hover {
     pub element: u32,
@@ -120,18 +139,7 @@ pub struct Hover {
 impl Hover {
     pub const EMPTY: Self = Self { element: 0 };
     pub fn leave(&mut self, view: &Document, target: crate::Identity) -> Option<input::Event> {
-        let element = core::mem::take(&mut self.element);
-        if element == 0 {
-            return None;
-        }
-        let event = input::Event {
-            target,
-            element,
-            kind: input::HOVER,
-            value: 0,
-            action: 0,
-        };
-        event.validate(target, view).ok().map(|_| event)
+        self.transition(view, target, 0)
     }
     pub fn event(
         &mut self,
@@ -142,11 +150,12 @@ impl Hover {
     ) -> Option<input::Event> {
         let next = point
             .and_then(|(x, y)| layout.hit(view, x, y))
-            .filter(|i| view.nodes[*i].kind == Kind::Tooltip)
+            .filter(|i| followed(view, *i))
             .map_or(0, |i| view.nodes[i].id);
         self.transition(view, target, next)
     }
-    /// `next` comes from the trusted presented layout, zero means no help.
+    /// `next` comes from the trusted presented layout, zero means nothing that
+    /// is told about the pointer.
     pub fn transition(
         &mut self,
         view: &Document,
@@ -158,10 +167,14 @@ impl Hover {
         }
         let previous = self.element;
         self.element = next;
+        let element = if next == 0 { previous } else { next };
+        let help = view.nodes[..usize::from(view.len)]
+            .iter()
+            .any(|n| n.id == element && n.kind == Kind::Tooltip);
         let event = input::Event {
             target,
-            element: if next == 0 { previous } else { next },
-            kind: input::HOVER,
+            element,
+            kind: if help { input::HOVER } else { input::POINT },
             value: i32::from(next != 0),
             action: 0,
         };
@@ -169,10 +182,10 @@ impl Hover {
     }
 }
 
-/// The help icon at a place; zero without one.
+/// The help icon or the part of an open menu at a place; zero without one.
 pub fn hit_elements(view: &Document, elements: &[crate::surface::Element], x: i32, y: i32) -> u32 {
     hit_index(view, elements, x, y)
-        .filter(|i| view.nodes[*i].kind == Kind::Tooltip)
+        .filter(|i| followed(view, *i))
         .map_or(0, |i| view.nodes[i].id)
 }
 /// Hit testing directly on already validated, sealed semantics. This is
@@ -209,16 +222,28 @@ pub fn hit_index(
     let modal = (0..len)
         .rev()
         .find(|i| open(*i) && view.nodes[*i].action != 0 && elements[*i].state & DISABLED == 0);
-    if layer.is_none() && modal.is_some() {
-        return modal;
+    let hit = |layer: Option<usize>| {
+        (0..len).rev().find(|i| {
+            view.nodes[*i].action != 0
+                && elements[*i].state & (HIDDEN | DISABLED) == 0
+                && contains(*i)
+                && Layout::popup_of(view, *i) == layer
+                && Some(*i) != layer
+        })
+    };
+    let Some(modal) = modal.filter(|_| layer.is_none()) else {
+        return hit(layer);
+    };
+    // Outside of an open menu, as `Layout::hit` has it.
+    if !Layout::is_menu(view, modal) {
+        return Some(modal);
     }
-    (0..len).rev().find(|i| {
-        view.nodes[*i].action != 0
-            && elements[*i].state & (HIDDEN | DISABLED) == 0
-            && contains(*i)
-            && Layout::popup_of(view, *i) == layer
-            && Some(*i) != layer
-    })
+    let menus_alone =
+        (0..len).all(|i| !open(i) || view.nodes[i].action == 0 || Layout::is_menu(view, i));
+    hit(None)
+        .filter(|i| menus_alone && view.nodes[*i].role == crate::Role::MenuTitle)
+        .or_else(|| (0..modal).find(|i| open(*i) && Layout::is_menu(view, *i)))
+        .or(Some(modal))
 }
 
 /// Word wrapping shared by overlay measurement and paint, including long words.

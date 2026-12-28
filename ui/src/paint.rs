@@ -441,7 +441,8 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                 kind: n.kind,
                 role: n.role,
                 text: semantic_label(n.kind, self.text_of(i)),
-                value: (n.value <= 10000 && n.kind != Kind::TextArea).then_some(n.value),
+                value: (n.value <= 10000 && !matches!(n.kind, Kind::TextArea | Kind::MenuItem))
+                    .then_some(n.value),
                 series: &self.view.points
                     [n.series_start as usize..(n.series_start + n.series_len) as usize],
                 state: n.state
@@ -785,6 +786,24 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                     }
                 }
                 Kind::TextArea => self.text_area(painter, i, r, s, p.clip),
+                Kind::MenuItem => {
+                    // The keys step back; of an entry that is off, everything does.
+                    let soft = if p.disabled {
+                        color
+                    } else {
+                        self.color(theme::SOFT, 0) & 0x00ff_ffff
+                    };
+                    let colors = (s.font_size, color, soft);
+                    menu::paint(
+                        painter,
+                        r,
+                        self.text_of(i),
+                        n.value,
+                        colors,
+                        self.images,
+                        p.clip,
+                    );
+                }
                 Kind::Separator => painter.fill(Rect { height: 1, ..r }, color, p.clip),
                 Kind::Icon => {
                     let set = self.image_named(self.text_of(i));
@@ -1448,6 +1467,9 @@ fn trend_positions(points: &[Point], r: Rect) -> [Option<(i32, i32)>; MAX_SERIES
 /// A semantic label: an area's shown lines are cut to one leaf's bound on a
 /// character boundary, so publications keep their per-element limit.
 pub(crate) fn semantic_label(kind: Kind, text: &str) -> &str {
+    if kind == Kind::MenuItem {
+        return menu::label(text);
+    }
     if kind != Kind::TextArea || text.len() <= MAX_LEAF_TEXT {
         return text;
     }

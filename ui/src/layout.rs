@@ -876,7 +876,8 @@ impl Layout {
         }
         None
     }
-    fn open(&self, view: &Document, i: usize) -> bool {
+    /// Whether node `i` is a popup that is shown.
+    pub fn is_open(&self, view: &Document, i: usize) -> bool {
         view.nodes[i].kind == Kind::Popup
             && !self.nodes[i].hidden
             && self.nodes[i].clip.width != 0
@@ -884,20 +885,60 @@ impl Layout {
     }
     /// The topmost open popup with an action: it holds input, as a menu does.
     pub fn modal_popup(&self, view: &Document) -> Option<usize> {
-        (0..self.len)
-            .rev()
-            .find(|i| self.open(view, *i) && view.nodes[*i].action != 0 && !self.nodes[*i].disabled)
+        (0..self.len).rev().find(|i| {
+            self.is_open(view, *i) && view.nodes[*i].action != 0 && !self.nodes[*i].disabled
+        })
+    }
+    /// Whether popup `i` is a menu, which is to say that it has menu items.
+    /// Several of them open at once are one tree: see [`crate::menu`].
+    pub fn is_menu(view: &Document, i: usize) -> bool {
+        let nodes = &view.nodes[..usize::from(view.len)];
+        nodes.get(i).is_some_and(|n| n.kind == Kind::Popup)
+            && nodes[i + 1..]
+                .iter()
+                .any(|n| n.kind == Kind::MenuItem && usize::from(n.parent) == i)
+    }
+    /// What a press outside every popup means while `modal` holds input. It
+    /// closes the popup, and all of a menu tree at once. A press on a title of
+    /// the menu bar goes to that title, so that one press opens its menu.
+    fn outside(&self, view: &Document, modal: usize, x: i32, y: i32) -> usize {
+        if !Self::is_menu(view, modal) {
+            return modal;
+        }
+        let title = self
+            .hit_beneath(view, x, y)
+            .filter(|i| view.nodes[*i].role == Role::MenuTitle)
+            .filter(|_| {
+                // Not from beneath a dialog that a menu was opened on.
+                (0..self.len).all(|i| {
+                    !self.is_open(view, i) || view.nodes[i].action == 0 || Self::is_menu(view, i)
+                })
+            });
+        title.unwrap_or_else(|| {
+            (0..modal)
+                .find(|i| self.is_open(view, *i) && Self::is_menu(view, *i))
+                .unwrap_or(modal)
+        })
+    }
+    /// Whether node `i` can have the keyboard while `modal` holds input: it is
+    /// in that popup, or in another level of the same menu tree.
+    pub fn held(view: &Document, modal: usize, i: usize) -> bool {
+        i != modal
+            && Self::popup_of(view, i).is_some_and(|p| {
+                p == modal || (i != p && Self::is_menu(view, p) && Self::is_menu(view, modal))
+            })
     }
     /// Whether (x, y) lies on an open popup, so nothing beneath it is hit.
     pub fn over_popup(&self, view: &Document, x: i32, y: i32) -> bool {
-        (0..self.len).any(|i| self.open(view, i) && self.nodes[i].clip.contains(x, y))
+        (0..self.len).any(|i| self.is_open(view, i) && self.nodes[i].clip.contains(x, y))
     }
     /// Same clipped geometry as rendering and semantic enumeration. Open
     /// popups come first: a point on one hits only its items (its padding
     /// hits nothing). Elsewhere, while a popup with an action is open, that
     /// popup is the target: its action dismisses it, the press is consumed.
+    /// Of an open menu tree it is the first level, or a title of the menu bar.
     pub fn hit(&self, view: &Document, x: i32, y: i32) -> Option<usize> {
-        for p in (0..self.len).rev().filter(|p| self.open(view, *p)) {
+        for p in (0..self.len).rev().filter(|p| self.is_open(view, *p)) {
             if self.nodes[p].clip.contains(x, y) {
                 return (p + 1..self.len).rev().find(|i| {
                     Self::popup_of(view, *i) == Some(p) && self.actionable_at(view, *i, x, y)
@@ -905,7 +946,7 @@ impl Layout {
             }
         }
         if let Some(modal) = self.modal_popup(view) {
-            return Some(modal);
+            return Some(self.outside(view, modal, x, y));
         }
         self.hit_beneath(view, x, y)
     }

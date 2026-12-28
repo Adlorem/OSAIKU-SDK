@@ -110,6 +110,7 @@ comments between rules are supported.
 | ui-ring | Percent as an arc round a circular track; a container whose children sit in the hole |
 | ui-separator, ui-icon | Separator; decorative square mark, or a host image with `src` |
 | ui-popup-menu | Menu above the document at an anchor point (context menu) |
+| ui-menu-title, ui-menu-item | Title in a menu bar; entry of a menu with its icon, keys and mark, see [Menu bar](#menu-bar-and-command-keys) |
 
 Tables use explicit column widths shared by header/data-cell classes, not
 browser table layout. Containers cannot also contain text. Icons are geometric
@@ -240,17 +241,50 @@ know the text box. Notepad (`apps/notepad`) is the reference application.
 
 ## Menu bar and command keys
 
-`.menu-bar` holds `button.menu-title` titles; each opens a
-`ui-popup-menu.menu-popup` of `ui-list-item.menu-entry` items with a
-`.menu-entry-label` and an optional `.menu-entry-keys` text, separated by
-`ui-separator.menu-separator`. `menu::Menu::named("file")` derives the names
-(`menu-file` title id and action, `file-menu` popup, `file-menu-hidden` and
-`file-menu-open` bindings); `menu::State` toggles and switches menus, closes
-them on `menu-close` (a press outside or Escape) and reports a chosen item's
-action, `flag` answers the bindings and `place` anchors the open popup under
-its title from the layout. Up and Down move between the items of an open menu.
-Titles and items are 36 px tall with 18 px text, keys 16 px; the bar is 44 px, as
-a `.tab-band` under tabs.
+A program describes its menus as a tree and the SDK does the rest: `menu` in
+`osaiku-ui`. The markup has the titles, and one hidden pattern that every open
+menu is made from.
+
+```html
+<nav class="menu-bar" id="menu-bar">
+  <ui-menu-title class="menu-title" id="menu-file" action="menu-file" bind:selected="file-menu-open">Plik</ui-menu-title>
+</nav>
+<ui-popup-menu class="menu" id="menu" action="menu-close" hidden>
+  <ui-menu-item class="menu-item" id="menu-item"></ui-menu-item>
+  <ui-separator class="menu-line" id="menu-line"></ui-separator>
+</ui-popup-menu>
+```
+
+- `menu::Tree` is the program's part. `bar` gives the titles from the left,
+  `Menu::named("file")` with the names above. `entries(menu, each)` hands over the
+  entries of one menu: `Entry::new(label, action)` with `keys`, `icon`, `when`
+  (off) and `on` (checked), `Entry::more(label, menu)` for one with a menu of its
+  own, and `Entry::LINE` between groups. A menu is any number but zero, so the
+  tree can be as deep as the program needs. Labels are made when they are asked
+  for; nothing about closed menus is kept or sent.
+- `menu::State` says which menus are open. Give `event` every event first. It
+  answers `Taken` for its own ones, true when the window has to be drawn again,
+  `Command` with the chosen entry, or `Ignored`. `flag` answers the titles'
+  bindings.
+- `State::show`, called last on the bound view and its layout, adds the open
+  menus and gives the focus to the entry in use. A program whose lists got their
+  rows after the layout takes `place` before that and calls `show_at`.
+- `State::toggle(menu, element)` opens a menu at any button. It goes below the
+  button, above it, or beside it where neither side has the room.
+
+One press on a title opens its menu, also while another one is open. An entry with
+a menu of its own opens it beside itself after a press, with the right arrow key,
+or when the pointer rests on it for 400 ms. The next level covers the edge of the
+one before and turns to the left where the window ends. Escape and the left arrow
+close one level, a press outside all of them. Entries move closer together before a
+menu is cut; what is cut has marks to press at its ends, or the mouse wheel.
+
+`Entry::icon` names one of `menu::icons` or an image of the program. The icons
+reach the painter with the program's images: `menu::icons::after(&OWN)`.
+
+While menus are open, the system reports the pointer on titles and entries as
+`POINT`: 1 when it comes and 0 when it leaves. The hosted runtime adds 2 when it
+rests. A document without open menus gets none of these.
 
 `Key::Shortcut(action)` still reaches the one visible, enabled control with
 that action. When none is visible and no menu or dialog is open, a single
