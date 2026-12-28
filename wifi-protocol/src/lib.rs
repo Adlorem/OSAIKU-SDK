@@ -134,6 +134,10 @@ pub mod capability {
     pub const RADIO: u64 = 8;
     pub const PERSISTENT_PROFILES: u64 = 16;
     pub const INITIALIZE: u64 = 32;
+    /// Only the kernel sets this, in its answer to OBSERVE: this caller may
+    /// save and forget networks for everybody. Without it a new network is
+    /// kept for the radio session, and a saved one can still be joined.
+    pub const SAVE_PROFILES: u64 = 64;
 }
 /// Serial/epoch/owner fields are authority only after kernel broker binding.
 #[derive(Clone)]
