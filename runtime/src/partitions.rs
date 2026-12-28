@@ -32,7 +32,7 @@ pub use crate::{
 /// Partitions and the free areas between them.
 pub const PIECES: usize = 48;
 pub const LABEL_BYTES: usize = 40;
-/// What a FAT32 volume can be called: plain capitals.
+/// New FAT32 and NTFS volumes share a short ASCII name.
 pub const NAME_BYTES: usize = 11;
 pub const BLOCK_BYTES: u64 = 512;
 
@@ -228,6 +228,22 @@ impl Layout {
     }
 }
 
+/// Target for a quick format. Existing wire operations 3, 4 and 5 keep
+/// their FAT32 meaning. Older kernels reject the NTFS operations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileSystem {
+    Fat32,
+    Ntfs,
+}
+impl FileSystem {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Fat32 => "FAT32",
+            Self::Ntfs => "NTFS",
+        }
+    }
+}
+
 /// Every size is in blocks. `start` names a piece of the last `Layout`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Request<'a> {
@@ -235,19 +251,21 @@ pub enum Request<'a> {
     Look,
     /// Give up everything on the disk for an empty list of partitions.
     Clear,
-    /// Give up everything for one volume that every computer can use. The only
-    /// change to a stick.
+    /// Replace the contents of a stick with one new volume.
     Whole {
+        fs: FileSystem,
         name: &'a str,
     },
-    /// A FAT32 partition in a free area.
+    /// A new partition in a free area.
     Add {
+        fs: FileSystem,
         start: u64,
         blocks: u64,
         name: &'a str,
     },
-    /// An empty FAT32 volume in the place of what a partition holds.
+    /// An empty volume in the place of what a partition holds.
     Format {
+        fs: FileSystem,
         start: u64,
         name: &'a str,
     },
@@ -260,6 +278,15 @@ pub enum Request<'a> {
         blocks: u64,
     },
 }
+impl Request<'_> {
+    pub fn file_system(self) -> Option<FileSystem> {
+        match self {
+            Self::Whole { fs, .. } | Self::Add { fs, .. } | Self::Format { fs, .. } => Some(fs),
+            _ => None,
+        }
+    }
+}
+
 /// A `Request` as the system reads it: disk, revision, start, size, operation,
 /// the length of the name, the name, zeros.
 #[derive(Clone, Eq, PartialEq)]
@@ -273,13 +300,21 @@ impl Message {
         let (operation, start, blocks, name) = match request {
             Request::Look => (1, 0, 0, ""),
             Request::Clear => (2, 0, 0, ""),
-            Request::Whole { name } => (3, 0, 0, name),
+            Request::Whole { fs, name } => (if fs == FileSystem::Ntfs { 8 } else { 3 }, 0, 0, name),
             Request::Add {
+                fs,
                 start,
                 blocks,
                 name,
-            } => (4, start, blocks, name),
-            Request::Format { start, name } => (5, start, 0, name),
+            } => (
+                if fs == FileSystem::Ntfs { 9 } else { 4 },
+                start,
+                blocks,
+                name,
+            ),
+            Request::Format { fs, start, name } => {
+                (if fs == FileSystem::Ntfs { 10 } else { 5 }, start, 0, name)
+            }
             Request::Remove { start } => (6, start, 0, ""),
             Request::Resize { start, blocks } => (7, start, blocks, ""),
         };
@@ -310,21 +345,31 @@ impl Message {
     pub fn revision(&self) -> u64 {
         self.number(8)
     }
+    /// Operation identifier for diagnostics. Validate with request() before use.
+    pub fn operation(&self) -> u8 {
+        self.0[32]
+    }
     /// None for anything that `new` does not write.
     pub fn request(&self) -> Option<Request<'_>> {
         let (start, blocks) = (self.number(16), self.number(24));
         let name = self.0[34..].get(..usize::from(self.0[33]))?;
         let name = core::str::from_utf8(name).ok()?;
+        let fs = if matches!(self.0[32], 8..=10) {
+            FileSystem::Ntfs
+        } else {
+            FileSystem::Fat32
+        };
         let request = match self.0[32] {
             1 => Request::Look,
             2 => Request::Clear,
-            3 => Request::Whole { name },
-            4 => Request::Add {
+            3 | 8 => Request::Whole { fs, name },
+            4 | 9 => Request::Add {
+                fs,
                 start,
                 blocks,
                 name,
             },
-            5 => Request::Format { start, name },
+            5 | 10 => Request::Format { fs, start, name },
             6 => Request::Remove { start },
             7 => Request::Resize { start, blocks },
             _ => return None,
@@ -345,7 +390,7 @@ pub enum Outcome {
     Changed = 3,
     /// Somebody copies files to or from this disk.
     InUse = 4,
-    /// The name has a character that FAT32 does not take.
+    /// The name is not allowed for a new volume.
     BadName = 5,
     /// The size or the place does not fit.
     NoRoom = 6,
@@ -467,13 +512,36 @@ mod tests {
         for request in [
             Request::Look,
             Request::Clear,
-            Request::Whole { name },
+            Request::Whole {
+                fs: FileSystem::Fat32,
+                name,
+            },
             Request::Add {
+                fs: FileSystem::Fat32,
                 start,
                 blocks,
                 name,
             },
-            Request::Format { start, name },
+            Request::Format {
+                fs: FileSystem::Fat32,
+                start,
+                name,
+            },
+            Request::Whole {
+                fs: FileSystem::Ntfs,
+                name,
+            },
+            Request::Add {
+                fs: FileSystem::Ntfs,
+                start,
+                blocks,
+                name,
+            },
+            Request::Format {
+                fs: FileSystem::Ntfs,
+                start,
+                name,
+            },
             Request::Remove { start },
             Request::Resize { start, blocks },
         ] {
@@ -487,7 +555,43 @@ mod tests {
             }
         }
         let name = "A NAME TOO LONG";
-        assert!(Message::new(5, 6, Request::Whole { name }).is_none());
+        assert!(Message::new(
+            5,
+            6,
+            Request::Whole {
+                fs: FileSystem::Fat32,
+                name
+            }
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn old_format_operations_remain_fat32_and_unknown_targets_are_rejected() {
+        for (fs, codes) in [
+            (FileSystem::Fat32, [3, 4, 5]),
+            (FileSystem::Ntfs, [8, 9, 10]),
+        ] {
+            let name = "DATA";
+            let start = 2048;
+            let requests = [
+                Request::Whole { fs, name },
+                Request::Add {
+                    fs,
+                    start,
+                    blocks: 131072,
+                    name,
+                },
+                Request::Format { fs, start, name },
+            ];
+            for (request, code) in requests.into_iter().zip(codes) {
+                let message = Message::new(1, 2, request).unwrap();
+                assert_eq!(message.operation(), code);
+                let mut bytes = *message.bytes();
+                bytes[32] = 11;
+                assert_eq!(Message::from_bytes(bytes).request(), None);
+            }
+        }
     }
 
     #[test]

@@ -685,9 +685,14 @@ and has to be read again. After the yes the change goes on when the application 
 `cancel` ends making a partition smaller, with its old size and every file whole; nothing
 else can be stopped once it has begun.
 
-Offer only what the layout allows: nothing where `changeable` is false, which includes the
-disk of the system, and only sizes from `least` to `most`. New volumes are FAT32, and only
-a FAT32 volume can get another size. The content of a disk never reaches an application.
+Offer only what the layout allows. A disk with `changeable` false is read-only.
+`Whole`, `Add` and `Format` take `fs: FileSystem::Fat32` or `fs: FileSystem::Ntfs`.
+NTFS uses distinct wire operations (8, 9 and 10), so an older system cannot
+silently format it as FAT32. A quick format replaces metadata and may leave
+recoverable data. Both formats use a short ASCII name up to 11 bytes.
+OSAIKU can read NTFS. Writing files and resizing are available for FAT32 only.
+Choose a size from `least` to `most` so the new end falls on a whole MiB.
+The content of a disk never reaches an application.
 
 ## Notifications
 
