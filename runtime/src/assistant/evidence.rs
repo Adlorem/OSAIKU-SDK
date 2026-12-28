@@ -117,7 +117,8 @@ impl Evidence {
 
 pub const AUDIT_MAGIC: u64 = 0x314455414941534f;
 /// Numeric metadata only; no prompt hashes, paths, tokens or content buffers.
-/// Of a SUBJECT, `model` is the subject and `context` the time in milliseconds.
+/// Of a SUBJECT, `model` is `commands::Command::number` and `context` the time in
+/// milliseconds.
 #[derive(Clone, Copy)]
 pub struct Audit {
     pub packet: super::Packet,
