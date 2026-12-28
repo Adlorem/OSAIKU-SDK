@@ -603,9 +603,10 @@ is pulled, `Cross` for an exact place. Call it only when the answer changes. It 
 no permission, because it counts only over that picture and in the window that has the
 focus. While a button that was pressed on the picture is down, the shape stays.
 
-`chosen` names the set of pointers that the person has. `choose` changes it at once
-and for later sessions; that needs `DESKTOP_APPEARANCE_WRITE` (bit 2). Every set has
-every shape.
+`chosen` names the set of pointers that the person has and its size. `choose` changes
+both at once and for later sessions; that needs `DESKTOP_APPEARANCE_WRITE` (bit 2).
+Every set has every shape in 24, 32, 40, 48 and 64 pixels. `Size::Automatic` follows
+the height of the screen, and `Size::drawn` says which size that is.
 
 ## Programs for files
 
