@@ -179,6 +179,11 @@ impl Layout {
     pub fn changeable(&self) -> bool {
         self.0[25] != 0
     }
+    /// Whether every piece is here. Of a disk with more of them only the first
+    /// ones are, and nothing but the whole disk can be changed.
+    pub fn complete(&self) -> bool {
+        self.0[26] == 0
+    }
     pub fn pieces(&self) -> impl Iterator<Item = Piece<'_>> {
         self.0[Self::HEADER..]
             .chunks_exact(Self::ENTRY)
@@ -196,12 +201,14 @@ impl Layout {
                 })
             })
     }
-    /// For the system: `false` when there is no place for another piece.
+    /// For the system: `false` when there is no place for another piece. The
+    /// layout is not `complete` from then on.
     pub fn push(&mut self, piece: Piece<'_>) -> bool {
         let Some(entry) = self.0[Self::HEADER..]
             .chunks_exact_mut(Self::ENTRY)
             .find(|entry| entry[32] == 0)
         else {
+            self.0[26] = 1;
             return false;
         };
         for (at, value) in [
@@ -489,7 +496,9 @@ mod tests {
         for at in 1..=PIECES as u64 {
             assert!(layout.push(piece(at, "Zdjęcia")));
         }
+        assert!(layout.complete());
         assert!(!layout.push(piece(99, "")));
+        assert!(!layout.complete());
         assert_eq!(
             (layout.disk(), layout.revision(), layout.blocks()),
             (3, 9, 1 << 40)
