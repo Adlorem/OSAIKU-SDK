@@ -16,7 +16,8 @@ pub const ASK: u64 = 2;
 /// How the last request ended, see `Outcome`. Before that `WAIT`, with the
 /// finished part of the work in percent in its low byte.
 pub const OUTCOME: u64 = 3;
-/// Stop a change that is being made, as soon as the files allow it.
+/// Stop making a partition smaller, as soon as the files allow it. Any other
+/// change that has begun goes on to its end.
 pub const CANCEL: u64 = 4;
 pub const WAIT: u64 = 1 << 32;
 /// Copy the list of disks: a buffer and `Disks::BYTES`.

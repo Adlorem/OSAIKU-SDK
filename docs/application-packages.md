@@ -682,7 +682,8 @@ system that names the disk and what is going to be lost, and only the administra
 there starts the work, so do not add a confirmation of your own. A request belongs to the
 `revision` of the layout it was made from; `Changed` means that the disk is different now
 and has to be read again. After the yes the change goes on when the application closes.
-`cancel` stops a change of the size with every file in place.
+`cancel` ends making a partition smaller, with its old size and every file whole; nothing
+else can be stopped once it has begun.
 
 Offer only what the layout allows: nothing where `changeable` is false, which includes the
 disk of the system, and only sizes from `least` to `most`. New volumes are FAT32, and only
