@@ -676,6 +676,42 @@ pages with different numbers do not fit together. Answer from memory, within a
 second; after five the question is given up. An answer changes nothing in the
 window, and it must not contain what the person would not expect an agent to read.
 
+## Partitions of disks
+
+`osaiku_runtime::partitions` lists the disks, reads how one is divided and asks for a
+change: an empty table, a new partition, a new volume in its place, another size, a removal.
+All calls require the approved `DISKS_WRITE` permission (bit 18). A signed-in local
+user can inspect layouts. Older kernels may require an administrator even for that.
+The kernel checks the active administrator session separately for each change and
+for cancellation. A denied change returns `PERMISSION_DENIED` and the system
+reports it independently of the client. A successful read never grants a write.
+
+```rust
+use osaiku_runtime::partitions::{self, Message, Request};
+let look = Message::new(disk, 0, Request::Look).unwrap();
+partitions::ask(&look)?;
+// Poll `outcome` until it is `Done`, then `read` the `Layout`.
+let change = Message::new(disk, layout.revision(), Request::Remove { start }).unwrap();
+partitions::ask(&change)?;
+```
+
+One request exists at a time. `Look` asks nobody. Everything else opens a page of the
+system that names the disk and what is going to be lost, and only the administrator's yes
+there starts the work, so do not add a confirmation of your own. A request belongs to the
+`revision` of the layout it was made from; `Changed` means that the disk is different now
+and has to be read again. After the yes the change goes on when the application closes.
+`cancel` ends making a partition smaller, with its old size and every file whole; nothing
+else can be stopped once it has begun.
+
+Offer only what the layout allows. A disk with `changeable` false is read-only.
+`Whole`, `Add` and `Format` take `fs: FileSystem::Fat32` or `fs: FileSystem::Ntfs`.
+NTFS uses distinct wire operations (8, 9 and 10), so an older system cannot
+silently format it as FAT32. A quick format replaces metadata and may leave
+recoverable data. Both formats use a short ASCII name up to 11 bytes.
+OSAIKU can read NTFS. Writing files and resizing are available for FAT32 only.
+Choose a size from `least` to `most` so the new end falls on a whole MiB.
+The content of a disk never reaches an application.
+
 ## Notifications
 
 An application can tell the person something while they look at something else: work that

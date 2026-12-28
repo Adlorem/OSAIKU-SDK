@@ -47,6 +47,7 @@ pub mod network;
 pub mod note;
 pub mod notifications;
 pub mod packages;
+pub mod partitions;
 pub mod reply_slot;
 pub mod threads;
 pub mod wifi;

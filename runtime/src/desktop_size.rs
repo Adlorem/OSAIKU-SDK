@@ -6,7 +6,7 @@
 //! The sizes come from the screen's own proportions, so every screen has some
 //! and no list of screens is needed. A person chooses one; it is saved with
 //! their other settings.
-pub const SYSCALL: u64 = 438;
+pub const SYSCALL: u64 = 439;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Size {
