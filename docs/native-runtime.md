@@ -312,8 +312,8 @@ with an error and leaves nothing behind. `bytes()` and `bytes_mut()` give the
 whole mapping, rounded up to whole pages.
 
 Use `image_buffer::ImageBuffer` for encoded pictures, decoder scratch space and
-pixel planes. `new(len)` accepts 1 through `ImageBuffer::MAX_BYTES` (256 MiB)
-and returns `None` if allocation fails. `bytes()`, `words()` and `pixels()`
+pixel planes. `new(len)` accepts 1 through `ImageBuffer::MAX_BYTES` (2 GiB)
+and returns `None` if allocation fails or the budget is spent. `bytes()`, `words()` and `pixels()`
 borrow the same storage as bytes, whole native-endian u16s and whole u32s.
 Each view has a mutable counterpart. `truncate(len)` shortens every view
 without copying. No view includes page padding.
