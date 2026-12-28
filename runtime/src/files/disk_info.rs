@@ -6,7 +6,7 @@ pub const CATEGORIES: usize = crate::report::metadata::CATEGORIES;
 const SPACE_TAG: &[u8; 8] = b"OSASPC01";
 const HEALTH_TAG: &[u8; 8] = b"OSANVM01";
 const DISK_TAG: &[u8; 8] = b"OSADSK02";
-const ENTRY_BYTES: usize = 22 + NAME_BYTES;
+pub(crate) const ENTRY_BYTES: usize = 22 + NAME_BYTES;
 pub const PAGE_ENTRIES: usize = (super::CONTENT_BYTES - DISK_TAG.len()) / ENTRY_BYTES;
 pub const MAX_DISKS: usize = 17;
 /// A disk's name: 40 characters in both the NVMe and the ATA identification.
@@ -65,13 +65,9 @@ impl Disk {
     }
     /// The name without its padding, and only when it is plain text.
     pub fn name(&self) -> Option<&str> {
-        let end = self.name.iter().rposition(|b| !matches!(b, 0 | b' '))? + 1;
-        let start = self.name.iter().position(|b| *b != b' ')?;
-        core::str::from_utf8(self.name.get(start..end)?)
-            .ok()
-            .filter(|s| s.bytes().all(|b| (32..127).contains(&b)))
+        plain(&self.name)
     }
-    fn encode(&self, b: &mut [u8]) {
+    pub(crate) fn encode(&self, b: &mut [u8]) {
         b[..8].copy_from_slice(&self.id.to_le_bytes());
         b[8..16].copy_from_slice(&self.capacity.to_le_bytes());
         b[16..20].copy_from_slice(&self.bus.to_le_bytes());
@@ -79,7 +75,7 @@ impl Disk {
         b[21] = self.flags;
         b[22..].copy_from_slice(&self.name);
     }
-    fn decode(b: &[u8]) -> Option<Self> {
+    pub(crate) fn decode(b: &[u8]) -> Option<Self> {
         let disk = Self {
             id: u64::from_le_bytes(b[..8].try_into().unwrap()),
             capacity: u64::from_le_bytes(b[8..16].try_into().unwrap()),
@@ -94,6 +90,15 @@ impl Disk {
             && disk.flags & !flag::ALL == 0)
             .then_some(disk)
     }
+}
+
+/// The text in a padded name.
+pub(crate) fn plain(name: &[u8]) -> Option<&str> {
+    let end = name.iter().rposition(|b| !matches!(b, 0 | b' '))? + 1;
+    let start = name.iter().position(|b| *b != b' ')?;
+    core::str::from_utf8(name.get(start..end)?)
+        .ok()
+        .filter(|s| s.bytes().all(|b| (32..127).contains(&b)))
 }
 
 /// A page of one inventory generation. Even the empty inventory carries a

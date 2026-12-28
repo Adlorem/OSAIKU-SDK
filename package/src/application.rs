@@ -91,6 +91,11 @@ pub mod permission {
     /// Read the notifications of every application, delete them and carry out
     /// what they offer, see `notifications` in the runtime.
     pub const NOTIFICATIONS_READ: u64 = 131072;
+    /// Read how disks are divided and ask for changes: format a disk or a
+    /// partition, add, remove and resize one, see `partitions` in the runtime.
+    /// Local users can inspect layouts. Changes require an administrator and
+    /// system confirmation. The system disk itself stays as it is.
+    pub const DISKS_WRITE: u64 = 262144;
     pub const KNOWN: u64 = SELECTED_FILE_READ
         | SELECTED_FILE_WRITE
         | DESKTOP_APPEARANCE_WRITE
@@ -108,7 +113,8 @@ pub mod permission {
         | AGENT_CHANGES
         | LONG_CONNECTIONS
         | NOTIFICATIONS
-        | NOTIFICATIONS_READ;
+        | NOTIFICATIONS_READ
+        | DISKS_WRITE;
 }
 
 #[derive(Clone, Copy, Debug)]
