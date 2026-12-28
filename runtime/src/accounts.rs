@@ -216,6 +216,8 @@ pub enum Outcome {
     NotPossible = 7,
     /// Nothing was saved.
     Failed = 8,
+    /// The disk is encrypted, and no other administrator has a recovery code.
+    LastCode = 9,
 }
 impl Outcome {
     pub fn from_wire(value: u64) -> Option<Self> {
@@ -229,6 +231,7 @@ impl Outcome {
             Self::Unknown,
             Self::NotPossible,
             Self::Failed,
+            Self::LastCode,
         ]
         .into_iter()
         .find(|outcome| *outcome as u64 == value)
