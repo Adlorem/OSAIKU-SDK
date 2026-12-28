@@ -93,8 +93,8 @@ pub mod permission {
     pub const NOTIFICATIONS_READ: u64 = 131072;
     /// Read how disks are divided and ask for changes: format a disk or a
     /// partition, add, remove and resize one, see `partitions` in the runtime.
-    /// It works only in the session of an administrator, whom the system asks
-    /// before every change. The disk of the system itself stays as it is.
+    /// Local users can inspect layouts. Changes require an administrator and
+    /// system confirmation. The system disk itself stays as it is.
     pub const DISKS_WRITE: u64 = 262144;
     pub const KNOWN: u64 = SELECTED_FILE_READ
         | SELECTED_FILE_WRITE

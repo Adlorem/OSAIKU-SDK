@@ -665,8 +665,11 @@ window, and it must not contain what the person would not expect an agent to rea
 
 `osaiku_runtime::partitions` lists the disks, reads how one is divided and asks for a
 change: an empty table, a new partition, a new volume in its place, another size, a removal.
-It needs `DISKS_WRITE` (bit 18), which the person sees at the installation, and the
-session of an administrator; every other caller gets PERMISSION_DENIED.
+All calls require the approved `DISKS_WRITE` permission (bit 18). A signed-in local
+user can inspect layouts. Older kernels may require an administrator even for that.
+The kernel checks the active administrator session separately for each change and
+for cancellation. A denied change returns `PERMISSION_DENIED` and the system
+reports it independently of the client. A successful read never grants a write.
 
 ```rust
 use osaiku_runtime::partitions::{self, Message, Request};

@@ -1,7 +1,7 @@
 //! The partitions of a disk that is not the system's, and changes to them.
 //!
-//! Every call needs `permission::DISKS_WRITE` and the open session of an
-//! administrator. An application only asks. The system reads the disk, says on
+//! Every call needs `permission::DISKS_WRITE`. Signed-in local users can inspect
+//! layouts. Changes need an unlocked administrator session. The system says on
 //! a page of its own what is going to be lost, and writes after the person has
 //! agreed there. No content of a disk ever reaches an application.
 
@@ -436,8 +436,8 @@ mod calls {
             error => Err(error),
         }
     }
-    /// PERMISSION_DENIED unless an administrator uses the computer. Any other
-    /// error says that the disks are busy: what was read before still holds.
+    /// PERMISSION_DENIED when inspection is unavailable. Older kernels also
+    /// require an administrator to inspect disks. A list never grants a write.
     pub fn list(disks: &mut Disks) -> Result<(), isize> {
         call(LIST, disks.0.as_mut_ptr() as u64, Disks::BYTES)
     }
