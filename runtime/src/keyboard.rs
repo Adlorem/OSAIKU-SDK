@@ -380,27 +380,6 @@ impl<'a> Library<'a> {
     }
 }
 
-/// The order of two names of layouts: that of the Polish alphabet, which keeps
-/// the English one.
-pub fn by_name(a: &str, b: &str) -> core::cmp::Ordering {
-    a.chars().map(rank).cmp(b.chars().map(rank))
-}
-fn rank(c: char) -> (char, char) {
-    let c = c.to_lowercase().next().unwrap_or(c);
-    let base = match c {
-        'ą' => 'a',
-        'ć' => 'c',
-        'ę' => 'e',
-        'ł' => 'l',
-        'ń' => 'n',
-        'ó' => 'o',
-        'ś' => 's',
-        'ź' | 'ż' => 'z',
-        other => other,
-    };
-    (base, c)
-}
-
 /// Copy a layout of the list to a buffer: its number or `IN_USE`, the buffer and
 /// its length. The answer is the length of the file, with `INSTALLED` for one that
 /// an administrator installed. With `IN_USE` it has `MANAGES` in the session of an

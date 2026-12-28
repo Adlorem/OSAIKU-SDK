@@ -297,7 +297,8 @@ impl Host {
                 };
             }
             if let Some(focus) = interaction.focus {
-                n.state = (n.state & !state::FOCUSED) | if focus { state::FOCUSED } else { 0 };
+                n.state = (n.state & !(state::FOCUSED | state::FOCUS_RING))
+                    | if focus { state::FOCUSED } else { 0 };
             }
         }
         next.document.text.copy_from_slice(&self.text);

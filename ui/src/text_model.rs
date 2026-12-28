@@ -131,7 +131,7 @@ pub fn matches_scrolled(
                 expected.state = (expected.state & !flag) | if value { flag } else { 0 };
             }
         }
-        expected.state |= actual.state & crate::state::FOCUSED;
+        expected.state |= actual.state & (crate::state::FOCUSED | crate::state::FOCUS_RING);
         if scroll.0 != 0 && expected.id == scroll.0 {
             expected.scroll_y = scroll.1;
         } else if expected.style.overflow == 2 || expected.narrow.overflow == 2 {

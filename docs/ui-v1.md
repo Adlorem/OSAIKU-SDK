@@ -159,8 +159,8 @@ traversal skips it.
 default) over a pill track seven tenths as thick: at the left end in the
 `muted` colour on the `track` token while off, at the right end in the
 element's `color` (the theme `accent` by default) on a translucent tint of it
-while on, i.e. while the node is selected. Disabled switches are faded and a
-focused one has an accent ring. With an `action` a press or Enter sends
+while on, i.e. while the node is selected. Disabled switches are faded, and one
+that the keyboard reached has an accent ring. With an `action` a press or Enter sends
 `ACTIVATE`, as for a button, and the application answers with the new
 `bind:selected`. Without an action it only shows a state: inside a menu entry
 (`ui-list-item` with the action) a press on the switch activates the entry.
@@ -516,7 +516,15 @@ the resolved text color; it follows the element's corner radius. Light text, as
 on a button filled with the accent, would make a light line: on a light ground
 around the element the line is dark instead. `outline: none` omits it (`auto`
 restores it); an element without the ring should show focus through its own
-`:focus` rule, for example a background. All supported
+`:focus` rule, for example a background.
+
+Only the keyboard draws the ring, in every window alike: Tab brings it, Enter on
+the same element leaves it, and a press of the pointer takes it away, so a
+pressed button, column heading or tab has none. A text field keeps its ring with
+any focus, because it tells where typing goes. The runtime follows the events it
+hands out (`osaiku_ui::focus`), and `Document::set_focus` writes
+`state::FOCUS_RING` beside `state::FOCUSED`; an application does nothing for it.
+The `:focus` selector matches either way. All supported
 properties may appear in state rules; state-dependent size/font/overflow/border
 changes also affect layout, hit testing and semantic bounds. Arbitrary template
 replacement, per-corner radii, configurable outline geometry and hover/pressed
@@ -815,6 +823,15 @@ is the reference: 32px buttons with 14px centered text, 8px radius and 1px borde
 12px card/panel corners, 16px padding; 36px table rows; 8px value bars.
 The common classes include `tab`, `card`, `panel`, `caption`, `table-head`,
 `toolbar`, `list-row`, `muted`, `danger`, `warning` and `secondary`.
+
+A `column-heading` is a button without a box that orders a list by its column.
+The application keeps the order, because only it has the whole list. Compare
+names with `osaiku_runtime::order::names` and end the heading of the chosen
+column with `order::arrow`. Leave room for the arrow, 14 px, in its width:
+
+```html
+<button class="column-heading" id="sort-name" action="sort-name" bind:text="name-heading"></button>
+```
 
 `chip` is a filled pill as wide as its words: something granted, a state, a
 count. It is 32 px tall with 16 px text in the accent; `chip-small` is 24 px

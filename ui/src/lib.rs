@@ -15,6 +15,7 @@ pub mod context;
 pub mod curve_editor;
 pub mod decoration;
 pub mod editing;
+pub mod focus;
 pub mod font;
 pub mod font_atlas;
 pub mod image;
@@ -244,7 +245,9 @@ pub mod state {
     pub const DRAG_POINTER: u8 = 32;
     /// Take the keys no other control wants, and pointer modifiers.
     pub const KEY_INPUT: u8 = 64;
-    pub const ALL: u8 = 15 | TRACK_POINTER | DRAG_POINTER | KEY_INPUT;
+    /// The keyboard brought the focus here, so its ring is drawn; see
+    /// [`crate::focus`]. Never without [`FOCUSED`].
+    pub const FOCUS_RING: u8 = 128;
 }
 
 /// Percent widths are encoded as negative percentages; i16::MAX is auto and
@@ -605,7 +608,7 @@ impl Document {
             if n.id == 0
                 || self.nodes[..i].iter().any(|p| p.id == n.id)
                 || !n.role.matches(n.kind)
-                || n.state & !state::ALL != 0
+                || n.state & (state::FOCUSED | state::FOCUS_RING) == state::FOCUS_RING
                 || (n.state & (state::TRACK_POINTER | state::DRAG_POINTER | state::KEY_INPUT) != 0
                     && (n.kind != Kind::Icon || n.action == 0))
                 || (n.state & state::DRAG_POINTER != 0 && n.text_len == 0)
@@ -761,7 +764,7 @@ impl Document {
     /// Malformed parent paths are bounded and cannot publish focus.
     pub fn set_focus(&mut self, id: u32) -> bool {
         for node in &mut self.nodes {
-            node.state &= !state::FOCUSED;
+            node.state &= !(state::FOCUSED | state::FOCUS_RING);
         }
         let len = usize::from(self.len);
         if len == 0 || len > MAX_NODES || id == 0 {
@@ -784,6 +787,9 @@ impl Document {
                     return false;
                 }
                 self.nodes[index].state |= state::FOCUSED;
+                if focus::by_keyboard() {
+                    self.nodes[index].state |= state::FOCUS_RING;
+                }
                 return true;
             }
             let parent = usize::from(node.parent);

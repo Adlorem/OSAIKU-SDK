@@ -11,6 +11,7 @@ pub const BIND_COPY: u64 = 3;
 pub const CANCEL: u64 = 16;
 pub const DEVICES: u64 = 4;
 pub const SELECT_USB: u64 = 17;
+/// The part of the list the window needs, as a `Part`.
 pub const VIEWPORT: u64 = 18;
 pub const REPLACE: u64 = 49;
 pub const KEEP_BOTH: u64 = 50;
@@ -30,6 +31,25 @@ pub const ALLOW_WRITING: u64 = 64;
 pub const USB_PORTS: u64 = 32;
 pub const MAX_VOLUMES: usize = 16;
 pub const PORTS: u64 = USB_PORTS + MAX_VOLUMES as u64;
+
+/// Which rows a window needs, and in which order the folder stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub first: u64,
+    pub order: crate::order::Files,
+}
+impl Part {
+    const ORDER: u32 = 32;
+    pub fn word(self) -> u64 {
+        self.first.min(u64::from(u32::MAX)) | self.order.word() << Self::ORDER
+    }
+    pub fn from_word(word: u64) -> Option<Self> {
+        Some(Self {
+            first: word & u64::from(u32::MAX),
+            order: crate::order::Files::from_word(word >> Self::ORDER)?,
+        })
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

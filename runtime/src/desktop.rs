@@ -180,13 +180,18 @@ pub fn file_browser_picker(
         picker as *mut _ as u64,
     ) as isize
 }
-pub fn file_browser_viewport(window: u64, generation: u64, first: u64, hash: u64) -> isize {
+pub fn file_browser_viewport(
+    window: u64,
+    generation: u64,
+    part: crate::file_browser::Part,
+    hash: u64,
+) -> isize {
     syscall5(
         crate::file_browser::SYSCALL,
         crate::file_browser::VIEWPORT,
         window,
         generation,
-        first,
+        part.word(),
         hash,
     ) as isize
 }
