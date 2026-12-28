@@ -1,10 +1,12 @@
 //! Bounded conversation transport. Routing authority comes from the live window
 //! and kernel endpoint, never from these bytes or a model-supplied function name.
+pub mod commands;
 pub mod connection;
 pub mod evidence;
 pub mod execution;
 pub mod facts;
 pub mod failure;
+pub mod open;
 pub mod settings;
 pub mod subjects;
 /// V2: CANCEL acceptance is separate from the terminal result and preserves text.
@@ -63,8 +65,10 @@ pub mod op {
     /// One output credit, deferred until data or a terminal state is available.
     pub const OBSERVE: u64 = 10;
     pub const INPUT_CONFIGURED: u64 = 11;
-    /// The text of a question for the small model, in parts. The last part is
-    /// answered with the number of a `subjects::Subject`.
+    /// The text of a question for the small model, in parts; the session says
+    /// what is `commands::Wanted`. The last part is answered with the beginning
+    /// of the answer and its whole length. Requests without a payload get the
+    /// rest of it, from their offset.
     pub const SUBJECT: u64 = 12;
 }
 #[repr(u64)]
@@ -188,6 +192,16 @@ impl Packet {
             && self.window == request.window
             && self.incarnation == request.incarnation
             && self.offset == request.offset
+    }
+    /// The answer that this reply begins or continues has so many bytes.
+    pub fn with_length(self, bytes: usize) -> Self {
+        Self {
+            value: self.value | (bytes as u64) << 16,
+            ..self
+        }
+    }
+    pub fn length(self) -> usize {
+        (self.value >> 16) as usize
     }
     pub fn expires(self) -> Option<u64> {
         let t = self.value >> 16;

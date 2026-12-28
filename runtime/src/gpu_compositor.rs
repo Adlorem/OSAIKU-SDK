@@ -1,8 +1,8 @@
 //! Process-local composition input. Pointer fields are copied/sealed by the
 //! client and are absent from the public renderer wire representation.
 pub use osaiku_gpu_protocol::compositor::{
-    ENABLE_NV12_LAYERS, MOTION_CAPABILITY, MOVING_WINDOW, NV12_LAYER_CAPABILITY, REPUBLISH_WINDOW,
-    SLIDE_CAPABILITY, SLIDING_WINDOW,
+    DESKTOP_SIZE, ENABLE_NV12_LAYERS, MOTION_CAPABILITY, MOVING_WINDOW, NV12_LAYER_CAPABILITY,
+    REPUBLISH_WINDOW, SCALE_CAPABILITY, SLIDE_CAPABILITY, SLIDING_WINDOW,
 };
 #[derive(Clone, Copy)]
 #[repr(C)]

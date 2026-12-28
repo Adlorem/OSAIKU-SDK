@@ -61,6 +61,16 @@ pub const SLIDING_WINDOW: u32 = 27;
 /// Returned in result[1] of a successful initialization by a renderer that
 /// draws [`SLIDING_WINDOW`].
 pub const SLIDE_CAPABILITY: u64 = 0x534c_4944;
+/// From here on the desktop is `width` by `height` pixels, no larger than the
+/// display, and every rectangle of the later commands lies in it. The finished
+/// desktop fills the display, whatever its size: enlarged in a whole number of
+/// times its pixels repeat, otherwise they are blended. The next scene begins
+/// with a background for all of the desktop. Textures of windows stay. Only for
+/// a renderer that answered with [`SCALE_CAPABILITY`].
+pub const DESKTOP_SIZE: u32 = 28;
+/// Returned in result[0] of a successful initialization by a renderer that
+/// knows [`DESKTOP_SIZE`]. Without it the desktop is as large as the display.
+pub const SCALE_CAPABILITY: u64 = 0x5343_414c;
 /// Op 14 consumed the request but could not materialize this layered publication.
 /// No new revision was imported. Ask the same producer for a fresh window.
 pub const REPUBLISH_WINDOW: [u64; 4] = [0, 0, u64::MAX, 0];
@@ -154,6 +164,17 @@ impl Command {
                     op: ENABLE_NV12_LAYERS,
                     ..Self::EMPTY
                 })
+            }
+            DESKTOP_SIZE => {
+                (1..=viewport.0).contains(&self.width)
+                    && (1..=viewport.1).contains(&self.height)
+                    && self
+                        == (Self {
+                            op: DESKTOP_SIZE,
+                            width: self.width,
+                            height: self.height,
+                            ..Self::EMPTY
+                        })
             }
             6 => rectangle(self.rect) && self.args[0] <= 1 && self.args[1..] == [0; 3],
             7 => {

@@ -167,8 +167,9 @@ impl<C: Transport, U: upload::Transport, W: Wait> Client<C, U, W> {
                 ..Wire::EMPTY
             };
             // Validate geometry before allocating or reading the client span.
-            if c.width != i.width
-                || c.height != i.height
+            // A desktop can be smaller than the display (`DESKTOP_SIZE`).
+            if c.width > i.width
+                || c.height > i.height
                 || u64::from(r[0]) + u64::from(r[2]) > u64::from(c.width)
                 || u64::from(r[1]) + u64::from(r[3]) > u64::from(c.height)
             {

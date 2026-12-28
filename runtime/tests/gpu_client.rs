@@ -827,7 +827,13 @@ fn ordinary_painter_client_cannot_submit_display_commands() {
 #[test]
 fn retained_background_damage_sends_one_packed_tile_and_checks_its_bounds() {
     use osaiku_runtime::gpu_compositor::Command as C;
-    for invalid in [false, true] {
+    // A desktop can be smaller than the display, and never larger.
+    for (width, height, invalid) in [
+        (640, 480, false),
+        (640, 480, true),
+        (600, 450, false),
+        (641, 480, true),
+    ] {
         let (mut c, s) = client();
         s.borrow_mut().owner = (2 << 32) | 8;
         unsafe {
@@ -843,8 +849,8 @@ fn retained_background_damage_sends_one_packed_tile_and_checks_its_bounds() {
         let mut tile = C {
             op: 24,
             slot: 9,
-            width: 640,
-            height: 480,
+            width,
+            height,
             rect: [if invalid { 639 } else { 100 }, 420, 72, 24],
             data: bytes.as_ptr(),
             len: bytes.len(),
