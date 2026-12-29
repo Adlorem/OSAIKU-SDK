@@ -163,8 +163,20 @@ mod system {
         call(op::WRITE, text.as_ptr() as u64, text.len()).map(|_| ())
     }
 }
+/// The boot programs share this crate; they have no clipboard and no `std`.
+#[cfg(target_os = "uefi")]
+mod system {
+    use super::SYSCALL_ERR_INVALID_STATE;
+
+    pub fn read(_: &mut [u8]) -> Result<usize, isize> {
+        Err(SYSCALL_ERR_INVALID_STATE)
+    }
+    pub fn write(_: &str) -> Result<(), isize> {
+        Err(SYSCALL_ERR_INVALID_STATE)
+    }
+}
 /// For the tests of a program: one clipboard in each thread, open at any time.
-#[cfg(not(target_os = "none"))]
+#[cfg(not(any(target_os = "none", target_os = "uefi")))]
 mod system {
     extern crate std;
     use std::{cell::RefCell, string::String, thread_local};
