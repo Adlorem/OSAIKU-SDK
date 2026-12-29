@@ -611,7 +611,7 @@ tracking are **not implemented**.
 | `align-items` | `flex-start`/`start`, `center`, `flex-end`/`end`, `stretch` | Children of a flex row; `stretch` fills auto-height children |
 | `fill-opacity` | `0`–`1` (three decimals) or `N%` | Area under each `ui-chart` series, in the series color |
 | `outline` | `none`, `auto` | Focus indicator; `none` omits it (wire major 10) |
-| `background-image` | `none`, `theme(black)`, `theme(lake)`, `theme(waves)`, `theme(paper)` | A shared background preset over the background color, in the box shape (wire major 11) |
+| `background-image` | `none`, `theme(black)`, `theme(lake)`, `theme(waves)`, `theme(paper)`, `theme(tree)`, `theme(hexagons)` | A shared background preset over the background color, in the box shape (wire major 11) |
 
 The radius is clamped to half the shorter side, so a large radius makes a pill
 or, on a square box, a circle (status dots, count badges). Borders are part of

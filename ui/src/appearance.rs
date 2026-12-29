@@ -195,7 +195,7 @@ pub struct Background {
     pub photo: bool,
 }
 
-pub const BACKGROUNDS: [Background; 4] = [
+pub const BACKGROUNDS: [Background; 6] = [
     // Czarne: what the dark theme comes with, and the desktop until the saved
     // look has been read from the disk.
     Background {
@@ -226,6 +226,20 @@ pub const BACKGROUNDS: [Background; 4] = [
         bottom: PAPER,
         photo: false,
     },
+    // Drzewo: a lone tree on a misty lake, almost white.
+    Background {
+        name: "tree",
+        top: 0xf6eeea,
+        bottom: 0xd5ccc5,
+        photo: true,
+    },
+    // Sześciokąty: navy prisms of various heights.
+    Background {
+        name: "hexagons",
+        top: 0x29343e,
+        bottom: 0x29343e,
+        photo: true,
+    },
 ];
 /// The plain light desktop: a step darker than a window, so that one stands out.
 const PAPER: u32 = 0xe9e2d9;
@@ -237,6 +251,8 @@ pub fn photo(preset: usize) -> Option<&'static [u8]> {
     match BACKGROUNDS.get(preset)?.name {
         "lake" => Some(include_bytes!("../wallpapers/jezioro.jpg")),
         "waves" => Some(include_bytes!("../wallpapers/fale.jpg")),
+        "tree" => Some(include_bytes!("../wallpapers/drzewo.jpg")),
+        "hexagons" => Some(include_bytes!("../wallpapers/szesciokaty.jpg")),
         _ => None,
     }
 }
