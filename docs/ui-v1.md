@@ -303,6 +303,25 @@ Ctrl+- and Ctrl+0 `zoom-in`/`zoom-out`/`zoom-reset`), beside the existing
 Ctrl+S `save`, Ctrl+Shift+S `save-as` and Ctrl+O `open`. Ctrl+A is
 `edit::SELECT_ALL`; Ctrl+Shift with the arrows still resizes the window.
 
+#### Clipboard
+
+Ctrl+C, Ctrl+X and Ctrl+V are the commands `copy`, `cut` and `paste`; Ctrl+Insert,
+Shift+Delete and Shift+Insert do the same. The text that is being written comes
+first: a focused `ui-text-area` receives them as `EDIT` (`edit::COPY`, `CUT`,
+`PASTE`) and a focused `ui-text-input` as `FIELD`. Otherwise they press the control
+or menu item with that action, like any command.
+
+The system keeps one text of at most `clipboard::MAX_BYTES` for all programs. A
+program reads or replaces it only as the answer to such an event, or to a press on a
+control with one of these actions (`Event::clipboard`), once for each press and within
+five seconds. Anything else is refused. Nobody reads it on the login page, and it is
+gone after logout.
+
+A program with a hosted window names the text of its field in
+`WindowApplication::field` and handles `TEXT` and `ERASE` as before: the runtime copies,
+pastes and cuts. Other programs call `osaiku_runtime::clipboard::field`. For a text
+area use `clipboard::read_lines` and `clipboard::write` with its own selection.
+
 A step of the mouse wheel over the focused window presses the control whose
 action is `wheel-up` (away from the person) or `wheel-down`, by the same rule and
 wherever in the window the pointer is; the application gets an ordinary

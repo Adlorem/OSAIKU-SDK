@@ -631,9 +631,7 @@ fn control_key(
                     crate::Kind::TextInput | crate::Kind::TextArea
                 )
             });
-            if let (Some(index), Some(key)) =
-                (typing, crate::text_area::edit::clipboard(action))
-            {
+            if let (Some(index), Some(key)) = (typing, crate::text_area::edit::clipboard(action)) {
                 event.element = view.nodes[index].id;
                 event.kind = if view.nodes[index].kind == crate::Kind::TextArea {
                     EDIT
@@ -1332,9 +1330,8 @@ impl Event {
                 && focused
                 && crate::text_area::edit::valid(self.value) => {}
             FIELD
-                if node.kind == crate::Kind::TextInput
-                    && focused
-                    && self.clipboard().is_some() => {}
+                if node.kind == crate::Kind::TextInput && focused && self.clipboard().is_some() => {
+            }
             VALUE
                 if node.kind == crate::Kind::TextArea
                     && node.action != 0
