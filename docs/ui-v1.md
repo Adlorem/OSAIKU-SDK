@@ -230,6 +230,18 @@ and fills a `Frame`; keep the frame of each submitted revision and map `CARET`
 and `SELECT` offsets with `Frame::source`. `text_area::motion` moves a caret
 for an `EDIT` value (words, lines with a remembered pixel column, pages).
 
+A focused area also hears how the person leaves it: `edit::ESCAPE` for Escape
+while no menu is open, and `edit::AWAY` for a press where nothing takes it. A
+press on a control gives only the event of that control. An editor that stays
+open ignores both.
+
+For a text of one line, such as a name or an address, keep the bytes and a
+`Selection`, and pass each event to `osaiku_runtime::text_line::edit`. It types,
+erases, moves, selects and uses the clipboard, and answers `None` for what the
+program decides: Enter, Tab, Escape and a press elsewhere.
+`text_area::line_left` says from which byte to show it, so that the caret stays
+in sight; `CARET` and `SELECT` offsets count from there.
+
 For word wrapping, pass `Options { wrap: true, longest: 0 }` to
 `text_area::compose_with`. `Frame::numbers` labels only the first visual row
 of each source line. For unwrapped text, supply the longest line's column count

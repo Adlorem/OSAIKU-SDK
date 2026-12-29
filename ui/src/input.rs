@@ -1,5 +1,5 @@
 //! Bounded owner event queue. Admission never grants input authority.
-use crate::{layout::Rect, Action, Document, Error, Identity};
+use crate::{layout::Rect, text_area::edit, Action, Document, Error, Identity};
 pub const CAPACITY: usize = 16;
 
 pub const ACTIVATE: u32 = 1;
@@ -334,6 +334,9 @@ impl Pointer {
             if menu {
                 return event;
             }
+            if event.is_none() {
+                return written(view, target, edit::AWAY);
+            }
             if let Some(e) = event.filter(|e| matches!(e.kind, VALUE | CARET)) {
                 self.slider = Some(SliderCapture {
                     target,
@@ -545,7 +548,24 @@ pub fn key_event(
     target: Identity,
     key: Key,
 ) -> Option<Event> {
-    control_key(view, scene, target, key).or_else(|| surface_key(view, scene.layout(), target, key))
+    control_key(view, scene, target, key)
+        .or_else(|| surface_key(view, scene.layout(), target, key))
+        .or_else(|| matches!(key, Key::Cancel).then(|| written(view, target, edit::ESCAPE))?)
+}
+/// `key` for the text area that is being written in.
+fn written(view: &Document, target: Identity, key: i32) -> Option<Event> {
+    let area = view.nodes[..view.len as usize]
+        .iter()
+        .find(|n| n.kind == crate::Kind::TextArea && n.state & crate::state::FOCUSED != 0)?;
+    let event = Event {
+        target,
+        element: area.id,
+        kind: EDIT,
+        value: key,
+        action: 0,
+    };
+    event.validate(target, view).ok()?;
+    Some(event)
 }
 /// The one visible image with key-input takes what the controls left over.
 /// An open menu or dialog keeps the whole keyboard, a text field its typing.
@@ -674,7 +694,7 @@ fn control_key(
             if action == 0 {
                 return None;
             }
-            if let (Some(index), Some(key)) = (typing, crate::text_area::edit::clipboard(action)) {
+            if let (Some(index), Some(key)) = (typing, edit::clipboard(action)) {
                 event.element = view.nodes[index].id;
                 event.kind = if view.nodes[index].kind == crate::Kind::TextArea {
                     EDIT
@@ -704,7 +724,6 @@ fn control_key(
                     event.validate(target, view).ok()?;
                     return Some(event);
                 }
-                use crate::text_area::edit;
                 if modal.is_none() {
                     let action = match value {
                         edit::SELECT_ALL => crate::symbol("select-all"),
@@ -731,7 +750,6 @@ fn control_key(
         Key::Activate | Key::Next | Key::PageUp | Key::PageDown
             if focused.is_some_and(|i| view.nodes[i].kind == crate::Kind::TextArea) =>
         {
-            use crate::text_area::edit;
             event.element = view.nodes[focused?].id;
             event.kind = EDIT;
             event.value = match key {
@@ -1228,7 +1246,6 @@ impl Event {
     /// here, with a key or on a control. It lets the program of the window use
     /// the clipboard once.
     pub fn clipboard(self) -> Option<i32> {
-        use crate::text_area::edit;
         match self.kind {
             ACTIVATE | COMMAND => edit::clipboard(self.action),
             EDIT | FIELD => Some(self.value).filter(|v| (edit::CUT..=edit::PASTE).contains(v)),
@@ -1348,9 +1365,7 @@ impl Event {
                 && char::from_u32(self.value as u32).is_some_and(|c| !c.is_control()) => {}
             ERASE if text_field && focused && self.value == 0 => {}
             CARET | SELECT if area_offset(self.value) => {}
-            EDIT if node.kind == crate::Kind::TextArea
-                && focused
-                && crate::text_area::edit::valid(self.value) => {}
+            EDIT if node.kind == crate::Kind::TextArea && focused && edit::valid(self.value) => {}
             FIELD
                 if node.kind == crate::Kind::TextInput && focused && self.clipboard().is_some() => {
             }
@@ -1371,8 +1386,7 @@ impl Event {
             POINT
                 if (node.kind == crate::Kind::MenuItem || node.role == crate::Role::MenuTitle)
                     && (0..=1).contains(&self.value) => {}
-            EDIT if crate::layout::Layout::is_menu(view, index)
-                && crate::text_area::edit::valid(self.value) => {}
+            EDIT if crate::layout::Layout::is_menu(view, index) && edit::valid(self.value) => {}
             VALUE
                 if node.kind == crate::Kind::Slider
                     && node.action != 0
