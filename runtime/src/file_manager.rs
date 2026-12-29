@@ -42,7 +42,7 @@ pub mod action {
     pub const SUMMARY: u64 = 13;
     /// Kernel inventory notice; does not navigate or restart directory listing.
     pub const DEVICES: u64 = 18;
-    // 14..=19 belong to browser/transfer notices, 20..=25 are retired USB export IDs.
+    // 14..=19 belong to browser/transfer notices, 20..=25 and 53 are retired USB export IDs.
     // These IDs share the kernel dispatcher: they must never overlap.
     pub const SELECT: u64 = 40;
     pub const CONTEXT: u64 = 41;
@@ -81,7 +81,6 @@ const _: () = {
                 && commands[i] != crate::file_browser::KEEP_BOTH
                 && commands[i] != crate::file_browser::SKIP
         );
-        assert!(commands[i] != crate::file_export::SAVE);
         assert!(commands[i] != crate::file_broker::INPUT);
         assert!(commands[i] != crate::file_browser::ALLOW_WRITING);
         let mut j = 0;
@@ -261,7 +260,6 @@ pub struct View {
     pub more: u64,
     pub feedback: u64,
     pub summary: crate::directory_summary::View,
-    pub export: crate::file_export::View,
     pub rows: [Row; ROWS],
 }
 impl View {
@@ -287,7 +285,6 @@ impl View {
         more: 0,
         feedback: feedback::NONE,
         summary: crate::directory_summary::View::EMPTY,
-        export: crate::file_export::View::EMPTY,
         rows: [Row::EMPTY; ROWS],
     };
     pub fn canonical(&self) -> bool {
@@ -327,7 +324,6 @@ impl View {
             || !self
                 .summary
                 .canonical(self.parent, self.revision, self.mount_generation)
-            || !self.export.canonical()
         {
             return false;
         }
@@ -363,7 +359,7 @@ impl View {
                 hash = (hash ^ u64::from(*byte)).wrapping_mul(AUDIT_JOURNAL_FNV1A_PRIME);
             }
         };
-        fold(b"osaiku.file-manager.content.v6");
+        fold(b"osaiku.file-manager.content.v7");
         fold(&self.context.to_le_bytes());
         fold(&self.anchor.to_le_bytes());
         // A view without a picker keeps the original eight name-length bytes.
@@ -381,12 +377,6 @@ impl View {
         for word in self.summary.words() {
             fold(&word.to_le_bytes());
         }
-        for word in self.export.words() {
-            fold(&word.to_le_bytes());
-        }
-        fold(&self.export.reserved_label);
-        fold(&self.export.filename);
-        fold(&self.export.diagnostic);
         for word in [
             self.magic,
             self.generation,

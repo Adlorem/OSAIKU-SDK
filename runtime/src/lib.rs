@@ -21,7 +21,6 @@ pub mod desktop;
 pub mod directory_summary;
 pub mod file_broker;
 pub mod file_browser;
-pub mod file_export;
 pub mod file_manager;
 pub mod files;
 pub mod gpu_3d;

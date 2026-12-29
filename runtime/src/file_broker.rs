@@ -80,7 +80,7 @@ impl Map {
                 })
     }
     pub fn valid_for(&self, view: &crate::file_manager::View, document: &Document) -> bool {
-        use crate::{file_browser as b, file_export as e, file_manager::action as a};
+        use crate::{file_browser as b, file_manager::action as a};
         self.valid(document)
             && view.canonical()
             && self.entries[..self.len as usize].iter().all(|binding| {
@@ -139,7 +139,6 @@ impl Map {
                             && binding.object == view.revision
                             && binding.version == view.mount_generation
                     }
-                    e::SAVE => binding.object == 0 && binding.version == 0,
                     _ => false,
                 })
             })

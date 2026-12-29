@@ -48,9 +48,6 @@ fn syscall1(number: u64, a0: u64) -> u64 {
 fn syscall2(number: u64, a0: u64, a1: u64) -> u64 {
     unsafe { crate::raw::syscall(number, [a0, a1, 0, 0, 0]) }
 }
-fn syscall3(number: u64, a0: u64, a1: u64, a2: u64) -> u64 {
-    unsafe { crate::raw::syscall(number, [a0, a1, a2, 0, 0]) }
-}
 fn syscall4(number: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     unsafe { crate::raw::syscall(number, [a0, a1, a2, a3, 0]) }
 }
@@ -105,13 +102,6 @@ pub fn file_manager_content_submit(
         bytes.as_ptr() as u64,
         bytes.len() as u64,
     ) as isize
-}
-pub fn file_export_snapshot(
-    window: u64,
-    generation: u64,
-    view: &mut crate::file_export::View,
-) -> isize {
-    syscall3(351, window, generation, view as *mut _ as u64) as isize
 }
 pub fn file_browser_snapshot(
     window: u64,
