@@ -1,5 +1,5 @@
 #![cfg(feature = "compiler")]
-//! Where Ctrl+C, Ctrl+X and Ctrl+V go in a window.
+//! Where Ctrl+C, Ctrl+X and Ctrl+V go in a window, and the keys of a selection.
 use osaiku_ui::{
     compiler::compile,
     input::{self, keys::Press, Event, Key, ACTIVATE, COMMAND, EDIT, FIELD, KEY},
@@ -18,6 +18,9 @@ const ID: Identity = Identity {
 };
 /// What `name` does in a window with this content while `focus` has the focus.
 fn key(html: &str, focus: &str, name: &str) -> Option<Event> {
+    press(html, focus, Key::Shortcut(symbol(name)))
+}
+fn press(html: &str, focus: &str, key: Key) -> Option<Event> {
     let css = "main { padding:0px; } button { height:30px; } ui-text-input { height:30px; } \
                ui-text-area { height:80px; } ui-icon { width:80px; height:60px; }";
     let mut view: Document = compile(&format!(r#"<main id="r">{html}</main>"#), css).unwrap();
@@ -25,7 +28,7 @@ fn key(html: &str, focus: &str, name: &str) -> Option<Event> {
         assert!(view.set_focus(symbol(focus)));
     }
     let scene = Scene::from_document(&view, 400, 300).unwrap();
-    let event = input::key_event(&view, &scene, ID, Key::Shortcut(symbol(name)))?;
+    let event = input::key_event(&view, &scene, ID, key)?;
     event.validate(ID, &view).unwrap();
     Some(event)
 }
@@ -92,4 +95,44 @@ fn the_names_of_the_three_keys_are_those_of_the_actions() {
     }
     assert_eq!(Press::clipboard(symbol("undo")), None);
     assert_eq!(Press::Enter.action(), 0);
+}
+
+#[test]
+fn ctrl_a_and_delete_mean_the_files_where_no_text_is_written() {
+    const LIST: &str = r#"<button id="remove-it" action="delete-selection">Usuń</button><ui-popup-menu id="menu" action="menu-close" hidden><ui-menu-item id="all" action="select-all">Zaznacz wszystko</ui-menu-item></ui-popup-menu>"#;
+    let all = format!("{FIELDS}{LIST}");
+    let (every, delete) = (Key::Edit(edit::SELECT_ALL), Key::Edit(edit::DELETE));
+    for focus in ["", "remove-it"] {
+        let e = press(&all, focus, every).unwrap();
+        assert_eq!((e.element, e.kind), (symbol("all"), COMMAND));
+        assert_eq!(e.action, symbol("select-all"));
+        let e = press(&all, focus, delete).unwrap();
+        assert_eq!((e.element, e.kind), (symbol("remove-it"), ACTIVATE));
+        assert_eq!(e.action, symbol("delete-selection"));
+    }
+    // The text that is being written keeps them, and nothing is deleted while a
+    // name is typed.
+    for (pressed, value) in [(every, edit::SELECT_ALL), (delete, edit::DELETE)] {
+        let e = press(&all, "text", pressed).unwrap();
+        assert_eq!((e.element, e.kind, e.value), (symbol("text"), EDIT, value));
+        assert!(press(&all, "name", pressed).is_none());
+        // Without such a control there is nothing to do, and an open menu holds
+        // the keyboard.
+        assert!(press(TOOLS, "", pressed).is_none());
+        let open = all.replace(" hidden>", ">");
+        assert_ne!(
+            press(&open, "", pressed).map(|e| e.action),
+            Some(symbol("delete-selection"))
+        );
+    }
+    // With the keys that extend a selection they are not these commands.
+    assert!(press(&all, "", Key::Edit(edit::DELETE | edit::CONTROL)).is_none());
+    // F2 is a command like any other.
+    let rename = r#"<button id="rename" action="rename-selection">Zmień nazwę</button>"#;
+    let e = key(rename, "", "rename-selection").unwrap();
+    assert_eq!((e.element, e.kind), (symbol("rename"), ACTIVATE));
+    // A drawing surface still gets the keys that no control takes.
+    let canvas =
+        r#"<ui-icon id="canvas" src="canvas" action="canvas" track-pointer key-input></ui-icon>"#;
+    assert_eq!(press(canvas, "", every).unwrap().kind, KEY);
 }

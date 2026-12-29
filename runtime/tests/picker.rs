@@ -195,7 +195,7 @@ fn files_view_keeps_the_name_offsets_and_binds_picker_and_volume_access() {
         file_manager::{View, MAGIC},
     };
 
-    assert_eq!(core::mem::size_of::<View>(), 3024);
+    assert_eq!(core::mem::size_of::<View>(), 3032);
     assert_eq!(core::mem::offset_of!(View, edit_len), 16);
     assert_eq!(core::mem::offset_of!(View, picker_mode), 17);
     assert_eq!(core::mem::offset_of!(View, edit_name), 24);
@@ -213,7 +213,7 @@ fn files_view_keeps_the_name_offsets_and_binds_picker_and_volume_access() {
     view.edit_name[..3].copy_from_slice(b"old");
     // The device record now contributes two 64-bit masks. The four reserved
     // bytes after preparation and clipboard are excluded from the hash.
-    let without_picker = 0x59c4_87f4_535d_cf93;
+    let without_picker = 0xe450_5bdc_34ba_8d72;
     assert_eq!(view.content_hash(), without_picker);
     view.picker_mode = picker_mode::SAVE_IN_WINDOW as u8;
     assert_ne!(view.content_hash(), without_picker);
@@ -227,10 +227,10 @@ fn files_view_keeps_the_name_offsets_and_binds_picker_and_volume_access() {
     // Port 48 is the last data volume, outside the old USB mask.
     view.devices.ports = 1 << 47;
     assert!(view.canonical());
-    assert_eq!(view.content_hash(), 0xed06_2fdb_e715_82c2);
+    assert_eq!(view.content_hash(), 0xd311_e6d6_8d9f_0fe3);
     view.devices.writable = 1 << 47;
     assert!(view.canonical());
-    assert_eq!(view.content_hash(), 0xa6f3_9c97_085c_8542);
+    assert_eq!(view.content_hash(), 0x9897_5d34_673e_bd63);
     view.devices.ports = 0;
     assert!(!view.canonical());
 }

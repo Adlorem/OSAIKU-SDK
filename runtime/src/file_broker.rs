@@ -87,6 +87,9 @@ impl Map {
                 let row = view.rows[..view.count as usize]
                     .iter()
                     .find(|r| r.object == binding.object && r.version == binding.version);
+                // All the marked files instead of one row.
+                let marked =
+                    view.marks != 0 && binding.object == 0 && binding.version == view.marks;
                 if binding.flags & SOURCE != 0 && row.is_none() {
                     return false;
                 }
@@ -101,14 +104,8 @@ impl Map {
                     a::OPEN | a::OPEN_WITH => row.is_some_and(|r| r.kind == 1),
                     a::ENTER => row.is_some_and(|r| r.kind == 2),
                     a::INSPECT => row.is_some_and(|r| r.kind == 3),
-                    a::SELECT
-                    | a::CONTEXT
-                    | a::CUT
-                    | a::COPY
-                    | a::RENAME
-                    | a::REMOVE
-                    | a::COMMIT_RENAME
-                    | a::DISMISS => row.is_some(),
+                    a::SELECT | a::CUT | a::COPY | a::RENAME | a::REMOVE => row.is_some() || marked,
+                    a::CONTEXT | a::COMMIT_RENAME | a::DISMISS => row.is_some(),
                     a::UP
                     | a::REFRESH
                     | a::NEXT
@@ -132,10 +129,16 @@ impl Map {
                             && view.devices.contains(binding.object)
                             && binding.version == view.devices.revision
                     }
-                    b::REPLACE | b::KEEP_BOTH | b::SKIP => {
+                    b::REPLACE
+                    | b::KEEP_BOTH
+                    | b::SKIP
+                    | b::REPLACE_ALL
+                    | b::KEEP_ALL
+                    | b::SKIP_ALL => {
                         view.location.dialog != 0
                             && b::conflict(view.location.transfer)
-                            && (*op != b::REPLACE || view.location.transfer == b::CONFLICT)
+                            && (!matches!(*op, b::REPLACE | b::REPLACE_ALL)
+                                || view.location.transfer == b::CONFLICT)
                             && binding.object == view.revision
                             && binding.version == view.mount_generation
                     }
@@ -156,6 +159,8 @@ pub struct Receipt {
     pub time_ms: u64,
     /// Changes when a captured pointer gesture is cancelled or becomes a drag.
     pub gesture_epoch: u64,
+    /// The `osaiku_ui::input::keys` that were held at the press.
+    pub modifiers: u64,
 }
 impl Receipt {
     pub const EMPTY: Self = Self {
@@ -166,6 +171,7 @@ impl Receipt {
         point: 0,
         time_ms: 0,
         gesture_epoch: 0,
+        modifiers: 0,
     };
     pub fn permits(
         &self,

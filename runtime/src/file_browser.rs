@@ -27,6 +27,18 @@ pub const VOLUMES: u64 = 63;
 /// Grant or revoke write permission for one volume in the current session.
 /// Volumes start read-only. Logout or restart ends the grant.
 pub const ALLOW_WRITING: u64 = 64;
+/// Which files the person has marked together: `View::marks`, then the address
+/// of that many `Mark`s, in the order of their objects. It goes before the first
+/// frame that shows them.
+pub const MARK: u64 = 66;
+/// The numbers of the files that stand from one place of a list to another on a
+/// volume that `VIEWPORT` puts in order: the first place, how many, and the
+/// address for one `u32` each.
+pub const RANGE: u64 = 67;
+/// The answers to a name conflict, for all that come after it as well.
+pub const REPLACE_ALL: u64 = 56;
+pub const KEEP_ALL: u64 = 57;
+pub const SKIP_ALL: u64 = 58;
 /// Ports 1..=32 are USB ports; the volumes on the computer's disks follow.
 pub const USB_PORTS: u64 = 32;
 pub const MAX_VOLUMES: usize = 16;
@@ -49,6 +61,22 @@ impl Part {
             order: crate::order::Files::from_word(word >> Self::ORDER)?,
         })
     }
+}
+
+/// One of the files that the person has marked, as `file_manager::Row` names it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mark {
+    pub object: u64,
+    pub version: u64,
+}
+/// `file_manager::View::marks`: how many files are marked, and which marking of
+/// this window it is.
+pub fn marks(revision: u32, count: usize) -> u64 {
+    u64::from(revision) << 32 | count as u64
+}
+pub fn marked(marks: u64) -> u64 {
+    marks & u64::from(u32::MAX)
 }
 
 #[repr(C)]
@@ -136,13 +164,17 @@ pub enum Choice {
     Skip,
 }
 impl Choice {
-    pub fn from_action(action: u64) -> Option<Self> {
-        match action {
-            REPLACE => Some(Self::Replace),
-            KEEP_BOTH => Some(Self::KeepBoth),
-            SKIP => Some(Self::Skip),
-            _ => None,
-        }
+    /// The answer, and whether it is for all that follow.
+    pub fn from_action(action: u64) -> Option<(Self, bool)> {
+        Some(match action {
+            REPLACE => (Self::Replace, false),
+            KEEP_BOTH => (Self::KeepBoth, false),
+            SKIP => (Self::Skip, false),
+            REPLACE_ALL => (Self::Replace, true),
+            KEEP_ALL => (Self::KeepBoth, true),
+            SKIP_ALL => (Self::Skip, true),
+            _ => return None,
+        })
     }
 }
 pub fn conflict(transfer: u64) -> bool {
@@ -249,6 +281,8 @@ impl Devices {
     }
 }
 
+/// `Location::dialog` of a copy that can ask about more than one file.
+pub const SEVERAL: u64 = 2;
 /// Public location and copy progress, shared with the window's published rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
@@ -261,11 +295,16 @@ pub struct Location {
     pub transfer: u64,
     pub copied: u64,
     pub total: u64,
+    /// 0 none, 1 the window of a copy, `SEVERAL` of more than one file.
     pub dialog: u64,
     pub elapsed_ms: u64,
     /// Copy dialogs: where the item comes from and goes to, as `port`
     pub source: u64,
     pub target: u64,
+    /// Copy dialogs of several items: the bytes of those that are done. `copied`
+    /// and `total` are of the one under way, `View::first` says which it is and
+    /// `View::total` how many there are.
+    pub before: u64,
 }
 impl Location {
     pub const EMPTY: Self = Self {
@@ -278,18 +317,19 @@ impl Location {
         elapsed_ms: 0,
         source: 0,
         target: 0,
+        before: 0,
     };
     pub fn canonical(self) -> bool {
         self.port <= PORTS
             && (self.port == 0) == (self.attachment == 0)
             && self.transfer <= CONFLICT_NO_REPLACE
-            && self.dialog <= 1
+            && self.dialog <= SEVERAL
             && self.copied <= self.total
             && self.source <= PORTS
             && self.target <= PORTS
-            && (self.dialog == 1 || (self.source == 0 && self.target == 0))
+            && (self.dialog != 0 || (self.source == 0 && self.target == 0 && self.before == 0))
     }
-    pub fn words(self) -> [u64; 9] {
+    pub fn words(self) -> [u64; 10] {
         [
             self.port,
             self.attachment,
@@ -300,6 +340,7 @@ impl Location {
             self.elapsed_ms,
             self.source,
             self.target,
+            self.before,
         ]
     }
 }

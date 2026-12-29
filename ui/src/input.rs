@@ -150,7 +150,11 @@ pub mod keys {
 /// focus, as `EDIT` or [`FIELD`]. The system lets a program use the
 /// clipboard only after one of them, or after a press on a control with that
 /// action ([`Event::clipboard`]).
-pub const COMMANDS: [&str; 18] = [
+///
+/// `rename-selection` is F2. Ctrl+A and Delete belong to the text that has the
+/// focus; where nothing is being written they press the control or the menu
+/// item with the action `select-all` or `delete-selection`.
+pub const COMMANDS: [&str; 19] = [
     "undo",
     "redo",
     "find",
@@ -169,6 +173,7 @@ pub const COMMANDS: [&str; 18] = [
     "cut",
     "copy",
     "paste",
+    "rename-selection",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -601,6 +606,44 @@ fn surface_key(
     event.validate(target, view).ok()?;
     Some(event)
 }
+/// The one that a command of the keyboard is for: the visible control with that
+/// action, or else a menu item in a closed menu.
+fn recipient(
+    view: &Document,
+    layout: &crate::layout::Layout,
+    modal: Option<usize>,
+    action: u32,
+) -> Option<(u32, u32)> {
+    let mut candidates = view.nodes[..view.len as usize]
+        .iter()
+        .enumerate()
+        .filter(|(i, node)| {
+            let placed = &layout.nodes[*i];
+            let visible = placed.bounds.intersect(placed.clip);
+            node.action == action
+                && !placed.hidden
+                && !placed.disabled
+                && visible.width != 0
+                && visible.height != 0
+                && modal.is_none_or(|m| crate::layout::Layout::held(view, m, *i))
+        });
+    if let Some((_, node)) = candidates.next() {
+        // Ambiguous commands must not select an arbitrary recipient.
+        return candidates.next().is_none().then_some((node.id, ACTIVATE));
+    }
+    // A menu item in a closed menu keeps its accelerator. An open menu or
+    // dialog holds the keyboard, as it holds the pointer.
+    if modal.is_some() {
+        return None;
+    }
+    let mut items = (0..view.len as usize)
+        .filter(|i| view.nodes[*i].action == action && in_closed_menu(view, *i));
+    let index = items.next()?;
+    items
+        .next()
+        .is_none()
+        .then_some((view.nodes[index].id, COMMAND))
+}
 fn control_key(
     view: &Document,
     scene: &crate::paint::Scene<'_, impl AsRef<crate::layout::Layout>>,
@@ -617,20 +660,20 @@ fn control_key(
         target,
         ..Event::EMPTY
     };
+    // The text that is being written comes before a control or a menu entry for
+    // something else in the window.
+    let typing = focused.filter(|i| {
+        matches!(
+            view.nodes[*i].kind,
+            crate::Kind::TextInput | crate::Kind::TextArea
+        )
+    });
     match key {
         Key::Chord(_) => return None,
         Key::Shortcut(action) => {
             if action == 0 {
                 return None;
             }
-            // The text that is being written comes before a control or a menu
-            // entry for something else in the window.
-            let typing = focused.filter(|i| {
-                matches!(
-                    view.nodes[*i].kind,
-                    crate::Kind::TextInput | crate::Kind::TextArea
-                )
-            });
             if let (Some(index), Some(key)) = (typing, crate::text_area::edit::clipboard(action)) {
                 event.element = view.nodes[index].id;
                 event.kind = if view.nodes[index].kind == crate::Kind::TextArea {
@@ -642,44 +685,8 @@ fn control_key(
                 event.validate(target, view).ok()?;
                 return Some(event);
             }
-            let mut candidates =
-                view.nodes[..view.len as usize]
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, node)| {
-                        let placed = &layout.nodes[*i];
-                        let visible = placed.bounds.intersect(placed.clip);
-                        node.action == action
-                            && !placed.hidden
-                            && !placed.disabled
-                            && visible.width != 0
-                            && visible.height != 0
-                            && modal.is_none_or(|m| crate::layout::Layout::held(view, m, *i))
-                    });
-            if let Some((_, node)) = candidates.next() {
-                if candidates.next().is_some() {
-                    // Ambiguous commands must not select an arbitrary recipient.
-                    return None;
-                }
-                event.element = node.id;
-                event.kind = ACTIVATE;
-                event.action = action;
-            } else {
-                // A menu item in a closed menu keeps its accelerator. An open
-                // menu or dialog holds the keyboard, as it holds the pointer.
-                if modal.is_some() {
-                    return None;
-                }
-                let mut items = (0..view.len as usize)
-                    .filter(|i| view.nodes[*i].action == action && in_closed_menu(view, *i));
-                let index = items.next()?;
-                if items.next().is_some() {
-                    return None;
-                }
-                event.element = view.nodes[index].id;
-                event.kind = COMMAND;
-                event.action = action;
-            }
+            (event.element, event.kind) = recipient(view, layout, modal, action)?;
+            event.action = action;
         }
         Key::Edit(value) => {
             let area = focused.filter(|i| view.nodes[*i].kind == crate::Kind::TextArea);
@@ -697,11 +704,26 @@ fn control_key(
                     event.validate(target, view).ok()?;
                     return Some(event);
                 }
-                let key = crate::text_area::edit::key(value);
-                if modal.is_none() || !matches!(key, 3 | 4) {
+                use crate::text_area::edit;
+                if modal.is_none() {
+                    let action = match value {
+                        edit::SELECT_ALL => crate::symbol("select-all"),
+                        edit::DELETE => crate::symbol("delete-selection"),
+                        _ => return None,
+                    };
+                    if typing.is_some() {
+                        return None;
+                    }
+                    (event.element, event.kind) = recipient(view, layout, None, action)?;
+                    event.action = action;
+                    event.validate(target, view).ok()?;
+                    return Some(event);
+                }
+                let key = edit::key(value);
+                if !matches!(key, edit::UP | edit::DOWN) {
                     return None;
                 }
-                let index = layout.focus_next(view, focused, key == 3)?;
+                let index = layout.focus_next(view, focused, key == edit::UP)?;
                 event.element = view.nodes[index].id;
                 event.kind = FOCUS;
             }
