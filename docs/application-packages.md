@@ -599,7 +599,8 @@ The system checks the file and saves it; ask for the `outcome`. The format is in
 The system draws the pointer and knows where windows and text fields are.
 `osaiku_runtime::pointer::show` says what it looks like over one picture of the
 application, a `ui-icon` with an action: `Hand` over a link, `Move` while something
-is pulled, `Cross` for an exact place. Call it only when the answer changes. It needs
+is pulled, `Cross` for an exact place. The system itself shows `Drag` while a file is
+dragged over a place that takes it. Call `show` only when the answer changes. It needs
 no permission, because it counts only over that picture and in the window that has the
 focus. While a button that was pressed on the picture is down, the shape stays.
 
