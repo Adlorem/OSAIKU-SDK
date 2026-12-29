@@ -13,6 +13,7 @@ pub mod assistant;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub mod audio;
 pub mod bcs;
+pub mod clipboard;
 pub mod compat;
 pub mod context;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]

@@ -67,7 +67,18 @@ pub mod edit {
     pub const NEWLINE: i32 = 10;
     pub const TAB: i32 = 11;
     pub const SELECT_ALL: i32 = 12;
-    const LAST: i32 = SELECT_ALL;
+    /// The selected text to the clipboard of the system, or its text here.
+    pub const CUT: i32 = 13;
+    pub const COPY: i32 = 14;
+    pub const PASTE: i32 = 15;
+    const LAST: i32 = PASTE;
+    /// The key that does what a control with this `action` stands for.
+    pub fn clipboard(action: u32) -> Option<i32> {
+        [("cut", CUT), ("copy", COPY), ("paste", PASTE)]
+            .into_iter()
+            .find(|(name, _)| crate::symbol(name) == action)
+            .map(|(_, key)| key)
+    }
     pub const SHIFT: i32 = 0x100;
     pub const CONTROL: i32 = 0x200;
     pub const fn key(value: i32) -> i32 {
@@ -1172,7 +1183,7 @@ mod tests {
     fn edit_values_name_one_key_and_known_modifiers() {
         assert!(edit::valid(edit::LEFT | edit::SHIFT | edit::CONTROL));
         assert!(!edit::valid(0));
-        assert!(!edit::valid(13));
+        assert!(edit::valid(edit::PASTE) && !edit::valid(edit::PASTE + 1));
         assert!(!edit::valid(edit::LEFT | 0x800));
     }
 

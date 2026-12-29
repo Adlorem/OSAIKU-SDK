@@ -65,6 +65,12 @@ pub trait WindowApplication: Sized {
     /// Events already match the owner and one of the two retained submissions.
     /// Interpret dynamic rows against the event's original revision, not new data.
     fn event(&mut self, event: &osaiku_ui::input::Event) -> bool;
+    /// What the person has typed into the `ui-text-input` called `element`. The
+    /// runtime copies or cuts all of it, since such a field has no selection. None
+    /// where nothing is to be copied: another element, a hint, a password.
+    fn field(&self, _element: u32) -> Option<&str> {
+        None
+    }
     /// Called before rendering in a different system language. Drop any cached
     /// translated text here. The initial language is available inside launched.
     fn language_changed(&mut self, _language: u64) {}

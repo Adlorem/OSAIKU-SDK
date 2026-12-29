@@ -21,6 +21,11 @@ static INQUIRY: Inquiry = Inquiry(UnsafeCell::new((
     questions::Change::EMPTY,
     questions::Answer::EMPTY,
 )));
+/// What is pasted into a field of one line, which holds less than this.
+struct Paste(UnsafeCell<[u8; 4096]>);
+// As for WIRE: only the process's unique run() invocation accesses it.
+unsafe impl Sync for Paste {}
+static PASTE: Paste = Paste(UnsafeCell::new([0; 4096]));
 const INITD: ProcessId = ProcessId(1);
 
 struct State<A> {
@@ -588,7 +593,11 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                                         } else {
                                             event
                                         };
-                                        changed |= state.app.event(&event);
+                                        changed |= if event.kind == osaiku_ui::input::FIELD {
+                                            field(&mut state.app, &event)
+                                        } else {
+                                            state.app.event(&event)
+                                        };
                                     }
                                 }
                             }
@@ -693,6 +702,19 @@ fn answer(app: &mut impl WindowApplication, current: Identity) -> bool {
     clear(&mut question.text);
     clear(&mut answer.text);
     false
+}
+
+/// Paste, copy or cut in a field of one line. True when the application changed.
+#[inline(never)]
+fn field(app: &mut impl WindowApplication, event: &osaiku_ui::input::Event) -> bool {
+    // SAFETY: run's process-wide guard uniquely owns PASTE forever.
+    let room = unsafe { &mut *PASTE.0.get() };
+    let done = crate::clipboard::field(event.value, app.field(event.element), room);
+    let changed = done
+        .keys(*event)
+        .fold(false, |changed, key| changed | app.event(&key));
+    clear(room);
+    changed
 }
 
 fn send(target: ProcessEndpoint, bytes: &[u8], handoff: bool, kind: u64, id: u64) {

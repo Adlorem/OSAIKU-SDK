@@ -44,6 +44,10 @@ pub const KEY: u32 = 19;
 /// bar (1) or went away (0). The runtime adds that it stays there (2). An
 /// application gives the event to `menu::State`; it activates nothing.
 pub const POINT: u32 = 20;
+/// `edit::CUT`, `COPY` or `PASTE` of `text_area` for the focused
+/// `ui-text-input`. The runtime does it: the application gets `TEXT` for what is
+/// pasted and `ERASE` for what is cut.
+pub const FIELD: u32 = 21;
 
 /// Keys for a drawing surface, a game or any other image that opts in with
 /// `key-input`. They arrive only after text fields, menus, focused controls
@@ -80,6 +84,29 @@ pub mod keys {
         PageDown,
     }
     impl Press {
+        pub const CUT: Self = Self::named("cut");
+        pub const COPY: Self = Self::named("copy");
+        pub const PASTE: Self = Self::named("paste");
+        /// The command of `COMMANDS` with this name, which has to be there.
+        pub const fn named(name: &str) -> Self {
+            let (name, mut index) = (crate::symbol(name), 0);
+            while crate::symbol(super::COMMANDS[index]) != name {
+                index += 1;
+            }
+            Self::Command(index as u8)
+        }
+        /// `CUT`, `COPY` or `PASTE` by the action of a control or a menu entry.
+        pub fn clipboard(action: u32) -> Option<Self> {
+            let mut all = [Self::CUT, Self::COPY, Self::PASTE].into_iter();
+            all.find(|press| press.action() == action)
+        }
+        /// The action of a command, 0 for other keys.
+        pub fn action(self) -> u32 {
+            match self {
+                Self::Command(index) => crate::symbol(super::COMMANDS[usize::from(index)]),
+                _ => 0,
+            }
+        }
         pub const fn encode(self) -> i32 {
             match self {
                 Self::Character(c) => c as i32,
@@ -118,7 +145,12 @@ pub mod keys {
 /// Platform editing commands, by the action a control declares to take one:
 /// the keyboard sends `Key::Shortcut(symbol(COMMANDS[i]))`. A visible control
 /// with that action takes it, or else a menu item in a closed menu.
-pub const COMMANDS: [&str; 15] = [
+///
+/// `cut`, `copy` and `paste` belong first to the text field or area that has the
+/// focus, as `EDIT` or [`FIELD`]. The system lets a program use the
+/// clipboard only after one of them, or after a press on a control with that
+/// action ([`Event::clipboard`]).
+pub const COMMANDS: [&str; 18] = [
     "undo",
     "redo",
     "find",
@@ -134,6 +166,9 @@ pub const COMMANDS: [&str; 15] = [
     "zoom-in",
     "zoom-out",
     "zoom-reset",
+    "cut",
+    "copy",
+    "paste",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -587,6 +622,27 @@ fn control_key(
         Key::Shortcut(action) => {
             if action == 0 {
                 return None;
+            }
+            // The text that is being written comes before a control or a menu
+            // entry for something else in the window.
+            let typing = focused.filter(|i| {
+                matches!(
+                    view.nodes[*i].kind,
+                    crate::Kind::TextInput | crate::Kind::TextArea
+                )
+            });
+            if let (Some(index), Some(key)) =
+                (typing, crate::text_area::edit::clipboard(action))
+            {
+                event.element = view.nodes[index].id;
+                event.kind = if view.nodes[index].kind == crate::Kind::TextArea {
+                    EDIT
+                } else {
+                    FIELD
+                };
+                event.value = key;
+                event.validate(target, view).ok()?;
+                return Some(event);
             }
             let mut candidates =
                 view.nodes[..view.len as usize]
@@ -1148,6 +1204,23 @@ impl Event {
             ..self
         }
     }
+    /// Which of `edit::CUT`, `COPY` and `PASTE` of `text_area` the person asks for
+    /// here, with a key or on a control. It lets the program of the window use
+    /// the clipboard once.
+    pub fn clipboard(self) -> Option<i32> {
+        use crate::text_area::edit;
+        match self.kind {
+            ACTIVATE | COMMAND => edit::clipboard(self.action),
+            EDIT | FIELD => Some(self.value).filter(|v| (edit::CUT..=edit::PASTE).contains(v)),
+            KEY => match keys::Press::decode(self.value)? {
+                keys::Press::Command(index) => {
+                    edit::clipboard(crate::symbol(COMMANDS[usize::from(index)]))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
     /// The same owner, window and incarnation, and the presented revision.
     fn identity_matches(target: Identity, identity: Identity) -> Result<(), Error> {
         if identity.owner == 0
@@ -1258,6 +1331,10 @@ impl Event {
             EDIT if node.kind == crate::Kind::TextArea
                 && focused
                 && crate::text_area::edit::valid(self.value) => {}
+            FIELD
+                if node.kind == crate::Kind::TextInput
+                    && focused
+                    && self.clipboard().is_some() => {}
             VALUE
                 if node.kind == crate::Kind::TextArea
                     && node.action != 0
