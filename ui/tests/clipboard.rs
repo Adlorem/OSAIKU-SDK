@@ -37,7 +37,11 @@ const MENU: &str = r#"<ui-popup-menu id="menu" action="menu-close" hidden><ui-me
 #[test]
 fn the_text_that_is_being_written_comes_first() {
     let all = format!("{FIELDS}{TOOLS}");
-    for (name, value) in [("cut", edit::CUT), ("copy", edit::COPY), ("paste", edit::PASTE)] {
+    for (name, value) in [
+        ("cut", edit::CUT),
+        ("copy", edit::COPY),
+        ("paste", edit::PASTE),
+    ] {
         let e = key(&all, "text", name).unwrap();
         assert_eq!((e.element, e.kind, e.value), (symbol("text"), EDIT, value));
         assert_eq!(e.clipboard(), Some(value));
@@ -61,7 +65,8 @@ fn a_closed_menu_and_then_a_drawing_surface_take_them() {
     assert_eq!((e.kind, e.action), (COMMAND, symbol("copy")));
     assert_eq!(e.clipboard(), Some(edit::COPY));
     assert!(key(MENU, "", "paste").is_none());
-    let canvas = r#"<ui-icon id="canvas" src="canvas" action="canvas" track-pointer key-input></ui-icon>"#;
+    let canvas =
+        r#"<ui-icon id="canvas" src="canvas" action="canvas" track-pointer key-input></ui-icon>"#;
     let e = key(canvas, "", "paste").unwrap();
     assert_eq!((e.element, e.kind), (symbol("canvas"), KEY));
     assert_eq!(Press::decode(e.value), Some(Press::PASTE));
