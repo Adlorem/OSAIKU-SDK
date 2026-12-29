@@ -93,7 +93,9 @@ fn pasted(line: &mut [u8]) -> Option<&str> {
     for c in pasted.line() {
         len += c.encode_utf8(line.get_mut(len..len + c.len_utf8())?).len();
     }
-    core::str::from_utf8(&line[..len]).ok()
+    core::str::from_utf8(&line[..len])
+        .ok()
+        .filter(|s| !s.is_empty())
 }
 
 #[cfg(test)]
@@ -192,6 +194,16 @@ mod tests {
         assert_eq!(line.shown(), "|");
         assert!(line.key(input::ERASE, 0) && line.len == 0);
     }
+    #[test]
+    fn pasting_no_printable_letters_leaves_the_selection_intact() {
+        for empty in ["", "\r\n\t", "\0\u{7f}"] {
+            let mut line = Line::new("raport.txt", 0, 6);
+            clipboard::write(empty).unwrap();
+            assert!(!line.key(input::EDIT, edit::PASTE));
+            assert_eq!(line.shown(), "[raport].txt");
+        }
+    }
+
     #[test]
     fn a_selection_goes_through_the_clipboard_and_too_much_is_left_out() {
         let mut line = Line::new("jeden dwa", 0, 5);
