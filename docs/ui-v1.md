@@ -286,6 +286,10 @@ While menus are open, the system reports the pointer on titles and entries as
 `POINT`: 1 when it comes and 0 when it leaves. The hosted runtime adds 2 when it
 rests. A document without open menus gets none of these.
 
+Installable applications that publish `ui-menu-title` or `ui-menu-item` require
+WINDOW protocol 1.3 or later in the 1.x series. WINDOW 1.2 hosts cannot decode
+wire kind 19 and roles 15 and 16, so an older system has to refuse the package.
+
 `Key::Shortcut(action)` still reaches the one visible, enabled control with
 that action. When none is visible and no menu or dialog is open, a single
 enabled item with that action in a closed menu receives `COMMAND` instead:
