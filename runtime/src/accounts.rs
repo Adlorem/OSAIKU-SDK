@@ -347,7 +347,8 @@ mod tests {
         for value in 0..=8 {
             assert_eq!(Outcome::from_wire(value).map(|o| o as u64), Some(value));
         }
-        for value in [9, WAIT, u64::MAX] {
+        assert_eq!(Outcome::from_wire(9), Some(Outcome::LastCode));
+        for value in [10, WAIT, u64::MAX] {
             assert_eq!(Outcome::from_wire(value), None);
         }
     }
