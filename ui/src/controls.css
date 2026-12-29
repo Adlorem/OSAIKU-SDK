@@ -88,6 +88,9 @@ tr:selected { background-color: theme(selected); border-radius: 8px; }
 .virtual-row { height:36px; padding:8px; border-width:0 0 1px 0; border-color:theme(line); }
 .virtual-row:selected { background-color:theme(selected); border-radius:8px; }
 .table-head { font-size: text(note); color: theme(muted); }
+/* The name of a column as a button that orders the list by it. */
+.column-heading { height: 22px; text-align: left; color: theme(soft); border-width: 0px; border-radius: 0px; background-color: #00000000; }
+.column-heading:focus { color: theme(text); }
 td { vertical-align: middle; }
 th { vertical-align: middle; }
 ui-value-bar { height: 8px; border-radius: 4px; background-color: theme(track); color: theme(accent); }

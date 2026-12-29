@@ -64,9 +64,9 @@ impl Size {
     pub const fn drawn(self, screen_height: u32) -> usize {
         match self {
             Self::Automatic => match screen_height {
-                0..=959 => 0,
-                960..=1399 => 1,
-                1400..=1799 => 2,
+                0..=1399 => 0,
+                1400..=1799 => 1,
+                1800..=2159 => 2,
                 _ => 3,
             },
             chosen => chosen as usize - 1,
@@ -219,11 +219,11 @@ mod tests {
     }
     #[test]
     fn a_chosen_size_is_the_same_on_every_screen_and_the_automatic_one_follows_it() {
-        let heights = [720, 959, 960, 1080, 1399, 1400, 1799, 1800, 2160];
+        let heights = [720, 1080, 1399, 1400, 1799, 1800, 2159, 2160];
         for (n, size) in Size::DRAWN.into_iter().enumerate() {
             assert!(heights.iter().all(|height| size.drawn(*height) == n));
         }
         let shown = heights.map(|height| Size::PIXELS[Size::Automatic.drawn(height)]);
-        assert_eq!(shown, [24, 24, 32, 32, 32, 40, 40, 48, 48]);
+        assert_eq!(shown, [24, 24, 24, 32, 32, 40, 40, 48]);
     }
 }

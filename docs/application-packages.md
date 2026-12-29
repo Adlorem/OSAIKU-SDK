@@ -606,7 +606,8 @@ focus. While a button that was pressed on the picture is down, the shape stays.
 `chosen` names the set of pointers that the person has and its size. `choose` changes
 both at once and for later sessions; that needs `DESKTOP_APPEARANCE_WRITE` (bit 2).
 Every set has every shape in 24, 32, 40, 48 and 64 pixels. `Size::Automatic` follows
-the height of the screen, and `Size::drawn` says which size that is.
+the height of the screen, 24 pixels up to 1399 rows, and `Size::drawn` says which
+size that is.
 
 ## Size of the desktop
 

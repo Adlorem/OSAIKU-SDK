@@ -18,6 +18,12 @@ fn index(view: &Document, id: &str) -> usize {
         .unwrap()
 }
 
+/// The focus as after Tab, with its ring.
+fn by_keyboard(view: &mut Document, id: &str) {
+    assert!(view.set_focus(symbol(id)));
+    view.nodes[index(view, id)].state |= state::FOCUS_RING;
+}
+
 /// Production band rasterizer, `band_rows` rows per call.
 fn pixels(view: &Document, width: u32, height: u32, band_rows: u32) -> Vec<u32> {
     let mut layout = Layout::EMPTY;
@@ -371,7 +377,7 @@ fn default_and_zero_box_values_keep_the_original_paint_calls() {
     let calls = |css: &str| {
         let mut view = compile(markup, css).unwrap();
         assert_eq!(view.decoration_len, 0);
-        view.set_focus(symbol("b"));
+        by_keyboard(&mut view, "b");
         let mut calls = Calls::default();
         Scene::from_document(&view, 120, 90)
             .unwrap()
@@ -398,7 +404,7 @@ fn outline_none_omits_only_the_focus_ring() {
         "button { height: 30px; border-radius: 6px; color: #e9edf6; background-color: #304050; }";
     let painted = |css: &str| {
         let mut view = compile(markup, css).unwrap();
-        view.set_focus(symbol("b"));
+        by_keyboard(&mut view, "b");
         let mut calls = Calls::default();
         Scene::from_document(&view, 120, 90)
             .unwrap()
@@ -485,7 +491,7 @@ fn rounded_focus_follows_the_corners() {
             &format!("button {{ height: 20px; border-radius: {radius}px; }}"),
         )
         .unwrap();
-        view.set_focus(symbol("b"));
+        by_keyboard(&mut view, "b");
         pixels(&view, 40, 20, 20)
     };
     let (square, rounded) = (image(0), image(6));

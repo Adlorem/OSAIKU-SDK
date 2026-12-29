@@ -92,13 +92,8 @@ pub unsafe fn ipc_receive(
 /// Execute only in an OSAIKU user process. The kernel must copy at most one
 /// complete Event into this exclusive borrow and retain no pointer after return.
 pub unsafe fn ui_action_take(event: &mut crate::window::Event) -> isize {
-    // SAFETY: the complete aligned output is exclusively borrowed for the call.
-    unsafe {
-        syscall(
-            number::UI_ACTION_TAKE,
-            [event as *mut crate::window::Event as u64, 0, 0, 0, 0],
-        ) as isize
-    }
+    // SAFETY: the caller's contract is the same, for any of its windows.
+    unsafe { ui_action_take_for(0, event) }
 }
 
 /// Drain input for one caller-owned window. Zero selects any window.
@@ -107,12 +102,18 @@ pub unsafe fn ui_action_take(event: &mut crate::window::Event) -> isize {
 /// Execute only in an OSAIKU application process. Keep the event output valid
 /// and exclusively borrowed for the duration of the copying call.
 pub unsafe fn ui_action_take_for(window: u64, event: &mut crate::window::Event) -> isize {
-    unsafe {
+    // SAFETY: the complete aligned output is exclusively borrowed for the call.
+    let taken = unsafe {
         syscall(
             number::UI_ACTION_TAKE,
             [event as *mut crate::window::Event as u64, window, 0, 0, 0],
         ) as isize
+    };
+    // Every window learns here whether the keyboard moves its focus.
+    if taken == crate::abi::SYSCALL_OK {
+        osaiku_ui::focus::follow(event);
     }
+    taken
 }
 
 /// Submit one bounded UI recipe to the caller's armed window transaction.

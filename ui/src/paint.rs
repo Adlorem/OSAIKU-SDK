@@ -724,7 +724,10 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                     p.clip,
                 );
             }
-            let ring = n.state & state::FOCUSED != 0 && !decoration.outline_none;
+            let typed = matches!(n.kind, Kind::TextInput | Kind::TextArea);
+            let ring = n.state & state::FOCUSED != 0
+                && (typed || n.state & state::FOCUS_RING != 0)
+                && !decoration.outline_none;
             // Light words, as a button in the accent has, make a light line:
             // on a light ground around the element it would be lost.
             let ring_color = if ring && light(s.color) && light(self.ground(n.parent)) {
@@ -951,7 +954,7 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                         self.color(theme::MUTED, 0) & 0x00ff_ffff
                     };
                     painter.fill_rounded(knob, knob.width / 2, face, dim(255), p.clip);
-                    if n.state & state::FOCUSED != 0 && !p.disabled {
+                    if n.state & state::FOCUS_RING != 0 && !p.disabled {
                         let ring = Rect {
                             x: r.x - 2,
                             y: r.y - 2,

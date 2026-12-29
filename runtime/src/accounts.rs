@@ -216,6 +216,8 @@ pub enum Outcome {
     NotPossible = 7,
     /// Nothing was saved.
     Failed = 8,
+    /// The disk is encrypted, and no other administrator has a recovery code.
+    LastCode = 9,
 }
 impl Outcome {
     pub fn from_wire(value: u64) -> Option<Self> {
@@ -229,6 +231,7 @@ impl Outcome {
             Self::Unknown,
             Self::NotPossible,
             Self::Failed,
+            Self::LastCode,
         ]
         .into_iter()
         .find(|outcome| *outcome as u64 == value)
@@ -344,7 +347,8 @@ mod tests {
         for value in 0..=8 {
             assert_eq!(Outcome::from_wire(value).map(|o| o as u64), Some(value));
         }
-        for value in [9, WAIT, u64::MAX] {
+        assert_eq!(Outcome::from_wire(9), Some(Outcome::LastCode));
+        for value in [10, WAIT, u64::MAX] {
             assert_eq!(Outcome::from_wire(value), None);
         }
     }
