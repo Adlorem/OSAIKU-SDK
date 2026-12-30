@@ -36,18 +36,16 @@ ui-text-input:focus { background-color: theme(input-focus); }
 ui-text-area { padding: 8px; font-size: text(body); color: theme(text); background-color: theme(input); border-width: 1px; border-color: theme(line); outline: none; }
 ui-text-area:focus { color: theme(text); background-color: theme(input); border-color: theme(accent); }
 .menu-bar { flex-direction: row; height: 44px; padding: 4px; gap: 2px; border-width: 0 8px; border-color: #00000000; }
-.menu-title { width: fit-content; height: 36px; font-size: text(body); color: theme(text); border-width: 0 12px; border-color: #00000000; border-radius: 8px; background-color: #00000000; outline: none; }
+.menu-title { width: fit-content; height: 36px; font-size: text(body); color: theme(text); text-align: center; vertical-align: middle; border-width: 0 12px; border-color: #00000000; border-radius: 8px; background-color: #00000000; outline: none; }
 .menu-title:selected { background-color: theme(selected); }
 .menu-title:focus { color: theme(text); background-color: theme(selected); }
-.menu-popup { width: 280px; padding: 6px; gap: 2px; background-color: theme(card); border-width: 1px; border-color: theme(line); border-radius: 8px; }
-.menu-entry { height: 36px; padding: 6px; gap: 8px; align-items: center; border-radius: 6px; }
-.menu-entry:focus { color: theme(text); background-color: theme(selected); }
-.menu-entry:selected { color: theme(accent); }
-.menu-entry-label { height: 24px; font-size: text(body); vertical-align: middle; }
-.menu-entry-keys { width: fit-content; height: 20px; font-size: text(note); color: theme(soft); vertical-align: middle; }
-.menu-entry-keys:disabled { color: theme(muted); }
-.menu-entry-switch { width: 36px; height: 20px; }
-.menu-separator { height: 1px; color: theme(grid); }
+/* The pattern of every menu (see `menu`): its width follows its entries. */
+.menu { width: 280px; padding: 4px; gap: 0px; background-color: theme(card); border-width: 1px; border-color: theme(line); border-radius: 8px; }
+.menu-item { height: 32px; font-size: text(body); color: theme(text); border-radius: 5px; outline: none; }
+.menu-item:selected { background-color: theme(selected); }
+.menu-item:focus { color: theme(text); background-color: theme(selected); }
+.menu-item:disabled { color: theme(muted); }
+.menu-line { height: 9px; padding: 4px; color: theme(grid); }
 .status-bar { flex-direction: row; height: 26px; padding: 4px; gap: 8px; border-width: 1px 0 0 0; border-color: theme(line); }
 .status-item { height: 18px; font-size: text(note); color: theme(muted); vertical-align: middle; }
 .tab { height: auto; font-size: text(body); color: theme(muted); border-radius: 0px; border-width: 0px; background-color: #00000000; }

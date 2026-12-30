@@ -128,8 +128,14 @@ pub enum Kind {
     /// clockwise from the top. A container: its children (a figure and its
     /// caption, say) sit inside the ring.
     Ring = 18,
+    /// `ui-menu-item`: one entry of a menu, a leaf inside a `ui-popup-menu`. Its
+    /// text holds the label, the keys and the name of an icon, with tabs
+    /// between them; `value` has the bits of [`menu::item`].
+    MenuItem = 19,
 }
 impl Kind {
+    /// The last one, for a host that checks the number of a kind.
+    pub const LAST: Self = Self::MenuItem;
     pub fn from_byte(value: u8) -> Option<Self> {
         Some(match value {
             0 => Self::Container,
@@ -151,6 +157,7 @@ impl Kind {
             16 => Self::TextArea,
             17 => Self::Switch,
             18 => Self::Ring,
+            19 => Self::MenuItem,
             _ => return None,
         })
     }
@@ -193,6 +200,13 @@ pub enum Role {
     Presentation = 12,
     TextBox = 13,
     Slider = 14,
+    MenuItem = 15,
+    /// A title of a menu bar: it can be pressed while a menu is open.
+    MenuTitle = 16,
+}
+impl Role {
+    /// The last one, for a host that checks the number of a role.
+    pub const LAST: Self = Self::MenuTitle;
 }
 impl Role {
     pub fn from_byte(value: u8) -> Option<Self> {
@@ -212,6 +226,8 @@ impl Role {
             12 => Self::Presentation,
             13 => Self::TextBox,
             14 => Self::Slider,
+            15 => Self::MenuItem,
+            16 => Self::MenuTitle,
             _ => return None,
         })
     }
@@ -220,7 +236,8 @@ impl Role {
             Kind::Container | Kind::Popup => matches!(self, Self::Group | Self::Navigation),
             Kind::VirtualList | Kind::Template => self == Self::Group,
             Kind::Text => matches!(self, Self::Text | Self::Heading),
-            Kind::Button | Kind::Tooltip | Kind::Switch => self == Self::Button,
+            Kind::Button => matches!(self, Self::Button | Self::MenuTitle),
+            Kind::Tooltip | Kind::Switch => self == Self::Button,
             Kind::Table => self == Self::Table,
             Kind::Row => self == Self::Row,
             Kind::Cell => matches!(self, Self::Cell | Self::ColumnHeader),
@@ -230,6 +247,7 @@ impl Role {
             Kind::Icon => self == Self::Presentation,
             Kind::TextInput | Kind::TextArea => self == Self::TextBox,
             Kind::Slider => self == Self::Slider,
+            Kind::MenuItem => self == Self::MenuItem,
         }
     }
 }
@@ -684,6 +702,13 @@ impl Document {
             // An area scrolls its own lines; its scroll_y holds the caret.
             if n.kind == Kind::TextArea && (n.style.overflow == 2 || n.narrow.overflow == 2) {
                 return Err(Error::Value);
+            }
+            // An entry belongs to a menu; its value is a set of known marks.
+            if n.kind == Kind::MenuItem
+                && (n.value & !menu::item::ALL != 0
+                    || self.nodes[n.parent as usize].kind != Kind::Popup)
+            {
+                return Err(Error::Structure);
             }
             // A popup is positioned by its anchor, never by a list row.
             if n.kind == Kind::Popup

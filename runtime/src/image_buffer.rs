@@ -14,8 +14,9 @@ pub struct ImageBuffer {
     size: usize,
 }
 impl ImageBuffer {
-    /// Maximum size of one image allocation, independent of the process budget.
-    pub const MAX_BYTES: usize = 256 * 1024 * 1024;
+    /// Maximum size of one image allocation, independent of the process budget:
+    /// enough for 128 megapixels of four `f32` channels.
+    pub const MAX_BYTES: usize = 2048 * 1024 * 1024;
 
     /// Returns None for zero length, oversized requests or allocation failure.
     pub fn new(len: usize) -> Option<Self> {

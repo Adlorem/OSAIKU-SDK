@@ -67,7 +67,23 @@ pub mod edit {
     pub const NEWLINE: i32 = 10;
     pub const TAB: i32 = 11;
     pub const SELECT_ALL: i32 = 12;
-    const LAST: i32 = SELECT_ALL;
+    /// The selected text to the clipboard of the system, or its text here.
+    pub const CUT: i32 = 13;
+    pub const COPY: i32 = 14;
+    pub const PASTE: i32 = 15;
+    /// Escape while no menu is open, for a text that can be given up.
+    pub const ESCAPE: i32 = 16;
+    /// The pointer was pressed where nothing takes it: whoever was writing may
+    /// be done. A press on a control only gives the event of that control.
+    pub const AWAY: i32 = 17;
+    const LAST: i32 = AWAY;
+    /// The key that does what a control with this `action` stands for.
+    pub fn clipboard(action: u32) -> Option<i32> {
+        [("cut", CUT), ("copy", COPY), ("paste", PASTE)]
+            .into_iter()
+            .find(|(name, _)| crate::symbol(name) == action)
+            .map(|(_, key)| key)
+    }
     pub const SHIFT: i32 = 0x100;
     pub const CONTROL: i32 = 0x200;
     pub const fn key(value: i32) -> i32 {
@@ -346,6 +362,18 @@ fn line_end(text: &str, start: usize) -> usize {
     text[start..].find('\n').map_or(text.len(), |n| start + n)
 }
 
+/// Where the shown part of a text of one line begins in an area of `width`
+/// pixels: at `left` as before, moved no further than the caret needs to stay in
+/// sight. All are bytes of `text`.
+pub fn line_left(text: &str, caret: usize, left: usize, size: u16, width: u32) -> usize {
+    let left = left.min(caret);
+    let left = if text.is_char_boundary(left) { left } else { 0 };
+    // Room for the caret itself.
+    let from = x_of(text, caret, size) - width.saturating_sub(2) as i32;
+    boundaries(text, size)
+        .find(|(at, x)| *at >= left && *x >= from)
+        .map_or(caret, |(at, _)| at)
+}
 /// Where an area's view of a whole text starts: its first line and the
 /// characters cut from the start of every shown line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1172,7 +1200,7 @@ mod tests {
     fn edit_values_name_one_key_and_known_modifiers() {
         assert!(edit::valid(edit::LEFT | edit::SHIFT | edit::CONTROL));
         assert!(!edit::valid(0));
-        assert!(!edit::valid(13));
+        assert!(edit::valid(edit::AWAY) && !edit::valid(edit::AWAY + 1));
         assert!(!edit::valid(edit::LEFT | 0x800));
     }
 

@@ -110,6 +110,7 @@ comments between rules are supported.
 | ui-ring | Percent as an arc round a circular track; a container whose children sit in the hole |
 | ui-separator, ui-icon | Separator; decorative square mark, or a host image with `src` |
 | ui-popup-menu | Menu above the document at an anchor point (context menu) |
+| ui-menu-title, ui-menu-item | Title in a menu bar; entry of a menu with its icon, keys and mark, see [Menu bar](#menu-bar-and-command-keys) |
 
 Tables use explicit column widths shared by header/data-cell classes, not
 browser table layout. Containers cannot also contain text. Icons are geometric
@@ -229,6 +230,18 @@ and fills a `Frame`; keep the frame of each submitted revision and map `CARET`
 and `SELECT` offsets with `Frame::source`. `text_area::motion` moves a caret
 for an `EDIT` value (words, lines with a remembered pixel column, pages).
 
+A focused area also hears how the person leaves it: `edit::ESCAPE` for Escape
+while no menu is open, and `edit::AWAY` for a press where nothing takes it. A
+press on a control gives only the event of that control. An editor that stays
+open ignores both.
+
+For a text of one line, such as a name or an address, keep the bytes and a
+`Selection`, and pass each event to `osaiku_runtime::text_line::edit`. It types,
+erases, moves, selects and uses the clipboard, and answers `None` for what the
+program decides: Enter, Tab, Escape and a press elsewhere.
+`text_area::line_left` says from which byte to show it, so that the caret stays
+in sight; `CARET` and `SELECT` offsets count from there.
+
 For word wrapping, pass `Options { wrap: true, longest: 0 }` to
 `text_area::compose_with`. `Frame::numbers` labels only the first visual row
 of each source line. For unwrapped text, supply the longest line's column count
@@ -240,17 +253,54 @@ know the text box. Notepad (`apps/notepad`) is the reference application.
 
 ## Menu bar and command keys
 
-`.menu-bar` holds `button.menu-title` titles; each opens a
-`ui-popup-menu.menu-popup` of `ui-list-item.menu-entry` items with a
-`.menu-entry-label` and an optional `.menu-entry-keys` text, separated by
-`ui-separator.menu-separator`. `menu::Menu::named("file")` derives the names
-(`menu-file` title id and action, `file-menu` popup, `file-menu-hidden` and
-`file-menu-open` bindings); `menu::State` toggles and switches menus, closes
-them on `menu-close` (a press outside or Escape) and reports a chosen item's
-action, `flag` answers the bindings and `place` anchors the open popup under
-its title from the layout. Up and Down move between the items of an open menu.
-Titles and items are 36 px tall with 18 px text, keys 16 px; the bar is 44 px, as
-a `.tab-band` under tabs.
+A program describes its menus as a tree and the SDK does the rest: `menu` in
+`osaiku-ui`. The markup has the titles, and one hidden pattern that every open
+menu is made from.
+
+```html
+<nav class="menu-bar" id="menu-bar">
+  <ui-menu-title class="menu-title" id="menu-file" action="menu-file" bind:selected="file-menu-open">Plik</ui-menu-title>
+</nav>
+<ui-popup-menu class="menu" id="menu" action="menu-close" hidden>
+  <ui-menu-item class="menu-item" id="menu-item"></ui-menu-item>
+  <ui-separator class="menu-line" id="menu-line"></ui-separator>
+</ui-popup-menu>
+```
+
+- `menu::Tree` is the program's part. `bar` gives the titles from the left,
+  `Menu::named("file")` with the names above. `entries(menu, each)` hands over the
+  entries of one menu: `Entry::new(label, action)` with `keys`, `icon`, `when`
+  (off) and `on` (checked), `Entry::more(label, menu)` for one with a menu of its
+  own, and `Entry::LINE` between groups. A menu is any number but zero, so the
+  tree can be as deep as the program needs. Labels are made when they are asked
+  for; nothing about closed menus is kept or sent.
+- `menu::State` says which menus are open. Give `event` every event first. It
+  answers `Taken` for its own ones, true when the window has to be drawn again,
+  `Command` with the chosen entry, or `Ignored`. `flag` answers the titles'
+  bindings.
+- `State::show`, called last on the bound view and its layout, adds the open
+  menus and gives the focus to the entry in use. A program whose lists got their
+  rows after the layout takes `place` before that and calls `show_at`.
+- `State::toggle(menu, element)` opens a menu at any button. It goes below the
+  button, above it, or beside it where neither side has the room.
+
+One press on a title opens its menu, also while another one is open. An entry with
+a menu of its own opens it beside itself after a press, with the right arrow key,
+or when the pointer rests on it for 400 ms. The next level covers the edge of the
+one before and turns to the left where the window ends. Escape and the left arrow
+close one level, a press outside all of them. Entries move closer together before a
+menu is cut; what is cut has marks to press at its ends, or the mouse wheel.
+
+`Entry::icon` names one of `menu::icons` or an image of the program. The icons
+reach the painter with the program's images: `menu::icons::after(&OWN)`.
+
+While menus are open, the system reports the pointer on titles and entries as
+`POINT`: 1 when it comes and 0 when it leaves. The hosted runtime adds 2 when it
+rests. A document without open menus gets none of these.
+
+Installable applications that publish `ui-menu-title` or `ui-menu-item` require
+WINDOW protocol 1.3 or later in the 1.x series. WINDOW 1.2 hosts cannot decode
+wire kind 19 and roles 15 and 16, so an older system has to refuse the package.
 
 `Key::Shortcut(action)` still reaches the one visible, enabled control with
 that action. When none is visible and no menu or dialog is open, a single
@@ -264,6 +314,25 @@ Shift+F3 `find-next`/`find-previous`, F5 `insert-date`, Ctrl+= or Ctrl++,
 Ctrl+- and Ctrl+0 `zoom-in`/`zoom-out`/`zoom-reset`), beside the existing
 Ctrl+S `save`, Ctrl+Shift+S `save-as` and Ctrl+O `open`. Ctrl+A is
 `edit::SELECT_ALL`; Ctrl+Shift with the arrows still resizes the window.
+
+#### Clipboard
+
+Ctrl+C, Ctrl+X and Ctrl+V are the commands `copy`, `cut` and `paste`; Ctrl+Insert,
+Shift+Delete and Shift+Insert do the same. The text that is being written comes
+first: a focused `ui-text-area` receives them as `EDIT` (`edit::COPY`, `CUT`,
+`PASTE`) and a focused `ui-text-input` as `FIELD`. Otherwise they press the control
+or menu item with that action, like any command.
+
+The system keeps one text of at most `clipboard::MAX_BYTES` for all programs. A
+program reads or replaces it only as the answer to such an event, or to a press on a
+control with one of these actions (`Event::clipboard`), once for each press and within
+five seconds. Anything else is refused. Nobody reads it on the login page, and it is
+gone after logout.
+
+A program with a hosted window names the text of its field in
+`WindowApplication::field` and handles `TEXT` and `ERASE` as before: the runtime copies,
+pastes and cuts. Other programs call `osaiku_runtime::clipboard::field`. For a text
+area use `clipboard::read_lines` and `clipboard::write` with its own selection.
 
 A step of the mouse wheel over the focused window presses the control whose
 action is `wheel-up` (away from the person) or `wheel-down`, by the same rule and
@@ -542,7 +611,7 @@ tracking are **not implemented**.
 | `align-items` | `flex-start`/`start`, `center`, `flex-end`/`end`, `stretch` | Children of a flex row; `stretch` fills auto-height children |
 | `fill-opacity` | `0`–`1` (three decimals) or `N%` | Area under each `ui-chart` series, in the series color |
 | `outline` | `none`, `auto` | Focus indicator; `none` omits it (wire major 10) |
-| `background-image` | `none`, `theme(black)`, `theme(lake)`, `theme(waves)`, `theme(paper)` | A shared background preset over the background color, in the box shape (wire major 11) |
+| `background-image` | `none`, `theme(black)`, `theme(lake)`, `theme(waves)`, `theme(paper)`, `theme(tree)`, `theme(hexagons)` | A shared background preset over the background color, in the box shape (wire major 11) |
 
 The radius is clamped to half the shorter side, so a large radius makes a pill
 or, on a square box, a circle (status dots, count badges). Borders are part of

@@ -48,9 +48,6 @@ fn syscall1(number: u64, a0: u64) -> u64 {
 fn syscall2(number: u64, a0: u64, a1: u64) -> u64 {
     unsafe { crate::raw::syscall(number, [a0, a1, 0, 0, 0]) }
 }
-fn syscall3(number: u64, a0: u64, a1: u64, a2: u64) -> u64 {
-    unsafe { crate::raw::syscall(number, [a0, a1, a2, 0, 0]) }
-}
 fn syscall4(number: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     unsafe { crate::raw::syscall(number, [a0, a1, a2, a3, 0]) }
 }
@@ -105,13 +102,6 @@ pub fn file_manager_content_submit(
         bytes.as_ptr() as u64,
         bytes.len() as u64,
     ) as isize
-}
-pub fn file_export_snapshot(
-    window: u64,
-    generation: u64,
-    view: &mut crate::file_export::View,
-) -> isize {
-    syscall3(351, window, generation, view as *mut _ as u64) as isize
 }
 pub fn file_browser_snapshot(
     window: u64,
@@ -178,6 +168,38 @@ pub fn file_browser_picker(
         window,
         generation,
         picker as *mut _ as u64,
+    ) as isize
+}
+/// Tell the system which files the person has marked, before the frame that
+/// shows them (`file_browser::MARK`).
+pub fn file_browser_mark(
+    window: u64,
+    generation: u64,
+    marks: u64,
+    files: &[crate::file_browser::Mark],
+) -> isize {
+    if crate::file_browser::marked(marks) != files.len() as u64 {
+        return crate::abi::SYSCALL_ERR_INVALID_BUFFER;
+    }
+    syscall5(
+        crate::file_browser::SYSCALL,
+        crate::file_browser::MARK,
+        window,
+        generation,
+        marks,
+        files.as_ptr() as u64,
+    ) as isize
+}
+/// The numbers of the files at `files.len()` places from `first` on
+/// (`file_browser::RANGE`). Busy while the system still has to list the folder.
+pub fn file_browser_range(window: u64, generation: u64, first: u32, files: &mut [u32]) -> isize {
+    syscall5(
+        crate::file_browser::SYSCALL,
+        crate::file_browser::RANGE,
+        window,
+        generation,
+        crate::file_browser::marks(first, files.len()),
+        files.as_mut_ptr() as u64,
     ) as isize
 }
 pub fn file_browser_viewport(

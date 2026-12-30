@@ -42,7 +42,7 @@ pub mod action {
     pub const SUMMARY: u64 = 13;
     /// Kernel inventory notice; does not navigate or restart directory listing.
     pub const DEVICES: u64 = 18;
-    // 14..=19 belong to browser/transfer notices, 20..=25 are retired USB export IDs.
+    // 14..=19 belong to browser/transfer notices, 20..=25 and 53 are retired USB export IDs.
     // These IDs share the kernel dispatcher: they must never overlap.
     pub const SELECT: u64 = 40;
     pub const CONTEXT: u64 = 41;
@@ -80,8 +80,10 @@ const _: () = {
             commands[i] != crate::file_browser::REPLACE
                 && commands[i] != crate::file_browser::KEEP_BOTH
                 && commands[i] != crate::file_browser::SKIP
+                && commands[i] != crate::file_browser::REPLACE_ALL
+                && commands[i] != crate::file_browser::KEEP_ALL
+                && commands[i] != crate::file_browser::SKIP_ALL
         );
-        assert!(commands[i] != crate::file_export::SAVE);
         assert!(commands[i] != crate::file_broker::INPUT);
         assert!(commands[i] != crate::file_browser::ALLOW_WRITING);
         let mut j = 0;
@@ -258,10 +260,11 @@ pub struct View {
     pub first: u64,
     pub total: u64,
     pub selected: u64,
-    pub more: u64,
+    /// `file_browser::marks` while the person has marked more than one file.
+    /// `selected` is then only the row whose menu is open.
+    pub marks: u64,
     pub feedback: u64,
     pub summary: crate::directory_summary::View,
-    pub export: crate::file_export::View,
     pub rows: [Row; ROWS],
 }
 impl View {
@@ -284,10 +287,9 @@ impl View {
         first: 0,
         total: 0,
         selected: 0,
-        more: 0,
+        marks: 0,
         feedback: feedback::NONE,
         summary: crate::directory_summary::View::EMPTY,
-        export: crate::file_export::View::EMPTY,
         rows: [Row::EMPTY; ROWS],
     };
     pub fn canonical(&self) -> bool {
@@ -311,7 +313,7 @@ impl View {
             || self.first > self.total
             || self.count > self.total - self.first
             || self.status > crate::files::status::MIGRATION_REQUIRED
-            || self.more > 1
+            || !self.marks_canonical()
             || !matches!(
                 self.feedback,
                 feedback::NONE
@@ -327,7 +329,6 @@ impl View {
             || !self
                 .summary
                 .canonical(self.parent, self.revision, self.mount_generation)
-            || !self.export.canonical()
         {
             return false;
         }
@@ -354,6 +355,13 @@ impl View {
                     .iter()
                     .any(|row| row.object == self.selected))
     }
+    fn marks_canonical(&self) -> bool {
+        self.marks == 0
+            || (self.marks >> 32 != 0
+                && (2..=self.total).contains(&crate::file_browser::marked(self.marks))
+                && self.context != 2
+                && self.location.dialog == 0)
+    }
     pub fn content_hash(&self) -> u64 {
         const AUDIT_JOURNAL_FNV1A_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
         const AUDIT_JOURNAL_FNV1A_PRIME: u64 = 0x100_0000_01b3;
@@ -363,7 +371,7 @@ impl View {
                 hash = (hash ^ u64::from(*byte)).wrapping_mul(AUDIT_JOURNAL_FNV1A_PRIME);
             }
         };
-        fold(b"osaiku.file-manager.content.v6");
+        fold(b"osaiku.file-manager.content.v8");
         fold(&self.context.to_le_bytes());
         fold(&self.anchor.to_le_bytes());
         // A view without a picker keeps the original eight name-length bytes.
@@ -381,12 +389,6 @@ impl View {
         for word in self.summary.words() {
             fold(&word.to_le_bytes());
         }
-        for word in self.export.words() {
-            fold(&word.to_le_bytes());
-        }
-        fold(&self.export.reserved_label);
-        fold(&self.export.filename);
-        fold(&self.export.diagnostic);
         for word in [
             self.magic,
             self.generation,
@@ -399,7 +401,7 @@ impl View {
             self.first,
             self.total,
             self.selected,
-            self.more,
+            self.marks,
         ] {
             fold(&word.to_le_bytes());
         }

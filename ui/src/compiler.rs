@@ -237,6 +237,10 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
             // Anchored at the viewport origin until the host sets its point.
             n.set_popup_anchor(0, 0);
         }
+        if kind == Kind::MenuItem {
+            // Its value is a set of marks, none so far.
+            n.value = 0;
+        }
         if n.parent != NONE && !view.nodes[n.parent as usize].kind.container() {
             return Err(p.error("leaf element cannot have children"));
         }

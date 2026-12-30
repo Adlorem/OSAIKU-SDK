@@ -13,6 +13,7 @@ pub mod assistant;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 pub mod audio;
 pub mod bcs;
+pub mod clipboard;
 pub mod compat;
 pub mod context;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -20,7 +21,6 @@ pub mod desktop;
 pub mod directory_summary;
 pub mod file_broker;
 pub mod file_browser;
-pub mod file_export;
 pub mod file_manager;
 pub mod files;
 pub mod gpu_3d;
@@ -49,6 +49,7 @@ pub mod notifications;
 pub mod packages;
 pub mod partitions;
 pub mod reply_slot;
+pub mod text_line;
 pub mod threads;
 pub mod wifi;
 pub use osaiku_package::compatibility as package_compatibility;

@@ -93,6 +93,7 @@ impl Pointers {
 }
 
 /// What the pointer says about the place under it. Every set has all of them.
+/// Applications name a shape by its number, so a new one goes to the end.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[repr(u8)]
 pub enum Shape {
@@ -118,9 +119,11 @@ pub enum Shape {
     No = 10,
     /// A place to choose exactly.
     Cross = 11,
+    /// The arrow with a file that is being dragged, over a place that takes it.
+    Drag = 12,
 }
 impl Shape {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Arrow,
         Self::Click,
         Self::Busy,
@@ -133,6 +136,7 @@ impl Shape {
         Self::SizeNesw,
         Self::No,
         Self::Cross,
+        Self::Drag,
     ];
     pub const fn index(self) -> u8 {
         self as u8

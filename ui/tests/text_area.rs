@@ -321,3 +321,63 @@ fn semantics_carry_a_bounded_label_and_no_percent() {
     assert!(s.text.len() <= MAX_LEAF_TEXT && s.text.len() >= MAX_LEAF_TEXT - 1);
     assert_eq!(s.value, None);
 }
+
+#[test]
+fn escape_and_a_press_where_nothing_takes_it_reach_the_area_that_is_written_in() {
+    let html = r#"<main id="root"><button id="before" action="before">A</button><button id="off" action="off" disabled>B</button><ui-text-area id="editor" action="editor"></ui-text-area></main>"#;
+    let mut d = compile(html, CSS).unwrap();
+    let i = at(&d, "editor");
+    d.nodes[i].value = 10001;
+    // An area that nobody writes in hears of neither.
+    let events = |d: &Document| {
+        let scene = Scene::from_document(d, 300, 400).unwrap();
+        let press = |x, y| {
+            input::Pointer::EMPTY
+                .event(d, &scene, IDENTITY, Press, x, y)
+                .map(|e| (e.element, e.kind, e.value))
+        };
+        [
+            input::key_event(d, &scene, IDENTITY, Key::Cancel)
+                .map(|e| (e.element, e.kind, e.value)),
+            press(50, 380),
+            press(50, 45),
+            press(50, 10),
+        ]
+    };
+    let button = Some((symbol("before"), input::ACTIVATE, 0));
+    assert_eq!(events(&d), [None, None, None, button]);
+    assert!(d.set_focus(symbol("editor")));
+    let editor = |key| Some((symbol("editor"), input::EDIT, key));
+    let away = editor(edit::AWAY);
+    // A control that is off takes no press either.
+    assert_eq!(events(&d), [editor(edit::ESCAPE), away, away, button]);
+    // An open menu or dialog keeps both for itself.
+    let html = r#"<main id="root"><ui-text-area id="editor" action="editor"></ui-text-area><ui-popup-menu id="menu" action="menu-close"><button id="ok" action="ok">OK</button></ui-popup-menu></main>"#;
+    let mut d = compile(html, CSS).unwrap();
+    let i = at(&d, "editor");
+    d.nodes[i].value = 10001;
+    assert!(d.set_focus(symbol("editor")));
+    let close = Some((symbol("menu"), input::ACTIVATE, 0));
+    assert_eq!(events(&d)[..2], [close, close]);
+}
+
+#[test]
+fn a_line_wider_than_its_area_moves_only_as_far_as_the_caret_needs() {
+    let text = "zdjęcie z bardzo długą nazwą.png";
+    let (size, width) = (16, 100);
+    let left = |caret, left| text_area::line_left(text, caret, left, size, width);
+    assert_eq!(left(0, 0), 0);
+    let end = left(text.len(), 0);
+    let shown = &text[end..];
+    let whole = text_area::x_of(shown, shown.len(), size);
+    assert!(end > 0 && whole <= 98);
+    // One letter more would not have fitted.
+    let before = text[..end].char_indices().next_back().unwrap().0;
+    assert!(text_area::x_of(&text[before..], text.len() - before, size) > 98);
+    // The caret goes back within what is shown, and past its beginning.
+    assert_eq!(left(end + 1, end), end);
+    assert_eq!(left(3, end), 3);
+    // What fits is shown from its start; a cut letter is never the first one.
+    assert_eq!(text_area::line_left("abc", 3, 0, size, width), 0);
+    assert_eq!(text_area::line_left("żółw", 8, 1, size, 400), 0);
+}
