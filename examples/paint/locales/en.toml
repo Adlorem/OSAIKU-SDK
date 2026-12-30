@@ -1,0 +1,119 @@
+[locale]
+source = "en"
+domain = "dev.sdk-examples.paint"
+
+[messages."app.name"]
+text = "SDK Paint"
+role = "label"
+
+[messages."menu.file"]
+text = "File"
+role = "label"
+
+[messages."menu.edit"]
+text = "Edit"
+role = "label"
+
+[messages."tool.brush"]
+text = "Brush"
+role = "button"
+
+[messages."tool.eraser"]
+text = "Eraser"
+role = "button"
+
+[messages."tool.size"]
+text = "Size"
+role = "label"
+
+[messages."question"]
+text = "The drawing has changes that are in no file."
+role = "label"
+
+[messages."discard"]
+text = "Discard them"
+role = "button"
+
+[messages."stay"]
+text = "Go back"
+role = "button"
+
+[messages."msg.new"]
+text = "New"
+role = "button"
+
+[messages."msg.open"]
+text = "Open…"
+role = "button"
+
+[messages."msg.save"]
+text = "Save"
+role = "button"
+
+[messages."msg.save-as"]
+text = "Save as…"
+role = "button"
+
+[messages."msg.undo"]
+text = "Undo"
+role = "button"
+
+[messages."msg.redo"]
+text = "Redo"
+role = "button"
+
+[messages."msg.untitled"]
+text = "Drawing"
+role = "label"
+
+[messages."msg.pixels"]
+text = "{0} px"
+role = "label"
+
+[messages."msg.size"]
+text = "{0} × {1} px"
+role = "label"
+
+[messages."msg.saved"]
+text = "Saved"
+role = "status"
+
+[messages."msg.unsaved"]
+text = "Not saved"
+role = "status"
+
+[messages."msg.nothing"]
+text = "No changes"
+role = "status"
+
+[messages."msg.restored"]
+text = "This drawing was not saved the last time"
+role = "status"
+
+[messages."msg.unsafe"]
+text = "No safety copy could be made"
+role = "status"
+
+[messages."msg.denied"]
+text = "The system does not allow this"
+role = "status"
+
+[messages."msg.changed"]
+text = "Another program has changed the file"
+role = "status"
+
+[messages."msg.no-space"]
+text = "There is no room for the file"
+role = "status"
+
+[messages."msg.too-large"]
+text = "The picture is larger than 2048 pixels"
+role = "status"
+
+[messages."msg.no-picture"]
+text = "This is no PNG, JPEG or BMP picture"
+role = "status"
+
+[messages."msg.failed"]
+text = "The file could not be read or written"
+role = "status"

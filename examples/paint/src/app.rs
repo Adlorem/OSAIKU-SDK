@@ -1,0 +1,673 @@
+//! The window: what the person does becomes jobs for the workers, and what they
+//! bring back becomes the next frame. Nothing here takes long.
+use crate::{
+    engine::{Engine, Facts, Job, Made},
+    files::{Done, Files, Scope, Trouble},
+    icons, messages as m,
+    painting::WHITE,
+    pictures::Pictures,
+    safety,
+    view::View,
+    worker::Worker,
+};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
+use osaiku_image::Error as FileError;
+use osaiku_runtime::{
+    hosted::WindowApplication, log_write, monotonic_ms, process::ProcessEndpoint, threads::TaskPool,
+};
+use osaiku_ui::{
+    image::ImageSet,
+    input::{self, Event},
+    language::Message,
+    layout::Rect,
+    menu::{self, Entry, Menu, Outcome, Tree},
+    symbol,
+    text_model::Text,
+    Bindings, Error, Identity, Value,
+};
+
+/// One thread for the drawing and one for the safety copy.
+static POOL: TaskPool<2> = TaskPool::new();
+static TEMPLATE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/paint.ui.bin"));
+
+/// A new drawing.
+const SIZE: (u32, u32) = (960, 560);
+/// The colours of the buttons from the left: the action, the binding for the
+/// chosen one, and the colour, which is in the style sheet too.
+const COLORS: [(u32, u32, u32); 8] = [
+    (symbol("color-0"), symbol("color-0-on"), 0xff1f_2937),
+    (symbol("color-1"), symbol("color-1-on"), 0xffdc_2626),
+    (symbol("color-2"), symbol("color-2-on"), 0xffea_580c),
+    (symbol("color-3"), symbol("color-3-on"), 0xffea_b308),
+    (symbol("color-4"), symbol("color-4-on"), 0xff16_a34a),
+    (symbol("color-5"), symbol("color-5-on"), 0xff25_63eb),
+    (symbol("color-6"), symbol("color-6-on"), 0xff7c_3aed),
+    (symbol("color-7"), symbol("color-7-on"), 0xffdb_2777),
+];
+const BAR: [Menu; 2] = [Menu::named("file"), Menu::named("edit")];
+const MAX_BRUSH: u32 = 64;
+/// A change is in the safety copy after this time, also while painting goes on.
+const SAFE_AFTER_MS: u64 = 2_000;
+/// The canvas is the only picture that changes.
+const CANVAS: usize = 0;
+
+/// The runtime keeps this value in a page of 4 KiB, so it only points to the rest.
+pub struct Paint {
+    view: View,
+    window: Box<Window>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Brush,
+    Eraser,
+}
+/// One file at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filing {
+    No,
+    Opening,
+    /// With the revision that is in the file, once the engine has made it.
+    Saving(Option<u64>),
+}
+struct Window {
+    engine: Worker<Engine>,
+    /// For the engine, as soon as it is back.
+    jobs: Vec<Job>,
+    keeper: Worker<Keeper>,
+    keeper_due: bool,
+    /// All threads were busy, so ask again soon.
+    refused: bool,
+
+    facts: Facts,
+    pictures: Pictures,
+    /// The place for the canvas, and how much smaller than itself the drawing is.
+    room: Rect,
+    shrink: u32,
+
+    menu: menu::State,
+    focus: u32,
+    tool: Tool,
+    color: usize,
+    brush: u32,
+    /// The button is down on the canvas.
+    painting: bool,
+    /// The command that waits for the answer whether the changes may be lost.
+    question: Option<u32>,
+    /// What the last command came to, and whether that is bad news.
+    note: Option<(Message, bool)>,
+
+    files: Files,
+    filing: Filing,
+    save_as: bool,
+    /// The file that the engine reads now.
+    opening: Option<(String, Scope)>,
+    /// The name of the file of the drawing, empty for none.
+    name: String,
+    /// The revision that is in the file. A new drawing needs none.
+    saved: u64,
+
+    /// Whether the look for a safety copy of the last run is over.
+    ready: bool,
+    /// The revision in the safety copy.
+    kept: Option<u64>,
+    copying: bool,
+    /// Since when there is a change that is not in the safety copy.
+    unsafe_since: Option<u64>,
+
+    /// The texts with numbers, which the view borrows.
+    brush_text: Text,
+    size_text: Text,
+}
+
+/// The worker with the safety copy.
+struct Keeper {
+    task: Task,
+    done: Care,
+}
+enum Task {
+    Look,
+    /// The copy and the revision in it.
+    Keep(Vec<u8>, u64),
+    Forget,
+}
+enum Care {
+    Found(Option<Vec<u8>>),
+    Kept(Result<u64, u64>),
+    Forgot,
+}
+impl Keeper {
+    fn work(&mut self) {
+        self.done = match core::mem::replace(&mut self.task, Task::Look) {
+            Task::Look => Care::Found(safety::kept()),
+            Task::Keep(copy, revision) => Care::Kept(safety::keep(&copy).map(|()| revision)),
+            Task::Forget => {
+                // A copy that stays is only offered once more.
+                let _ = safety::forget();
+                Care::Forgot
+            }
+        };
+    }
+}
+
+impl Window {
+    fn new() -> Self {
+        let keeper = Keeper {
+            task: Task::Look,
+            done: Care::Forgot,
+        };
+        let engine = Engine::new(SIZE.0, SIZE.1);
+        let mut window = Self {
+            facts: engine.facts,
+            engine: Worker::new(engine, Engine::work),
+            jobs: Vec::new(),
+            keeper: Worker::new(keeper, Keeper::work),
+            keeper_due: true,
+            refused: false,
+            pictures: Pictures::new(&IMAGES, &["picture-canvas"]),
+            room: Rect::default(),
+            shrink: 1,
+            menu: menu::State::CLOSED,
+            focus: 0,
+            tool: Tool::Brush,
+            color: 0,
+            brush: 8,
+            painting: false,
+            question: None,
+            note: None,
+            files: Files::new(),
+            filing: Filing::No,
+            save_as: false,
+            opening: None,
+            name: String::new(),
+            saved: 0,
+            ready: false,
+            kept: None,
+            copying: false,
+            unsafe_since: None,
+            brush_text: Text::EMPTY,
+            size_text: Text::EMPTY,
+        };
+        window.send();
+        window
+    }
+    fn is_unsaved(&self) -> bool {
+        self.facts.revision != self.saved
+    }
+    /// The drawing is in a file or in the safety copy, all of it.
+    fn is_safe(&self) -> bool {
+        let last = self.jobs.is_empty() && self.engine.is_home();
+        last && (!self.is_unsaved() || self.kept == Some(self.facts.revision))
+    }
+
+    // What the person does
+
+    fn event(&mut self, event: &Event) -> bool {
+        let mut menu = self.menu;
+        let outcome = menu.event(self, event);
+        self.menu = menu;
+        match outcome {
+            Outcome::Taken(changed) => return changed,
+            Outcome::Command(choice) => self.command(choice.action),
+            Outcome::Ignored => match event.kind {
+                input::FOCUS => self.focus = event.element,
+                input::ACTIVATE => self.press(event.action),
+                input::VALUE => self.brush = 1 + event.value as u32 * (MAX_BRUSH - 1) / 10_000,
+                _ => {
+                    // The new picture comes with the worker.
+                    self.paint(event);
+                    return false;
+                }
+            },
+        }
+        true
+    }
+    fn press(&mut self, action: u32) {
+        let is = |name| action == symbol(name);
+        if let Some(color) = COLORS.iter().position(|color| color.0 == action) {
+            (self.color, self.tool) = (color, Tool::Brush);
+        } else if is("brush") {
+            self.tool = Tool::Brush;
+        } else if is("eraser") {
+            self.tool = Tool::Eraser;
+        } else if is("discard") {
+            if let Some(command) = self.question.take() {
+                self.carry_out(command);
+            }
+        } else if is("stay") {
+            self.question = None;
+        } else {
+            self.command(action);
+        }
+    }
+    /// From a menu, a button or the keyboard.
+    fn command(&mut self, action: u32) {
+        let loses = [symbol("new"), symbol("open")].contains(&action);
+        if !self.ready || self.question.is_some() {
+            return;
+        }
+        if loses && self.filing == Filing::No && self.is_unsaved() {
+            self.question = Some(action);
+        } else {
+            self.carry_out(action);
+        }
+    }
+    fn carry_out(&mut self, action: u32) {
+        let is = |name| action == symbol(name);
+        self.note = None;
+        if is("undo") {
+            self.jobs.push(Job::Undo);
+        } else if is("redo") {
+            self.jobs.push(Job::Redo);
+        } else if self.filing != Filing::No {
+            // The entries for files are off until this one is done.
+        } else if is("new") {
+            self.jobs.push(Job::New);
+        } else if is("open") {
+            self.filing = Filing::Opening;
+            self.files.open();
+        } else if is("save") || is("save-as") {
+            self.filing = Filing::Saving(None);
+            self.save_as = is("save-as");
+            self.jobs.push(Job::Png);
+        }
+    }
+    fn paint(&mut self, event: &Event) {
+        let place = event.image_position().map(|(x, y)| {
+            // The picture stands in the middle of its place.
+            let (width, height) = self.pictures.size(CANVAS);
+            let shrink = self.shrink as i32;
+            let on = |at: u32, room: u32, length: u16| {
+                (at as i32 - (room as i32 - i32::from(length)) / 2) * shrink + shrink / 2
+            };
+            (
+                on(x, self.room.width, width),
+                on(y, self.room.height, height),
+            )
+        });
+        // Another drawing is on its way: what is painted now would be lost.
+        let free = self.ready && self.question.is_none() && self.filing != Filing::Opening;
+        match (event.kind, place) {
+            (input::IMAGE_PRESS, Some(at)) if free => {
+                self.painting = true;
+                self.jobs.push(Job::Press {
+                    at,
+                    color: match self.tool {
+                        Tool::Brush => COLORS[self.color].2,
+                        Tool::Eraser => WHITE,
+                    },
+                    size: self.brush,
+                });
+            }
+            (input::IMAGE_DRAG, Some(at)) if self.painting => self.jobs.push(Job::Drag(at)),
+            (input::IMAGE_RELEASE, Some(at)) if self.painting => {
+                self.painting = false;
+                self.jobs.extend([Job::Drag(at), Job::Release]);
+            }
+            (input::IMAGE_CANCEL, _) if self.painting => {
+                self.painting = false;
+                self.jobs.push(Job::Cancel);
+            }
+            _ => {}
+        }
+    }
+
+    // What the workers and the system bring
+
+    fn poll(&mut self) -> bool {
+        let now = monotonic_ms().unwrap_or(0);
+        let mut changed = false;
+        if self.keeper.returned() {
+            self.take_from_keeper();
+            changed = true;
+        }
+        if self.engine.returned() {
+            self.take_from_engine();
+            changed = true;
+        }
+        if let Some(done) = self.files.poll(now) {
+            self.filed(done);
+            changed = true;
+        }
+        self.protect(now);
+        self.send();
+        changed
+    }
+    /// Start what waits for a worker, if the worker is here.
+    fn send(&mut self) {
+        if self.keeper_due && self.keeper.is_home() {
+            self.keeper_due = !self.keeper.start(&POOL);
+        }
+        self.refused = self.keeper_due && self.keeper.is_home();
+        let room = (self.room.width, self.room.height);
+        if let Some(engine) = self.engine.value() {
+            engine.jobs.append(&mut self.jobs);
+            if !engine.jobs.is_empty() || engine.room != room {
+                engine.room = room;
+                self.refused |= !self.engine.start(&POOL);
+            }
+        }
+    }
+    fn take_from_engine(&mut self) {
+        let Some(engine) = self.engine.value() else {
+            return;
+        };
+        self.facts = engine.facts;
+        if engine.is_new {
+            let frame = &mut engine.frame;
+            self.shrink = frame.shrink;
+            let pixels = core::mem::take(&mut frame.pixels);
+            // The old picture is the memory for the next one.
+            let size = (frame.width, frame.height);
+            frame.pixels = self.pictures.show(CANVAS, size, pixels);
+        }
+        for made in core::mem::take(&mut engine.made) {
+            match made {
+                Made::New(revision) => {
+                    self.saved = revision;
+                    self.files.leave();
+                    self.name.clear();
+                }
+                Made::Opened(result) => self.opened(result),
+                Made::Restored(revision) => {
+                    if revision.is_some() {
+                        self.kept = revision;
+                        self.note = Some((m::RESTORED, false));
+                    }
+                }
+                Made::Png(file, revision) => {
+                    self.filing = Filing::Saving(Some(revision));
+                    let name = self.proposal();
+                    if self.save_as {
+                        self.files.save_as(&name, file);
+                    } else {
+                        self.files.save(&name, file);
+                    }
+                }
+                Made::Copy(copy, revision) => {
+                    if let Some(keeper) = self.keeper.value() {
+                        keeper.task = Task::Keep(copy, revision);
+                        self.keeper_due = true;
+                    }
+                }
+            }
+        }
+    }
+    fn take_from_keeper(&mut self) {
+        let Some(keeper) = self.keeper.value() else {
+            return;
+        };
+        match core::mem::replace(&mut keeper.done, Care::Forgot) {
+            Care::Found(copy) => {
+                self.ready = true;
+                self.jobs.extend(copy.map(Job::Restore));
+            }
+            Care::Kept(result) => {
+                self.copying = false;
+                match result {
+                    Ok(revision) => self.kept = Some(revision),
+                    Err(status) => {
+                        let mut line = Text::EMPTY;
+                        let words = format_args!("sdk-paint: safety copy: {status}\n");
+                        let _ = core::fmt::write(&mut line, words);
+                        log_write(line.as_str());
+                        self.note = Some((m::UNSAFE, true));
+                    }
+                }
+            }
+            Care::Forgot => {}
+        }
+    }
+    fn filed(&mut self, done: Done) {
+        let filing = core::mem::replace(&mut self.filing, Filing::No);
+        match done {
+            Done::Opened { name, bytes, scope } => {
+                self.filing = Filing::Opening;
+                self.opening = Some((name, scope));
+                self.jobs.push(Job::Open(bytes));
+            }
+            Done::Saved { name } => {
+                if let Filing::Saving(Some(revision)) = filing {
+                    self.saved = revision;
+                }
+                self.name = name;
+                self.note = Some((m::SAVED, false));
+            }
+            Done::Cancelled => {}
+            Done::Failed(trouble) => {
+                let text = match trouble {
+                    Trouble::Denied => m::DENIED,
+                    Trouble::Changed => m::CHANGED,
+                    Trouble::NoSpace => m::NO_SPACE,
+                    Trouble::TooLarge => m::TOO_LARGE,
+                    Trouble::Failed => m::FAILED,
+                };
+                self.note = Some((text, true));
+            }
+        }
+    }
+    fn opened(&mut self, result: Result<u64, FileError>) {
+        self.filing = Filing::No;
+        let Some((name, scope)) = self.opening.take() else {
+            return;
+        };
+        match result {
+            Ok(revision) => {
+                self.saved = revision;
+                self.files.leave();
+                // Save writes PNG. It must not end up in a file of another kind.
+                if name.to_ascii_lowercase().ends_with(".png") {
+                    self.files.adopt(scope);
+                } else {
+                    self.files.release(scope);
+                }
+                self.name = name;
+            }
+            Err(error) => {
+                // The last drawing is still here, and so is its file.
+                self.files.release(scope);
+                let text = match error {
+                    FileError::Size => m::TOO_LARGE,
+                    _ => m::NO_PICTURE,
+                };
+                self.note = Some((text, true));
+            }
+        }
+    }
+    /// Keep a safety copy of what is in no file, and none of what is in one.
+    fn protect(&mut self, now: u64) {
+        if !self.ready || self.copying {
+            return;
+        }
+        if self.is_unsaved() && self.kept != Some(self.facts.revision) {
+            let since = *self.unsafe_since.get_or_insert(now);
+            if now - since >= SAFE_AFTER_MS {
+                self.copy_now();
+            }
+            return;
+        }
+        self.unsafe_since = None;
+        if !self.is_unsaved() && self.kept.is_some() {
+            if let Some(keeper) = self.keeper.value() {
+                keeper.task = Task::Forget;
+                self.keeper_due = true;
+                self.kept = None;
+            }
+        }
+    }
+    fn copy_now(&mut self) {
+        if !self.copying {
+            self.copying = true;
+            self.unsafe_since = None;
+            self.jobs.push(Job::Copy);
+        }
+    }
+    /// A name for the PNG file, of at most 64 bytes.
+    fn proposal(&self) -> String {
+        let stem = match self.name.rsplit_once('.') {
+            Some((stem, _)) => stem,
+            None if self.name.is_empty() => m::UNTITLED.text(),
+            None => &self.name,
+        };
+        let mut end = stem.len().min(60);
+        while !stem.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}.png", &stem[..end])
+    }
+}
+
+impl Tree for Window {
+    fn bar(&self) -> &[Menu] {
+        &BAR
+    }
+    fn entries(&self, menu: u32, each: &mut dyn FnMut(Entry<'_>)) {
+        let entry = |label: Message, action| Entry::new(label.text(), symbol(action)).icon(action);
+        let calm = self.ready && self.question.is_none();
+        let free = calm && self.filing == Filing::No;
+        if menu == BAR[0].menu {
+            each(entry(m::NEW, "new").keys("Ctrl+N").when(free));
+            each(entry(m::OPEN, "open").keys("Ctrl+O").when(free));
+            each(Entry::LINE);
+            each(entry(m::SAVE, "save").keys("Ctrl+S").when(free));
+            each(entry(m::SAVE_AS, "save-as").keys("Ctrl+Shift+S").when(free));
+        } else if menu == BAR[1].menu {
+            let (undo, redo) = (calm && self.facts.can_undo, calm && self.facts.can_redo);
+            each(entry(m::UNDO, "undo").keys("Ctrl+Z").when(undo));
+            each(entry(m::REDO, "redo").keys("Ctrl+Y").when(redo));
+        }
+    }
+}
+impl Bindings for Window {
+    fn get(&self, name: u32) -> Option<Value<'_>> {
+        let is = |text| name == symbol(text);
+        if let Some(open) = self.menu.flag(&BAR, name) {
+            return Some(Value::Bool(open));
+        }
+        if let Some(color) = COLORS.iter().position(|color| color.1 == name) {
+            let on = self.tool == Tool::Brush && self.color == color;
+            return Some(Value::Bool(on));
+        }
+        Some(if is("brush-on") {
+            Value::Bool(self.tool == Tool::Brush)
+        } else if is("eraser-on") {
+            Value::Bool(self.tool == Tool::Eraser)
+        } else if is("brush-size") {
+            Value::Percent(Some(((self.brush - 1) * 10_000 / (MAX_BRUSH - 1)) as u16))
+        } else if is("brush-text") {
+            Value::Text(self.brush_text.as_str())
+        } else if is("no-question") {
+            Value::Bool(self.question.is_none())
+        } else if is("name") {
+            Value::Text(match self.name.as_str() {
+                "" => m::UNTITLED.text(),
+                name => name,
+            })
+        } else if is("note") {
+            let state = if self.is_unsaved() {
+                m::UNSAVED
+            } else {
+                m::NOTHING
+            };
+            Value::Text(self.note.map_or(state, |note| note.0).text())
+        } else if is("note-bad") {
+            Value::Bool(self.note.is_some_and(|note| note.1))
+        } else if is("size") {
+            Value::Text(self.size_text.as_str())
+        } else {
+            return None;
+        })
+    }
+}
+
+/// The icons of this application and those of the menus.
+static IMAGES: [ImageSet; icons::ICONS.len() + menu::icons::ICONS.len()] =
+    menu::icons::after(&icons::ICONS);
+
+impl WindowApplication for Paint {
+    fn new() -> Self {
+        Self {
+            view: View::new(TEMPLATE),
+            window: Box::new(Window::new()),
+        }
+    }
+    fn event(&mut self, event: &Event) -> bool {
+        let changed = self.window.event(event);
+        self.window.send();
+        changed
+    }
+    fn poll(&mut self) -> bool {
+        self.window.poll()
+    }
+    /// The end of a task wakes the window. Everything else has to be asked for.
+    fn poll_interval_us(&self) -> Option<u64> {
+        let w = &self.window;
+        let again = w.refused.then_some(10_000);
+        let clock = w.unsafe_since.map(|_| 500_000);
+        [again, clock, w.files.interval_us()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+    fn render(&mut self, bytes: &mut [u8]) -> Result<usize, Error> {
+        self.render_for_viewport(1000, 720, bytes)
+    }
+    fn render_for_viewport(
+        &mut self,
+        width: u32,
+        height: u32,
+        bytes: &mut [u8],
+    ) -> Result<usize, Error> {
+        let (view, w) = (&mut self.view, &mut *self.window);
+        (w.brush_text, w.size_text) = (Text::EMPTY, Text::EMPTY);
+        // A text that is too long is only cut.
+        let _ = m::PIXELS.write(&mut w.brush_text, &[format_args!("{}", w.brush)]);
+        let size = [
+            format_args!("{}", w.facts.size.0),
+            format_args!("{}", w.facts.size.1),
+        ];
+        let _ = m::SIZE.write(&mut w.size_text, &size);
+        view.bind(w, m::DOMAIN, w.focus, (width, height))?;
+        w.room = view.room("canvas");
+        // A picture for this place comes from the engine.
+        w.pictures
+            .crop(CANVAS, (w.room.width as u16, w.room.height as u16));
+        w.send();
+        view.encode(&w.menu, w, bytes)
+    }
+    fn submitted(&mut self, window: Identity) {
+        self.window.files.window(window);
+    }
+    fn images(&self) -> &'static [ImageSet] {
+        // SAFETY: the runtime draws the frame before it calls anything else here.
+        unsafe { self.window.pictures.sets() }
+    }
+    /// The canvas is most of the window, and it is not drawn by the GPU.
+    fn prefer_shared_surface(&self) -> bool {
+        true
+    }
+    /// A double click on a picture in Files, see `opens` in `package.toml`.
+    fn host_message(
+        &mut self,
+        _: ProcessEndpoint,
+        message: &[u8],
+        reply: &mut [u8],
+    ) -> Option<usize> {
+        let w = &mut *self.window;
+        let free = w.ready && w.filing == Filing::No && !w.is_unsaved();
+        let length = w.files.host_message(free, message, reply)?;
+        if w.files.is_busy() && w.filing == Filing::No {
+            w.filing = Filing::Opening;
+        }
+        Some(length)
+    }
+    /// The answer may be no: the safety copy follows at once.
+    fn prepare_shutdown(&mut self) -> bool {
+        let w = &mut *self.window;
+        if !w.is_safe() {
+            w.copy_now();
+            w.send();
+        }
+        w.is_safe()
+    }
+}

@@ -1,0 +1,25 @@
+/* controls.css of the SDK comes first, so this is mostly layout. */
+main { padding: 0px; gap: 0px; }
+#tools { flex-direction: row; height: 53px; padding: 8px; gap: 8px; align-items: center; }
+.words { width: fit-content; height: 24px; vertical-align: middle; }
+.number { width: 64px; height: 24px; color: theme(soft); vertical-align: middle; }
+#brush-size { width: 180px; flex-shrink: 1; }
+/* The same colours as in app.rs. */
+.color { width: 32px; height: 32px; border-radius: 16px; border-width: 3px; border-color: theme(line); }
+.color:selected { border-color: theme(text); }
+.c0 { background-color: #1f2937; }
+.c1 { background-color: #dc2626; }
+.c2 { background-color: #ea580c; }
+.c3 { background-color: #eab308; }
+.c4 { background-color: #16a34a; }
+.c5 { background-color: #2563eb; }
+.c6 { background-color: #7c3aed; }
+.c7 { background-color: #db2777; }
+.question { flex-direction: row; height: 52px; padding: 8px; gap: 8px; align-items: center; background-color: theme(selected); }
+.grow { flex-grow: 1; height: 24px; vertical-align: middle; }
+/* No height of its own: it takes what the bars leave. */
+#canvas { height: 0px; flex-grow: 1; background-color: theme(content); }
+.name { width: fit-content; color: theme(text); }
+.note { flex-grow: 1; }
+.note:selected { color: theme(danger); }
+.size { width: 160px; text-align: right; }

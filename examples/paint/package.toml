@@ -1,0 +1,55 @@
+[package]
+category = "graphics"
+id = "dev.sdk-examples.paint"
+name = "SDK Paint"
+version = "0.1.0"
+sdk = "0.2.0"
+release = 1
+epoch = 1
+executable = "osaiku-paint"
+# Read (1) and replace (2) the files that the person chooses.
+permissions = 3
+# A limit, not memory that is set aside. The largest drawing has 16 MB, and there
+# are a few copies of it: a stroke, undo, the file and the safety copy.
+memory_bytes = 268435456
+# A view is put together on the stack.
+stack_bytes = 262144
+# The safety copy of the largest drawing, twice: the new one and the last one.
+private_data_bytes = 67108864
+io_bytes = 65536
+# The window, the drawing and the safety copy.
+threads = 3
+# Two windows would write the same safety copy.
+instances = 1
+surfaces = 1
+entry = "window"
+width = 1000
+height = 720
+
+[opens]
+names = ["png", "jpg", "jpeg", "bmp"]
+
+[compatibility]
+abi_major = 1
+abi_minor = 0
+protocols = [
+  { id = 1, major = 1, minor = 1 }, # process, with stack_bytes
+  { id = 2, major = 1, minor = 3 }, # window, with menus
+  { id = 3, major = 1, minor = 1 }, # chosen files, with SIZE
+  { id = 7, major = 1, minor = 1 }, # private data, with files of many blocks
+]
+
+[[resources]]
+name = "icon.svg"
+path = "icon.svg"
+kind = "icon"
+
+[[resources]]
+name = "locale.en"
+path = "locales/en.toml"
+kind = "data"
+
+[[resources]]
+name = "locale.pl"
+path = "locales/pl.toml"
+kind = "data"
