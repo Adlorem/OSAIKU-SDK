@@ -8,7 +8,8 @@ pub const SCROLL: u32 = 3;
 pub const TEXT: u32 = 4;
 pub const ERASE: u32 = 5;
 /// A `ui-slider` position, 0..=10000 basis points, carrying the slider's
-/// action. A press sends one; a drag sends one per changed position.
+/// action. A press sends one; a drag sends one per changed position. Nothing says
+/// that the slider was let go: an undo step holds all that follow each other.
 pub const VALUE: u32 = 6;
 /// Enter (1) or leave/dismiss (0) a help icon. No motion coordinates or action.
 pub const HOVER: u32 = 7;

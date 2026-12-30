@@ -421,6 +421,10 @@ caller-owned document. Paint and publish that document normally. This is lazy
 data retrieval controlled by the application, not an implicit kernel callback.
 An asynchronous provider should retain the previous frame until data arrives.
 
+In a window with menus the menus come last, and the focus after `realize`, because the
+rows have their IDs only then. [view.rs](../examples/paint/src/view.rs) of the paint
+example has the whole order in one place and is made to be copied.
+
 The compiler stores one row prototype; realization expands only visible rows
 and overscan, and hidden lists make no data requests. Scrollbar size reflects
 the entire logical data set. Shared input supports track clicks, thumb dragging
@@ -729,7 +733,7 @@ its alpha counts, drawn in the icon's CSS `color` through
 `Painter::tinted_image` (default `image::tinted_runs`, one `fill_alpha` per
 run of equal alpha). One table then follows every theme and accent, and the
 application colours each icon with a rule such as
-`.badge-icon { color: theme(accent); }`. `generate-icons.py` keeps only
+`.badge-icon { color: theme(accent); }`. `tools/icons.py` keeps only
 the coverage of such sources.
 
 A set whose name starts with `picture-` (`image::PICTURE_PREFIX`) is a picture,
@@ -795,7 +799,7 @@ Major 10 appends one u8 flag to each decoration (`outline_none`, a 13-byte
 record); values other than 0 and 1 are refused. Major 11 appends one u8
 background image (`background_image`, a 14-byte record): zero is none, `n` is
 `appearance::BACKGROUNDS[n - 1]`; larger values are refused.
-Zero selects the literal color; IDs 1 through 14 select the bounded SDK palette.
+Zero selects the literal color; the IDs from 1 to `theme::TOKEN_COUNT` select the bounded SDK palette.
 Unknown IDs are rejected before layout/paint.
 No native struct layout, Rust enum ABI,
 padding, process pointer or callback. Unknown versions/kinds/roles, trailing
@@ -853,8 +857,10 @@ application integration and record paired OS/SDK revisions.
 
 
 The native event record is `input::Event` (56 bytes): presented identity,
-element, kind, signed value, action. Kinds are ACTIVATE, FOCUS, SCROLL,
-TEXT, ERASE and VALUE; SCROLL carries an absolute clamped vertical offset
+element, kind, signed value, action. The constants of
+[input.rs](../ui/src/input.rs) are all kinds, each with a comment on what it carries:
+ACTIVATE, FOCUS, SCROLL, TEXT, ERASE and VALUE for ordinary controls, others for text
+areas, images, keys and menus. SCROLL carries an absolute clamped vertical offset
 (0..1048576), not wheel units. VALUE carries 0..10000 basis points and the
 slider's action; consecutive SCROLL or VALUE events for one element coalesce. Queue capacity is 16 with explicit overflow refusal. Delivery validates
 the presented identity and ancestor states again. Host adapters authenticate

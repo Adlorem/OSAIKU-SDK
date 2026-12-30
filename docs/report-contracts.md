@@ -4,7 +4,7 @@ The experimental catalog v1 is available without an allocator through
 `osaiku_ui::catalog`. The compiler and wire validator use these same component,
 binding and action-target descriptors. The [generated catalog](ui-catalog.md)
 lists components, semantic roles, binding types, local report intentions and
-limits. It is independent of the document wire major, which remains 10.
+limits. It is independent of the document wire major.
 
 Reports use the ordinary native compiler, shared control styles, `Document`
 and wire encoding. `compiler::compile_report` adds admission against a

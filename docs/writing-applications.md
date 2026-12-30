@@ -10,7 +10,7 @@ Three examples go with it. Start from the one that is closest to your program:
 | Example | What it is |
 |---|---|
 | [window-hello](../examples/window-hello) | the smallest window: two buttons and a number |
-| [paint](../examples/paint) | a small editor: workers, a picture that changes, menus, files, undo, a safety copy |
+| [paint](../examples/paint) | a small editor: workers, a picture that changes, menus, a long list, files, undo, a safety copy |
 | [https-download](../examples/https-download) | a window that downloads a file from the internet |
 
 The other guides are references. Look something up in them when you need it; the
@@ -87,7 +87,8 @@ run on your own computer.
 Crates from elsewhere work when they are `no_std` (with `alloc` if they need it)
 and call no operating system. There is no `std`, no libc and no file system. The
 processor counts as a plain x86-64 with SSE2: the system does not keep the registers
-of AVX for a program.
+of AVX for a program. Floating point works on every thread, but `core` lacks `sqrt`,
+`floor`, `sin` and the like: take the crate `libm`.
 
 ## 2. How a window lives
 
@@ -178,25 +179,80 @@ What to know before you draw the first window:
 - **Layout** is `display: flex` in rows and columns. `flex-grow: 1` takes what is
   left, `flex-shrink: 1` gives way, `width: fit-content` is as wide as the text.
   There are no margins and no positions; use `gap`, `padding` and empty elements that
-  grow. The [list of properties](ui-v1.md#styles-and-layout) is complete.
+  grow. The [list of properties](ui-v1.md#styles-and-layout) is complete. What differs
+  most from CSS: `padding` is one number for all sides, and a clear border
+  (`border-width: 0 8px; border-color: #00000000`) makes room on some. A height is
+  never a percentage; `align-items: stretch` on the row does that. An element that
+  grows in a row has no `width` at all. There is no `display: none`: hide with
+  `bind:hidden`, also when the window is narrow, by the width that
+  `render_for_viewport` gives you. `@media (max-width: 560px)` changes sizes.
 - **Text is one line** and is cut where the room ends. For more lines use
   `ui-text-area`, or several elements.
 - **Limits**: 256 elements, 24 levels, 8 KiB of text in a view and 256 bytes in one
-  element. Long lists are [virtual lists](ui-v1.md#virtual-lists-and-lazy-data),
-  which count only the rows that are seen.
+  element. Of a [long list](#long-lists) only the rows that are seen count.
+- **A view beyond a limit is refused as a whole.** The person goes on seeing the last
+  good frame, so the window looks dead, and the log says `application.present
+  declined`. The [kit](#10-trying-it-on-your-own-computer) ends the test instead.
 - **`overflow: auto` draws a scroll bar and moves nothing.** An `input::SCROLL` event
   brings the new position. Remember it, and set `scroll_y` of that node in the bound
   document before the next layout. This needs `Document`, not `PackagedView`.
 - **The mouse wheel** presses the control with the action `wheel-up` or
-  `wheel-down`. Without such a control it does nothing.
+  `wheel-down`, wherever in the window the pointer is. Without such a control it does
+  nothing, also over a list. The control has to be seen: when there is no button for
+  it, use two pictures of one pixel in the colour behind them, as paint does.
+- **The mouse** has one button for you. The middle one does nothing and the right one
+  only cancels a drag. A step of the wheel comes without a place and without the keys
+  that are held.
 - **The focus** is yours to remember. An `input::FOCUS` event names the element;
-  give it to `encode` as the focus of the next frame.
+  give it to `encode` as the focus of the next frame. Pressing a control does not move
+  it by itself.
 - **A slider** has values from 0 to 10000: `Value::Percent(Some(v))` in,
-  `event.value` of an `input::VALUE` event out.
+  `event.value` of an `input::VALUE` event out. Nothing says that it was let go, so
+  put changes of the same value that follow each other into one step of undo.
+- **Choosing a colour**: [`color_field`](../ui/src/color_field.rs) draws the field and
+  finds the colour under the pointer. Its comment has the whole code for it.
 
-`PackagedView` is enough for a window without menus. With menus, or when you must
-know how large an element has become, copy
+`PackagedView` is enough for a window without menus and lists. With them, or when you
+must know how large an element has become, copy
 [view.rs](../examples/paint/src/view.rs): it binds, lays out, and then lets you look.
+
+### Long lists
+
+A `ui-virtual-list` has one row in the markup, and the program is asked only for the
+rows that are seen. In paint it is the list of lines beside the canvas:
+
+```html
+<ui-virtual-list id="lines" source="lines" item-height="32" overscan="2">
+  <template>
+    <button class="line" id="line" action="line" bind:text="line-name" bind:selected="line-on"></button>
+  </template>
+</ui-virtual-list>
+```
+
+```rust
+view.bind(w, m::DOMAIN, &[List { id: "lines", total, scroll }], (width, height))?;
+let rows = view.rows("lines")?;     // which ones are seen: get their texts ready
+w.scroll = rows.scroll;             // never beyond the end
+view.encode(&w.menu, w, w.focus, bytes)
+
+impl Items for Window {             // for a row what `Bindings` is for the view
+    fn get(&self, source: u32, row: u32, name: u32) -> Option<Value<'_>> { ... }
+}
+```
+
+- **The order is fixed**, and `view.rs` keeps it: values, length and scroll position,
+  layout, rows, focus, layout again, menus.
+- **A row is recognized by its name.** The element `line` of row 7 has the id
+  `item_id(symbol("lines"), symbol("line"), 7)`. `Window::go_to` in
+  [app.rs](../examples/paint/src/app.rs) finds the row that was pressed. What that row
+  means is what the *last frame* showed there, which can be older than your data.
+- **Scrolling is yours**: `input::SCROLL` has the new position in pixels, the wheel
+  adds a few rows, and `Rows::reveal` brings a chosen row into sight.
+- **Count the elements** at the height of a large screen. With rows of 32 pixels,
+  2160 pixels show about 65 of them, and every element in a row counts each time.
+  One or two in a row are safe; with more, make the rows higher or the list shorter
+  than the window. A list ends at 1,048,576 pixels, which are 32,768 such rows, so
+  set a limit of your own below that.
 
 ### Menus and keys
 
@@ -210,7 +266,8 @@ The keys of a command belong to its action. A control or an entry with the actio
 `undo` gets Ctrl+Z, `save` gets Ctrl+S, also while the menu is closed. The text
 given to `keys` is only what the menu shows. An entry that is off (`when(false)`)
 takes no key. The names are in `input::COMMANDS`, together with `save`, `save-as`
-and `open`. A package whose view has menus needs the window protocol 1.3, see
+and `open`. Delete and Ctrl+A belong to `delete-selection` and `select-all` while no
+text is being written. A package whose view has menus needs the window protocol 1.3, see
 [the package](#11-the-package).
 
 ## 4. Memory
@@ -257,6 +314,23 @@ if self.engine.returned() { ... }             // in poll: once after each task
 
 What the person does meanwhile waits in `jobs` at the window. So events are never
 lost, and a slow computer shows fewer steps in between.
+
+**One large picture on several threads.** Inside a task, `for_each_chunk_mut` divides
+a slice among the free threads of a pool, of the same one too, and its own:
+
+```rust
+// Whole rows, and no fewer than 16 of them for a thread. Returns when all are done.
+let done = POOL.for_each_chunk_mut(&mut pixels, width, 16, |first, rows| {
+    for (y, row) in (first..).zip(rows.chunks_exact_mut(width)) {
+        draw_row(y, row);
+    }
+});
+```
+
+With no thread free it does everything itself, so give the pool a few more than you
+have workers, and count them in `threads`. On the window thread it is refused and
+nothing has been drawn: the window may not wait for others. The kit refuses it there
+too, but does the parts one after the other.
 
 ## 6. Pictures
 
@@ -312,7 +386,7 @@ self.files.open();                       // or save(name, bytes), save_as(name, 
 // in poll:
 match self.files.poll(now_ms) {
     Some(Done::Opened { name, bytes, scope }) => ...
-    Some(Done::Saved { name }) => ...
+    Some(Done::Saved { name, scope }) => ...
     Some(Done::Cancelled) => ...
     Some(Done::Failed(trouble)) => ...
     None => {}                           // also use files.interval_us()
@@ -323,6 +397,10 @@ What it takes care of, and what you must know to change it:
 
 - Nothing wakes the window after a choice, so it asks ten times a second.
 - A scope belongs to a window. Pass every `submitted` on.
+- The scope of a file that was opened or saved is yours to place. `adopt` makes it the
+  file of the document, which `save` replaces from then on; `release` gives it back.
+  **Release an export**: if the document adopts the PNG that was exported from it, the
+  next Ctrl+S writes the document over that picture.
 - A file on a USB stick can only be read. A scope that was opened for reading and
   writing loses the second right there, and the first save has to ask for a place.
 - The person can choose an existing name for `save_as`. The system asks whether to
@@ -424,6 +502,10 @@ fn the_drawing_can_be_saved() {
 - `click`, `drag`, `wheel`, `key`, `command`, `type_text`, `choose` (from a menu),
   `resize`, `dress` (palette) and `speak` (language) are what a person does. `text`,
   `state`, `place`, `shown`, `entries` and `picture` are what they see.
+- In a list, `lines[3].line` is the element `line` of the fourth row:
+  `desk.click("lines[3].line")`.
+- `press`, `move_to` and `release` are for what happens in the middle of a drag, and
+  `lose_pointer` takes the pointer away there.
 - `choose_file`, `choose_usb_file`, `save_as` and `cancel_file` answer the Files
   window; `hand_over` opens a file from there.
 - `fill_disk`, a missing permission in the package, `put_file` over a file in use and
@@ -482,31 +564,40 @@ refuses the package instead of running it wrongly:
 | Id | For | Version |
 |---|---|---|
 | 1 | every program | 1.1 with `stack_bytes` |
-| 2 | every window | 1.3 with menus, else 1.1 |
-| 3 | chosen files | 1.1 with `SIZE`, 1.3 with `END` and `NO_SPACE` |
+| 2 | every window | 1.0; 1.1 with `window_buffer::PrivateBytes`, 1.2 with `ui-ring`, 1.3 with menus |
+| 3 | chosen files | 1.1 with `SIZE`, 1.3 with `END` |
 | 7 | private data | 1.1 with files above 4 KiB |
 | 10 | the internet | 1.0 |
+
+Nothing checks that this list is complete. A version that is too low only means that a
+system from before the feature takes the package and fails later. `NO_SPACE` needs no
+entry: a system from before 1.3 says `FAILED` instead.
 
 The icon is an SVG of its own without text, scripts or links. Every language that you
 ship is a resource named `locale.<tag>`.
 
-Building and signing, from the SDK's folder; the
-[key](application-packages.md#tools) is 32 random bytes that stay outside of every
-repository:
+Building and signing, from the SDK's folder. `new-key` is for the first time only: the
+[seed](application-packages.md#tools) signs every later version of your program, so
+keep it in a safe place outside of every repository, and never give it away.
 
 ```text
+pip install -r tools/requirements-package.txt
+python tools/package.py new-key --key /private/publisher.seed --public-key publisher.osakey
 cargo build -p osaiku-package --example package-check
 python tools/package.py --checker target/debug/examples/package-check pack ../my-app/package.toml --executable ../my-app/target/x86_64-osaiku-user/release/my-app --key /private/publisher.seed --output my-app.osapp
 python tools/package.py --checker target/debug/examples/package-check inspect my-app.osapp
 ```
 
 The person installs it with Package Manager from a file. The first time they also
-approve your public key, a file of 32 bytes with the ending `.osakey`, by comparing
-its fingerprint with the one that you publish.
+approve your public key, the `.osakey` file, by comparing its fingerprint with the one
+that `new-key` printed and that you publish.
 
 ## 12. Before you call it finished
 
-- The window at its smallest and its largest, in both palettes and with large text.
+- The window at its smallest and its largest, in both palettes and with large text. It
+  opens at 70 % of the screen and can fill it. On a screen of 1024 x 768 it can be made
+  as small as 341 x 227 pixels with its title bar, on 1920 x 1080 as 480 x 320. Contents
+  of 320 x 180 and of 3840 x 2160 cover all of it.
 - Everything with the keyboard alone, and every icon button with a word.
 - A file that is damaged, too large, on a USB stick, changed by another program; a
   full disk; the Files window closed without a choice.

@@ -2,6 +2,42 @@
 //! field with a hue strip beside it. The application owns the pixels and
 //! passes pointer positions through the same geometry, so a press lands on
 //! the colour that is drawn there. Use `drag-pointer` on the image.
+//!
+//! The picture has to be as large as its element, so that positions in both are
+//! the same: give the element a size and `text-size-adjust: none`. The gap between
+//! the parts is clear, so its name must not start with `picture-`.
+//!
+//! ```
+//! use osaiku_ui::{color_field::*, input::{self, Event}};
+//!
+//! struct Field { color: Hsv, held: Option<Part> }
+//! impl Field {
+//!     /// Same as in the style sheet.
+//!     const SIZE: (usize, usize) = (200, 120);
+//!     /// The events of the image. True when the colour is another one.
+//!     fn event(&mut self, event: &Event) -> bool {
+//!         let at = event.image_position().map(|(x, y)| (x as usize, y as usize));
+//!         match (event.kind, at) {
+//!             (input::IMAGE_PRESS, Some(at)) => self.held = hit(Self::SIZE, at),
+//!             (input::IMAGE_DRAG, Some(_)) => {}
+//!             _ => self.held = None,
+//!         }
+//!         let (Some(part), Some(at)) = (self.held, at) else { return false };
+//!         self.color = value(Self::SIZE, at, part, self.color);
+//!         true
+//!     }
+//!     /// After every change, for `images()`.
+//!     fn draw(&self, pixels: &mut [u32]) { render(pixels, Self::SIZE, self.color) }
+//! }
+//! let mut field = Field { color: Hsv::from_rgb(0xdc2626), held: None };
+//! let mut pixels = vec![0; 200 * 120];
+//! field.draw(&mut pixels);
+//! assert_eq!(pixels[0], 0xffff_ffff); // no saturation, full brightness
+//! // Somebody types the grey of a text: the hue stays for the next drag.
+//! field.color = field.color.follow(0x808080);
+//! assert_eq!((field.color.hue, field.color.saturation), (0, 0));
+//! # let _ = Field::event;
+//! ```
 
 use crate::pixel_control::{canvas, value_at};
 

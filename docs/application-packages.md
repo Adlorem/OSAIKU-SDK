@@ -39,9 +39,11 @@ python tools/package.py --checker target/debug/examples/package-check verify hel
 
 On Windows the checker has `.exe`. An OS checkout may configure a different
 Cargo target directory; pass that actual checker path. Seed and public key
-files contain exactly 32 raw bytes each. Generate keys with a trusted Ed25519
-implementation, keep seeds outside repository checkouts, and approve the public
-key fingerprint independently. Packages contain only the fingerprint, not a
+files contain exactly 32 raw bytes each. `new-key --key NEW.seed --public-key
+NEW.osakey` makes such a pair and prints the fingerprint. It overwrites nothing and
+refuses a seed inside a repository. Another trusted Ed25519 implementation does as
+well. Keep seeds outside repository checkouts, and approve the public key fingerprint
+independently. Packages contain only the fingerprint, not a
 trusted key. The tool refuses private-key paths inside SDK or containing
 repository roots. The committed test key/vectors are public test material and
 must never be approved for production. Test key files are ephemeral.
@@ -94,10 +96,9 @@ table. Accepted stable identifiers are `other`, `system`, `utilities`, `office`,
 An unknown identifier is refused before publishing a package. Categories are
 signed discovery metadata; they grant no permissions, roles or trust.
 
-The shell supplies category labels independently of these stable identifiers;
-the current Start menu uses Polish labels. Its all-applications tab is a filter,
-not a manifest category. System-wide multilingual support is planned separately;
-stable category identifiers must not become translated strings. Packages without
+The shell supplies category labels in the language of the person, independently of
+these stable identifiers. Its all-applications tab is a filter, not a manifest
+category. Category identifiers must not become translated strings. Packages without
 the field remain readable and use the `other` category.
 
 The release manifests classify Themes and System Manager as System, Document
@@ -574,8 +575,9 @@ row alone grants no access.
 The token binds actual endpoint, launch context/policy, window incarnation and
 exact native object/version or USB attachment/entry. READ returns up to 4096
 bytes at an offset. REPLACE atomically replaces a native file with 0–4096 bytes
-and advances only that scope's expected version. USB scopes are read-only;
-requesting WRITE for USB is refused. A larger file goes in parts, see below.
+and advances only that scope's expected version. USB scopes are read-only: a request
+for READ and WRITE gets a scope that only reads, and one for WRITE alone is refused.
+A larger file goes in parts, see below.
 CANCEL releases a pending request or scope.
 Closing the window, process reuse, changed authority/policy and detached media
 invalidate access. There are at most 64 scopes and one pending chooser.
@@ -890,7 +892,8 @@ appearance still requires the independently approved appearance permission.
 The wallpaper is system appearance state; it is not a private application file.
 
 The OS build verifier exports Themes and the public SDK, which has the `image`
-library, into a temporary workspace. `tools/ci/test-sdk-native.py --example themes`
+library, into a temporary workspace. The scripts below `tools/ci` are part of the OS
+repository, not of this SDK. `tools/ci/test-sdk-native.py --example themes`
 and `--example window-hello` preserve source/ELF hashes and validate mappings.
 `tools/ci/test-installed-sdk-apps.py --output target/application-installation/a6-installed`
 builds both, creates **test-only** signed fixtures and exercises actual OSAIFS

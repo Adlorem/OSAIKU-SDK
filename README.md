@@ -10,7 +10,7 @@ MIT licensed. Its interfaces are young and can still change.
 **[Writing an application](docs/writing-applications.md)** goes the whole way, from an
 empty folder to a signed package, along two examples: a
 [counter](examples/window-hello), the smallest window, and a
-[small paint program](examples/paint) with workers, menus, files, undo and a safety
+[small paint program](examples/paint) with workers, menus, a list, files, undo and a safety
 copy. Coding agents begin with [AGENTS.md](AGENTS.md), which points to the same page.
 
 ```text
