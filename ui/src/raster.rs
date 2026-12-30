@@ -80,7 +80,7 @@ impl Band<'_> {
     fn image_rows(
         &mut self,
         at: Rect,
-        image: &'static crate::image::Image,
+        image: &crate::image::FrameImage<'_>,
         clip: Rect,
         mut paint: impl FnMut(&mut [u8], &[u32]),
     ) {
@@ -140,8 +140,24 @@ impl Painter for Band<'_> {
         r.width != 0 && r.height != 0
     }
     fn image(&mut self, at: Rect, image: &'static crate::image::Image, clip: Rect) {
+        self.frame_image(at, image, clip, false);
+    }
+    fn picture(&mut self, at: Rect, image: &'static crate::image::Image, clip: Rect) {
+        self.frame_image(at, image, clip, true);
+    }
+    fn frame_image(
+        &mut self,
+        at: Rect,
+        image: &crate::image::FrameImage<'_>,
+        clip: Rect,
+        opaque: bool,
+    ) {
         self.image_rows(at, image, clip, |row, pixels| {
-            if pixels.iter().all(|&pixel| pixel >> 24 == 255) {
+            if opaque {
+                for (dst, &pixel) in row.chunks_exact_mut(4).zip(pixels) {
+                    dst.copy_from_slice(&crate::image::marked(pixel).to_le_bytes());
+                }
+            } else if pixels.iter().all(|&pixel| pixel >> 24 == 255) {
                 for (dst, pixel) in row.chunks_exact_mut(4).zip(pixels) {
                     dst.copy_from_slice(&pixel.to_le_bytes());
                 }
@@ -158,13 +174,6 @@ impl Painter for Band<'_> {
                         }
                     }
                 }
-            }
-        });
-    }
-    fn picture(&mut self, at: Rect, image: &'static crate::image::Image, clip: Rect) {
-        self.image_rows(at, image, clip, |row, pixels| {
-            for (dst, &pixel) in row.chunks_exact_mut(4).zip(pixels) {
-                dst.copy_from_slice(&crate::image::marked(pixel).to_le_bytes());
             }
         });
     }

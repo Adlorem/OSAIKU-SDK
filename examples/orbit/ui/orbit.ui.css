@@ -1,0 +1,14 @@
+main { padding: 12px; gap: 8px; }
+.bar { flex-direction: row; height: 38px; gap: 6px; align-items: center; }
+.space { flex-grow: 1; height: 26px; vertical-align: middle; }
+.middle { flex-direction: row; height: 0px; flex-grow: 1; align-items: stretch; background-color: #091224; }
+#art { flex-grow: 1; }
+#settings { height: 26px; vertical-align: middle; text-align: center; color: theme(soft); }
+button:selected { background-color: theme(selected); }
+.tool { flex-grow: 1; }
+@media (max-width: 560px) {
+  main { padding: 4px; gap: 4px; }
+  .bar { gap: 3px; }
+  #tabs { flex-wrap: wrap; height: 76px; }
+  #tools { flex-wrap: wrap; height: 76px; }
+}

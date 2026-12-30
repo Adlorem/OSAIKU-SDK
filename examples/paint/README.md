@@ -4,6 +4,10 @@ A small editor, and the example to start an application of your own from. It
 paints, undoes, goes back to any line in a list, opens PNG, JPEG and BMP, saves PNG,
 and brings back what was not saved when it ended.
 
+Paint accepts files up to 64 MiB with at most 2048 pixels per side. It waits
+for outstanding edits before deciding whether New or Open needs confirmation.
+The example keeps its icons in `images()` and lends the canvas through `pictures()`.
+
 [Writing an application](../../docs/writing-applications.md) goes through it.
 Five of its modules know nothing of a drawing and are made to be copied:
 

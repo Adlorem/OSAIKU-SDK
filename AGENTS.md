@@ -4,7 +4,8 @@ To write or change a **program with a window**, read
 [docs/writing-applications.md](docs/writing-applications.md) from beginning to end
 before the first line of code. It is short, and the traps that cost the most time are
 in it. Then open the example that is closest: [examples/window-hello](examples/window-hello)
-for a small window, [examples/paint](examples/paint) for an editor.
+for a small window, [examples/paint](examples/paint) for an editor or
+[examples/orbit](examples/orbit) for independent documents and cancellation.
 
 Do not read the other guides through. They are references of a thousand lines each, and
 large parts of them are about the system. Search them for the element, the property or
@@ -23,8 +24,11 @@ How to work:
    show there.
 5. Try the bad days: cancel, a full disk, a USB stick, `crash`, a small window, another
    language.
-6. Do not claim more than you have seen. The kit shows neither speed nor memory limits nor
-   drawing by a graphics card.
+6. [Simulate a memory budget and service failures](docs/testkit-services.md).
+   The kit counts allocations in an instrumented host test. Check native
+   behaviour in a [disposable OSAIKU guest](docs/qemu-lab.md) when a test
+   image is available. Report separately what ran on the host and in the guest.
+   Neither measures a physical graphics card or real hardware performance.
 
 Never put a signing key into a repository or a package. Never go round the file picker:
 the kernel refuses it, and the person would lose control over their files.

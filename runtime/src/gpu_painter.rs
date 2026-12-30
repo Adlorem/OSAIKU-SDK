@@ -508,6 +508,18 @@ impl<F: FnMut(&mut Command) -> Result<(), u32>> Painter for GpuPainter<'_, F> {
     fn picture(&mut self, at: Rect, image: &'static osaiku_ui::image::Image, clip: Rect) {
         self.strips(at, image, clip, true);
     }
+    fn frame_image(
+        &mut self,
+        at: Rect,
+        image: &osaiku_ui::image::FrameImage<'_>,
+        clip: Rect,
+        opaque: bool,
+    ) {
+        self.strips(at, image, clip, opaque);
+        // Strips carry raw addresses. Submit the last batch while the
+        // caller still lends us its pixels.
+        self.flush();
+    }
 }
 /// Whether every pixel has the mark of a picture. A strip without it costs no
 /// more than its first pixels.
@@ -521,7 +533,7 @@ impl<F: FnMut(&mut Command) -> Result<(), u32>> GpuPainter<'_, F> {
     fn strips(
         &mut self,
         at: Rect,
-        image: &'static osaiku_ui::image::Image,
+        image: &osaiku_ui::image::FrameImage<'_>,
         clip: Rect,
         picture: bool,
     ) {

@@ -48,6 +48,8 @@ fn encoded(markup: &str, style: &str) -> Result<Vec<u8>, String> {
 /// The package ships the same files as signed resources, and there any other
 /// language too.
 pub fn languages(id: &str) {
+    // Also discover a translation added after an English-only build.
+    println!("cargo:rerun-if-changed=locales");
     let english = read("locales/en.toml");
     let polish = Path::new("locales/pl.toml");
     let polish = polish.exists().then(|| read("locales/pl.toml"));

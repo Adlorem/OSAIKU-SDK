@@ -106,6 +106,18 @@ role = "status"
 text = "No safety copy could be made"
 role = "status"
 
+[messages."msg.forget-failed"]
+text = "Could not remove the old safety copy. Will retry."
+role = "status"
+
+[messages."msg.file-too-large"]
+text = "The file is larger than 64 MiB"
+role = "status"
+
+[messages."msg.no-memory"]
+text = "Not enough memory to open this picture"
+role = "status"
+
 [messages."msg.denied"]
 text = "The system does not allow this"
 role = "status"

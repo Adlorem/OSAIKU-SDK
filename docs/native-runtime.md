@@ -10,12 +10,12 @@ Of this reference such a program needs
 [Retained application images](#retained-application-images). The other chapters
 describe the interfaces between parts of the system.
 
-`osaiku-runtime` 0.1.0 is a `no_std`, allocation-free crate with no external or
-private OS dependencies. It is the canonical source for the x86_64 interrupt
+On OSAIKU, `osaiku-runtime` 0.2.0 is a `no_std` crate that needs no allocator
+or private OS sources. It is the canonical source for the x86_64 interrupt
 calling convention, `ProcessId`/`ProcessEndpoint`, native error codes and the
 initial syscall-number subset, session memory metadata, window broker status and UI event transport.
-Its dependencies are the public sibling `osaiku-ui` and `osaiku-package` crates,
-without UI compiler features. The OS ABI reexports these contracts; its
+The [manifest](../runtime/Cargo.toml) lists the SDK crates and third-party
+dependencies it uses. The OS ABI reexports these contracts; its
 `user_rt` delegates traps to this implementation. The OS still owns admission,
 pointer validation, permissions, scheduling and lifecycle policy.
 
@@ -775,6 +775,12 @@ All presentation and sealing stays on the owning thread.
 way to hand a value to such a task and get it back.
 
 ### Retained application images
+
+`WindowApplication::images` returns the permanent image sets, such as the icons
+compiled into a program. `WindowApplication::pictures` can also lend the scene
+a [PictureSource](../ui/src/image.rs). It supplies a `FrameImage` for a named
+`ui-icon` from the current frame. The pixels borrow the source. A painter must
+finish reading them before `frame_image` returns. See the [editor example](../examples/paint/src/pictures.rs).
 
 A hosted window that already paints a bitmap can return true from
 `WindowApplication::prefer_shared_surface`. The SDK keeps two reusable

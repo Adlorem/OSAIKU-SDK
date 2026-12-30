@@ -4,13 +4,30 @@
 
 /// One size of an image: straight ARGB rows, alpha in the top byte.
 #[derive(Clone, Copy, Debug)]
-pub struct Image {
+pub struct FrameImage<'a> {
     pub width: u16,
     pub height: u16,
-    pub pixels: &'static [u32],
+    pub pixels: &'a [u32],
 }
 
-impl Image {
+/// A built-in image. A painter may keep this one beyond the current frame.
+pub type Image = FrameImage<'static>;
+
+/// Pictures owned by a window. A returned image borrows its pixels from
+/// the source until the scene is done with them. Use a zero size for an
+/// empty picture and `None` for a name the window does not know.
+///
+/// ```compile_fail
+/// use osaiku_ui::image::PictureSource;
+/// fn keep(source: &dyn PictureSource) -> &'static [u32] {
+///     source.picture("picture-canvas").unwrap().pixels
+/// }
+/// ```
+pub trait PictureSource: Sync {
+    fn picture(&self, name: &str) -> Option<FrameImage<'_>>;
+}
+
+impl FrameImage<'_> {
     /// The pixel at (x, y) inside the image; transparent outside it.
     pub fn pixel(&self, x: u32, y: u32) -> u32 {
         if x >= u32::from(self.width) || y >= u32::from(self.height) {
@@ -49,7 +66,7 @@ impl ImageSet {
 pub fn runs<P: crate::paint::Painter + ?Sized>(
     painter: &mut P,
     at: crate::layout::Rect,
-    image: &'static Image,
+    image: &FrameImage<'_>,
     clip: crate::layout::Rect,
 ) {
     fill_runs(painter, at, image, None, clip);
@@ -85,7 +102,7 @@ pub const fn marked(pixel: u32) -> u32 {
 pub fn tinted_runs<P: crate::paint::Painter + ?Sized>(
     painter: &mut P,
     at: crate::layout::Rect,
-    image: &'static Image,
+    image: &FrameImage<'_>,
     color: u32,
     alpha: u8,
     clip: crate::layout::Rect,
@@ -96,7 +113,7 @@ pub fn tinted_runs<P: crate::paint::Painter + ?Sized>(
 fn fill_runs<P: crate::paint::Painter + ?Sized>(
     painter: &mut P,
     at: crate::layout::Rect,
-    image: &'static Image,
+    image: &FrameImage<'_>,
     tint: Option<(u32, u8)>,
     clip: crate::layout::Rect,
 ) {

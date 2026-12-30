@@ -4,7 +4,7 @@
 //! and the application gets a scope: the right to that one file. Nothing here
 //! waits, so the window thread can do it: call [`Files::poll`] as often as
 //! [`Files::interval_us`] says.
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 use osaiku_runtime::{
     launch::permission::{SELECTED_FILE_READ, SELECTED_FILE_WRITE},
     packages::status,
@@ -12,8 +12,9 @@ use osaiku_runtime::{
 };
 use osaiku_ui::Identity;
 
-/// Larger files are refused before they are read.
-const MAX_BYTES: u64 = 256 << 20;
+/// Leave most of Paint's 256 MiB budget for both drawings, history,
+/// worker buffers, private copies and the window. Check before reading.
+const MAX_BYTES: u64 = 64 << 20;
 /// How long a store that is in use is asked again.
 const PATIENCE_MS: u64 = 10_000;
 /// One turn of the window takes no longer than this.
@@ -28,6 +29,7 @@ pub enum Trouble {
     Changed,
     NoSpace,
     TooLarge,
+    NoMemory,
     Failed,
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -59,7 +61,7 @@ enum Step {
     Choice,
     Name,
     Size,
-    Read,
+    Read(usize),
     Begin,
     Write,
 }
@@ -213,6 +215,7 @@ impl Files {
             status::STALE => Done::Failed(Trouble::Changed),
             NO_SPACE => Done::Failed(Trouble::NoSpace),
             TOO_LARGE => Done::Failed(Trouble::TooLarge),
+            NO_MEMORY => Done::Failed(Trouble::NoMemory),
             _ => Done::Failed(Trouble::Failed),
         }
     }
@@ -255,23 +258,19 @@ impl Files {
             Step::Size => {
                 self.call(SIZE, 0, 0)?;
                 let size = self.answer().try_into().map_or(0, u64::from_le_bytes);
-                if size > MAX_BYTES {
-                    return Err(TOO_LARGE);
-                }
-                (self.bytes, self.at) = (vec![0; size as usize], 0);
-                self.step = Step::Read;
+                self.bytes = file_buffer(size)?;
+                self.step = Step::Read(size as usize);
             }
-            Step::Read => {
-                let part = CAPACITY.min(self.bytes.len() - self.at);
+            Step::Read(size) => {
+                let part = CAPACITY.min(size - self.bytes.len());
                 if part != 0 {
-                    self.call(READ, self.at, part)?;
+                    self.call(READ, self.bytes.len(), part)?;
                     if self.reply.length != part as u64 {
                         return Err(status::STALE);
                     }
-                    self.bytes[self.at..][..part].copy_from_slice(&self.reply.bytes[..part]);
-                    self.at += part;
+                    self.bytes.extend_from_slice(&self.reply.bytes[..part]);
                 }
-                if self.at == self.bytes.len() {
+                if self.bytes.len() == size {
                     return Ok(Some(Done::Opened {
                         name: self.name.clone(),
                         bytes: core::mem::take(&mut self.bytes),
@@ -339,3 +338,29 @@ impl Files {
 }
 /// Not one of the system's numbers.
 const TOO_LARGE: u64 = u64::MAX;
+const NO_MEMORY: u64 = u64::MAX - 1;
+
+fn file_buffer(size: u64) -> Result<Vec<u8>, u64> {
+    if size > MAX_BYTES {
+        return Err(TOO_LARGE);
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size as usize)
+        .map_err(|_| NO_MEMORY)?;
+    // Fill only the blocks that arrive, without zeroing the whole file first.
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_large_sizes_before_allocating() {
+        for size in [MAX_BYTES + 1, 256 << 20, u64::MAX] {
+            assert_eq!(file_buffer(size), Err(TOO_LARGE));
+        }
+        let small = file_buffer(17).unwrap();
+        assert!(small.is_empty() && small.capacity() >= 17);
+    }
+}

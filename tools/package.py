@@ -102,6 +102,10 @@ def new_key(seed, public):
     seed = private_path(seed, seed.resolve().parents)
     if public.suffix != ".osakey":
         raise ValueError("the public key needs the ending .osakey")
+    # Check before creating either file. Even a failed command must never
+    # leave a seed under the name the publisher will distribute.
+    if seed == public.resolve() or seed.suffix.casefold() == ".osakey":
+        raise ValueError("use a separate private file without the .osakey extension")
     if seed.exists() or public.exists():
         raise ValueError("a key is never overwritten")
     key = Ed25519PrivateKey.generate()

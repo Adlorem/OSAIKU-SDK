@@ -125,7 +125,7 @@ impl HostedRaster {
         checkpoint: impl FnMut() -> Result<(), isize>,
     ) -> Result<Handle, RasterError> {
         self.publish_with_damage(
-            offer, wire, images, None, None, false, true, exchange, checkpoint,
+            offer, wire, images, None, None, None, false, true, exchange, checkpoint,
         )
     }
 
@@ -135,6 +135,7 @@ impl HostedRaster {
         wire: &[u8],
         images: &'static [osaiku_ui::image::ImageSet],
         letters: Option<(u32, &dyn osaiku_ui::text_area::Letters)>,
+        pictures: Option<&dyn osaiku_ui::image::PictureSource>,
         _damage: Option<Rect>,
         prefer_shared: bool,
         defer_video: bool,
@@ -176,7 +177,8 @@ impl HostedRaster {
         .map_err(RasterError::View)?
         .with_theme(theme)
         .with_accent(accent)
-        .with_images(images);
+        .with_images(images)
+        .with_pictures(pictures);
         let scene = match letters {
             Some((element, letters)) => scene.with_letters(element, letters),
             None => scene,

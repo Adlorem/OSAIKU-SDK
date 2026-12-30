@@ -425,6 +425,17 @@ name = "osaiku-network-protocol"
 version = "0.1.0"
 
 [[package]]
+name = "osaiku-orbit"
+version = "0.1.0"
+dependencies = [
+ "osaiku-build",
+ "osaiku-heap",
+ "osaiku-image",
+ "osaiku-runtime",
+ "osaiku-ui",
+]
+
+[[package]]
 name = "osaiku-package"
 version = "0.1.0"
 dependencies = [

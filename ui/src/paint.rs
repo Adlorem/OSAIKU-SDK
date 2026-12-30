@@ -97,6 +97,17 @@ pub trait Painter {
     fn picture(&mut self, at: Rect, image: &'static crate::image::Image, clip: Rect) {
         self.image(at, image, clip);
     }
+    /// Pixels borrowed for this call. Unlike built-in images, they cannot
+    /// be retained by a painter for a later frame.
+    fn frame_image(
+        &mut self,
+        at: Rect,
+        image: &crate::image::FrameImage<'_>,
+        clip: Rect,
+        _opaque: bool,
+    ) {
+        crate::image::runs(self, at, image, clip);
+    }
 }
 
 /// Whether a colour is nearer to white than to black.
@@ -194,6 +205,7 @@ pub struct Scene<'a, L = Layout> {
     images: &'a [crate::image::ImageSet],
     /// The letters of one text area.
     letters: Option<(u32, &'a dyn Letters)>,
+    pictures: Option<&'a dyn crate::image::PictureSource>,
 }
 pub struct Semantic<'a> {
     pub id: u32,
@@ -269,6 +281,7 @@ impl<'a> Scene<'a> {
             accent: 0,
             images: &[],
             letters: None,
+            pictures: None,
         })
     }
     /// Compose host-owned slots without creating a second paint/input layout.
@@ -287,6 +300,7 @@ impl<'a> Scene<'a> {
             accent: 0,
             images: &[],
             letters: None,
+            pictures: None,
         })
     }
     /// Native hosts use offsets from the immutable submitted recipe.
@@ -312,6 +326,7 @@ impl<'a> Scene<'a> {
             accent: 0,
             images: &[],
             letters: None,
+            pictures: None,
         })
     }
 }
@@ -346,6 +361,7 @@ impl<'a> Scene<'a, &'a Layout> {
             accent: 0,
             images: &[],
             letters: None,
+            pictures: None,
         })
     }
 }
@@ -364,6 +380,7 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
             accent: 0,
             images: &[],
             letters: None,
+            pictures: None,
         })
     }
     /// Select the host's palette for this immutable frame. Layout and semantic
@@ -411,6 +428,12 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
     /// application's own.
     pub fn with_letters(mut self, element: u32, letters: &'a dyn Letters) -> Self {
         self.letters = Some((element, letters));
+        self
+    }
+
+    /// Changing pictures alongside the built-in images. Fixed names win.
+    pub fn with_pictures(mut self, pictures: Option<&'a dyn crate::image::PictureSource>) -> Self {
+        self.pictures = pictures;
         self
     }
 
@@ -843,11 +866,19 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                 }
                 Kind::Separator => painter.fill(Rect { height: 1, ..r }, color, p.clip),
                 Kind::Icon => {
-                    let set = self.image_named(self.text_of(i));
-                    let image = set.and_then(|set| set.fit(r.width, r.height));
-                    if let (Some(set), Some(image)) = (set, image) {
-                        // Centred in the content box, at its built size; a
-                        // `tint-` set is a mask drawn in the element's colour.
+                    let name = self.text_of(i);
+                    let set = self.image_named(name);
+                    let built = set.and_then(|set| set.fit(r.width, r.height));
+                    let frame = if set.is_none() {
+                        self.pictures.and_then(|source| source.picture(name))
+                    } else {
+                        None
+                    };
+                    let fits = frame.as_ref().filter(|image| {
+                        u32::from(image.width) <= r.width && u32::from(image.height) <= r.height
+                    });
+                    let image: Option<&crate::image::FrameImage<'_>> = built;
+                    if let Some(image) = image.or(fits) {
                         let (w, h) = (u32::from(image.width), u32::from(image.height));
                         let at = Rect {
                             x: r.x + ((r.width - w) / 2) as i32,
@@ -855,12 +886,22 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                             width: w,
                             height: h,
                         };
-                        if set.name.starts_with(crate::image::TINT_PREFIX) {
-                            painter.tinted_image(at, image, color, 255, p.clip);
-                        } else if set.name.starts_with(crate::image::PICTURE_PREFIX) {
-                            painter.picture(at, image, p.clip);
-                        } else {
-                            painter.image(at, image, p.clip);
+                        let opaque = name.starts_with(crate::image::PICTURE_PREFIX);
+                        let tint = name.starts_with(crate::image::TINT_PREFIX);
+                        if let Some(icon) = built {
+                            if tint {
+                                painter.tinted_image(at, icon, color, 255, p.clip);
+                            } else if opaque {
+                                painter.picture(at, icon, p.clip);
+                            } else {
+                                painter.image(at, icon, p.clip);
+                            }
+                        } else if w != 0 && h != 0 {
+                            if tint {
+                                crate::image::tinted_runs(painter, at, image, color, 255, p.clip);
+                            } else {
+                                painter.frame_image(at, image, p.clip, opaque);
+                            }
                         }
                     } else if set.is_some_and(|set| set.images.is_empty()) {
                         // The application has not drawn it yet.

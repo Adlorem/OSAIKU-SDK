@@ -58,11 +58,15 @@
 //! // picture.save("target/counter.png") writes what a person would see.
 //! ```
 //!
-//! What it does not show: how fast the computer of a person is, how much memory
-//! it has left, drawing by a GPU, and the limits of `memory_bytes` and
-//! `stack_bytes`. A worker has its real stack in an optimized build only, so run
-//! `cargo test --release` too before you ship.
+//! For allocation failures install [Metered] as the global allocator in your
+//! test binary. [Computer::for_package] sets the budget. [Computer::memory]
+//! reports usage. [Computer::expect_network] replays a service exchange.
+//! The kit does not measure native speed, stacks, memory pressure outside the
+//! process or GPU drawing. Run cargo test --release for worker stack coverage.
 mod computer;
+mod services;
+pub use osaiku_runtime::host::memory::{Memory, Metered, Usage};
+pub use services::Exchange;
 mod desk;
 mod font;
 mod picture;

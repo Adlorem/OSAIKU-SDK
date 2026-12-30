@@ -109,15 +109,23 @@ impl Painting {
         };
         let (left, right) = side(from.0, to.0, self.width);
         let (top, bottom) = side(from.1, to.1, self.height);
+        let mut changed = false;
         for y in top..bottom {
             for x in left..right {
                 let i = (y * self.width + x) as usize;
                 let cover = cover(from, to, (x as i32, y as i32), stroke.size);
                 if cover > stroke.cover[i] {
                     stroke.cover[i] = cover;
-                    self.pixels[i] = mix(stroke.before[i], stroke.color, cover);
+                    let pixel = mix(stroke.before[i], stroke.color, cover);
+                    changed |= pixel != self.pixels[i];
+                    self.pixels[i] = pixel;
                 }
             }
+        }
+        // Keep the last pointer position even when a drag starts outside
+        // the drawing. Only pixels that changed count towards undo and save.
+        if !changed {
+            return;
         }
         stroke.area = stroke.area.with(Area {
             x: left,
@@ -142,8 +150,10 @@ impl Painting {
     /// The line does not count, for instance because the window lost the pointer.
     pub fn cancel(&mut self) {
         if let Some(stroke) = self.stroke.take() {
-            self.pixels = stroke.before;
-            self.revision += 1;
+            if stroke.area.width != 0 {
+                self.pixels = stroke.before;
+                self.revision += 1;
+            }
         }
     }
     fn remember(&mut self, step: Step) {
@@ -198,7 +208,7 @@ impl Painting {
         let shrink = shrink(self.width, room.0)
             .max(shrink(self.height, room.1))
             .max(1);
-        let (width, height) = (self.width / shrink, self.height / shrink);
+        let (width, height) = (self.width.div_ceil(shrink), self.height.div_ceil(shrink));
         out.clear();
         if shrink == 1 {
             out.extend_from_slice(&self.pixels);
@@ -206,9 +216,11 @@ impl Painting {
             for y in 0..height {
                 for x in 0..width {
                     let mut sum = [0; 3];
-                    for row in 0..shrink {
+                    let rows = shrink.min(self.height - y * shrink);
+                    let columns = shrink.min(self.width - x * shrink);
+                    for row in 0..rows {
                         let start = ((y * shrink + row) * self.width + x * shrink) as usize;
-                        for pixel in &self.pixels[start..start + shrink as usize] {
+                        for pixel in &self.pixels[start..start + columns as usize] {
                             let [b, g, r, _] = pixel.to_le_bytes();
                             sum = [
                                 sum[0] + u32::from(b),
@@ -217,7 +229,7 @@ impl Painting {
                             ];
                         }
                     }
-                    let [b, g, r] = sum.map(|sum| (sum / (shrink * shrink)) as u8);
+                    let [b, g, r] = sum.map(|sum| (sum / (rows * columns)) as u8);
                     out.push(u32::from_le_bytes([b, g, r, 0xff]));
                 }
             }
@@ -343,7 +355,11 @@ impl Rows for Reading {
         if width > MAX_SIDE || height > MAX_SIDE {
             return Err(Error::Size);
         }
-        self.0 = Painting::new(width, height);
+        let count = (width * height) as usize;
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(count).map_err(|_| Error::Sink)?;
+        pixels.resize(count, WHITE);
+        self.0 = Painting::of(width, height, pixels);
         Ok(())
     }
     fn row(&mut self, y: u32, pixels: &[u32]) -> Result<(), Error> {
@@ -395,7 +411,10 @@ mod tests {
         let mut painting = Painting::new(64, 48);
         let lines = MAX_STEPS as u32 + 2;
         for i in 0..lines as i32 {
-            dot(&mut painting, (i % 64, i % 48));
+            // Paint over a previous pass in a different colour.
+            let color = if (i / 192) % 2 == 0 { RED } else { WHITE };
+            painting.press((i % 64, i % 48), color, 1);
+            painting.release();
         }
         assert_eq!(history(&painting), (2, lines - 2, 0));
         let last = painting.pixels.clone();
@@ -453,12 +472,41 @@ mod tests {
         );
     }
     #[test]
+    fn partial_blocks_keep_the_edges_and_their_own_weight() {
+        for (w, h) in [(1, 2048), (2048, 1), (101, 101)] {
+            let mut painting = Painting::new(w, h);
+            *painting.pixels.last_mut().unwrap() = RED;
+            let frame = painting.draw((60, 60), Vec::new());
+            assert!(frame.width > 0 && frame.height > 0);
+            let last = *frame.pixels.last().unwrap();
+            assert_ne!(last, WHITE);
+            if w == 101 {
+                assert_eq!(last, RED);
+            }
+        }
+    }
+
+    #[test]
+    fn unchanged_pixels_do_not_start_history_or_dirty_the_document() {
+        let mut painting = Painting::new(10, 10);
+        dot(&mut painting, (-20, 2));
+        painting.press((5, 5), WHITE, 3);
+        painting.release();
+        painting.press((-8, 2), RED, 1);
+        assert_eq!((painting.revision, painting.history().done), (0, 0));
+        painting.line_to((3, 2));
+        painting.release();
+        assert_eq!((painting.revision, painting.history().done), (1, 1));
+        assert_eq!(painting.pixels[20], RED);
+    }
+
+    #[test]
     fn a_large_drawing_is_shown_smaller() {
         let mut painting = Painting::new(200, 100);
         painting.press((100, 50), RED, 60);
         let frame = painting.draw((90, 90), Vec::new());
-        assert_eq!((frame.width, frame.height, frame.shrink), (66, 33, 3));
-        assert_eq!(frame.pixels[16 * 66 + 33], RED);
+        assert_eq!((frame.width, frame.height, frame.shrink), (67, 34, 3));
+        assert_eq!(frame.pixels[16 * 67 + 33], RED);
         let frame = painting.draw((500, 500), frame.pixels);
         assert_eq!((frame.width, frame.shrink), (200, 1));
     }

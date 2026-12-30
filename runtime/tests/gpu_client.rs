@@ -1319,3 +1319,36 @@ fn leased_video_draw_carries_no_pixels_and_validates_geometry() {
     invalid.params[1] = 0;
     assert!(draw(&mut client, &[invalid]).is_err());
 }
+
+#[test]
+fn frame_pixels_are_submitted_before_the_callers_buffer_can_change() {
+    use osaiku_runtime::gpu_painter::{GpuPainter, COMMAND_CAPACITY};
+    use osaiku_ui::{image::FrameImage, layout::Rect, paint::Painter};
+    let bounds = Rect {
+        x: 0,
+        y: 0,
+        width: 2,
+        height: 1,
+    };
+    let mut commands = [Command::EMPTY; COMMAND_CAPACITY];
+    let submitted = core::cell::Cell::new(0);
+    let mut painter = GpuPainter::new(bounds, &mut commands, |batch| {
+        assert_eq!(batch.op, 9);
+        submitted.set(submitted.get() + 1);
+        Ok(())
+    });
+    let pixels = [0xff123456, 0xffabcdef];
+    painter.frame_image(
+        bounds,
+        &FrameImage {
+            width: 2,
+            height: 1,
+            pixels: &pixels,
+        },
+        bounds,
+        true,
+    );
+    assert_eq!(submitted.get(), 1);
+    painter.finish().unwrap();
+    assert_eq!(submitted.get(), 1);
+}
