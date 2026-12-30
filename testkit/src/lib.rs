@@ -64,7 +64,9 @@
 //! `cargo test --release` too before you ship.
 mod computer;
 mod desk;
+mod font;
 mod picture;
 pub use computer::{Asked, Computer};
 pub use desk::Desk;
+pub use font::font;
 pub use picture::Picture;

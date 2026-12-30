@@ -28,6 +28,7 @@ cargo test --features osaiku-ui/compiler
 | [heap](heap) | `osaiku-heap`: `Box`, `Vec` and `String` | nearly every program |
 | [testkit](testkit) | `osaiku-testkit`: runs a window on the developer's computer | tests |
 | [image](image) | `osaiku-image`: reads PNG, JPEG and BMP, writes PNG | programs with pictures |
+| [font](font) | `osaiku-font`: reads TrueType and OpenType fonts and draws their letters | programs with fonts of their own |
 | [https](https) | `osaiku-https`: TLS and HTTPS over the network service | programs that use the internet |
 | [package](package), [tools](tools) | the package format, `package.py` to sign and check, `icons.py` for icons | packaging |
 | [examples](examples) | complete programs | reading and copying |
