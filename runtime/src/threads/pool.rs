@@ -5,18 +5,21 @@ use core::ops::Range;
 #[cfg(all(target_os = "none", target_arch = "x86_64"))]
 use native::*;
 
-/// A static, lazily populated pool. N is a ceiling on *additional* threads.
+/// A static, lazily populated pool. N is a ceiling on *additional* threads, and STACK
+/// is the stack of each in bytes: 64 KiB unless the type says more, up to
+/// [`MAX_STACK_BYTES`](super::MAX_STACK_BYTES), as in `TaskPool<1, { 1 << 20 }>`.
 /// An idle worker sleeps indefinitely on a latched event. The process owns its
 /// stack and TLS until exit. A pool does not reserve a CPU or change priority.
-pub struct TaskPool<const N: usize> {
+pub struct TaskPool<const N: usize, const STACK: usize = 65536> {
     #[cfg(all(target_os = "none", target_arch = "x86_64"))]
     lanes: [Lane; N],
     #[cfg(not(any(target_os = "none", target_os = "uefi")))]
     running: core::sync::atomic::AtomicUsize,
 }
-impl<const N: usize> TaskPool<N> {
+impl<const N: usize, const STACK: usize> TaskPool<N, STACK> {
     pub const fn new() -> Self {
         assert!(N > 0 && N <= super::MAX_WORKERS);
+        assert!(STACK >= 8192 && STACK as u64 <= super::MAX_STACK_BYTES);
         Self {
             #[cfg(all(target_os = "none", target_arch = "x86_64"))]
             lanes: [const { Lane::NEW }; N],
@@ -30,8 +33,7 @@ impl<const N: usize> TaskPool<N> {
     /// BUSY leaves the work with the caller. Never run a rejected task inline
     /// on the window thread: ask again a little later. Fewer than N tasks run at
     /// once on a computer with few processors, one with two of them. The end of a
-    /// task is all that wakes the window. Workers have a 64 KiB stack and no
-    /// foreign CRT.
+    /// task is all that wakes the window. Workers have no foreign CRT.
     #[cfg(all(target_os = "none", target_arch = "x86_64"))]
     pub fn try_submit<T: Sync>(&'static self, data: &'static T, run: fn(&T)) -> Result<(), isize> {
         unsafe fn invoke<T>(job: Job) -> bool {
@@ -69,12 +71,12 @@ impl<const N: usize> TaskPool<N> {
         let held = (Lane(&self.running), crate::host::Task::begin());
         let stack = if cfg!(debug_assertions) {
             // Unoptimized code needs many times as much.
-            4 << 20
+            (STACK * 16).max(4 << 20)
         } else if cfg!(windows) {
             // The standard library keeps 20 KiB back to report an overflow.
-            (64 + 20) << 10
+            STACK + (20 << 10)
         } else {
-            64 << 10
+            STACK
         };
         let budget = crate::host::memory::current();
         let started = crate::host::memory::unmetered(|| {
@@ -152,7 +154,7 @@ impl<const N: usize> TaskPool<N> {
         }
     }
 }
-impl<const N: usize> Default for TaskPool<N> {
+impl<const N: usize, const STACK: usize> Default for TaskPool<N, STACK> {
     fn default() -> Self {
         Self::new()
     }
@@ -312,11 +314,11 @@ mod native {
             worker: UnsafeCell::new(None),
             job: UnsafeCell::new(MaybeUninit::uninit()),
         };
-        fn post(&'static self, job: Job) -> Result<(), isize> {
+        fn post(&'static self, job: Job, stack: usize) -> Result<(), isize> {
             if !self.state.reserve() {
                 return Err(SYSCALL_ERR_BUSY);
             }
-            let id = match self.ensure_worker() {
+            let id = match self.ensure_worker(stack) {
                 Ok(id) => id,
                 Err(e) => {
                     self.state.cancel();
@@ -333,14 +335,14 @@ mod native {
             }
             Ok(())
         }
-        fn ensure_worker(&'static self) -> Result<u64, isize> {
+        fn ensure_worker(&'static self, stack: usize) -> Result<u64, isize> {
             // SAFETY: called only by the OWNED producer. The worker never
             // reads this descriptor, only its registered stack and TLS.
             let slot = unsafe { &mut *self.worker.get() };
             if let Some((id, _)) = slot {
                 return Ok(*id);
             }
-            let storage = WorkerStorage::new(64 * 1024)?;
+            let storage = WorkerStorage::new(stack as u64)?;
             let req = storage.request(worker, self as *const _ as u64);
             let id = unsafe { desktop::thread_create(&req) };
             if id <= 0 {
@@ -365,10 +367,10 @@ mod native {
         }
         false
     }
-    impl<const N: usize> TaskPool<N> {
+    impl<const N: usize, const STACK: usize> TaskPool<N, STACK> {
         pub(super) fn post(&'static self, job: Job, limit: usize) -> Result<(), isize> {
             for lane in self.lanes.iter().take(limit) {
-                match lane.post(job) {
+                match lane.post(job, STACK) {
                     Err(SYSCALL_ERR_BUSY) => continue,
                     result => return result,
                 }

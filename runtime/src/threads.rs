@@ -1,5 +1,9 @@
 //! Versioned, process-local thread ABI. IDs confer no IPC or process authority.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub mod library;
+pub mod own;
 mod pool;
+pub use own::OwnThread;
 pub use pool::TaskPool;
 pub const VERSION: u64 = 1;
 /// Default workers for boot images without an application manifest.
@@ -60,6 +64,7 @@ impl Create {
 pub struct WorkerStorage {
     base: u64,
     stack: u64,
+    control: u64,
     mapped: u64,
 }
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -72,7 +77,9 @@ impl WorkerStorage {
         if !(8192..=MAX_STACK_BYTES).contains(&stack) || stack % 16 != 0 {
             return Err(crate::abi::SYSCALL_ERR_INVALID_BUFFER);
         }
-        let mapped = (stack + TLS_BYTES as u64).next_multiple_of(4096);
+        // The variables of the standard library lie between the two, if there are any.
+        let control = (stack + library::span() as u64).next_multiple_of(64);
+        let mapped = (control + TLS_BYTES as u64).next_multiple_of(4096);
         let base = unsafe {
             crate::raw::syscall(Self::PROCESS_MAPPING, [Self::ALLOCATE, 0, mapped, 0, 0])
         };
@@ -85,9 +92,16 @@ impl WorkerStorage {
         {
             return Err(crate::abi::SYSCALL_ERR_INVALID_STATE);
         }
+        // SAFETY: the mapping is new and zero, and holds all of the block.
+        unsafe {
+            library::prepare(core::ptr::with_exposed_provenance_mut(
+                (base + control) as usize,
+            ))
+        };
         Ok(Self {
             base,
             stack,
+            control,
             mapped,
         })
     }
@@ -98,7 +112,7 @@ impl WorkerStorage {
             argument,
             stack_base: self.base,
             stack_bytes: self.stack,
-            tls: self.base + self.stack,
+            tls: self.base + self.control,
         }
     }
 }
