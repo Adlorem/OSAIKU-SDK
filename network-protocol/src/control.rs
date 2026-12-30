@@ -33,16 +33,18 @@ pub const SITE_ROW_START: usize = 8;
 /// Saved applications have rows even while the corresponding process is closed.
 pub const SAVED_ROW_START: usize = 16;
 pub const SAVED_APPLICATIONS: usize = 16;
-pub const OUTBOUND_ROWS: usize = SAVED_ROW_START + SAVED_APPLICATIONS;
+/// These application permissions belong to the computer across user sessions.
+pub const SHARED_ROW_START: usize = SAVED_ROW_START + SAVED_APPLICATIONS;
+pub const SHARED_APPLICATIONS: usize = 40;
+pub const OUTBOUND_ROWS: usize = SHARED_ROW_START + SHARED_APPLICATIONS;
 /// Explicit physical decision for the authenticated package ID and publisher.
 pub const ALLOW_REMEMBERED: u64 = 6;
 pub const ACTIVE_REMEMBERED: u64 = 7;
 /// Transient row while a protected OSAIFS transaction commits.
 pub const SAVING_PERMISSION: u64 = 8;
 pub const SAVE_FAILED: u64 = 9;
-/// A system-managed file transfer. The panel may revoke this permission,
-/// but it cannot turn it into lasting access for the requesting application.
-pub const ACTIVE_DOWNLOAD: u64 = 10;
+/// A persistent refusal. The entry stays visible so access can be restored.
+pub const BLOCKED: u64 = 10;
 
 /// Where a request leads. The broker decides it from the address and from the
 /// subnet of this computer and overwrites what the application wrote here. A
@@ -58,19 +60,52 @@ pub fn local(m: &super::Message) -> bool {
 /// In `flags` of the reply to OUTBOUND_LIST, once: the person opened the panel
 /// from a notification about an application that waits for permission.
 pub const SHOW_PERMISSIONS: u64 = 1;
+/// Another OUTBOUND_LIST reply bit. The panel can offer changes to shared
+/// permissions. The system checks the session again when making the change.
+pub const CAN_MANAGE_SHARED: u64 = 2;
 /// One compact slot in OUTBOUND_LIST. An empty slot has ID zero.
 pub const LIST_ENTRY: usize = 9;
 pub const LIST_BYTES: usize = LIST_ENTRY * OUTBOUND_ROWS;
+const _: () = assert!(LIST_BYTES <= super::PAYLOAD);
 pub fn list_entry(m: &super::Message, slot: usize) -> Option<(u64, u8)> {
     if m.operation != super::op::OUTBOUND_LIST
-        || m.length != LIST_BYTES as u64
+        // Earlier systems return only the individual, session and personal rows.
+        || (m.length != LIST_BYTES as u64 && m.length != (SHARED_ROW_START * LIST_ENTRY) as u64)
         || slot >= OUTBOUND_ROWS
+        || slot >= m.length as usize / LIST_ENTRY
     {
         return None;
     }
     let at = slot * LIST_ENTRY;
     let id = u64::from_le_bytes(m.data[at..at + 8].try_into().ok()?);
     (id != 0).then_some((id, m.data[at + 8]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{op, Message};
+
+    #[test]
+    fn shared_rows_follow_the_personal_directory_and_respect_its_wire_length() {
+        let mut list = Message::new(op::OUTBOUND_LIST);
+        list.flags = SHOW_PERMISSIONS | CAN_MANAGE_SHARED;
+        list.length = LIST_BYTES as u64;
+        let last = OUTBOUND_ROWS - 1;
+        for slot in [SHARED_ROW_START - 1, SHARED_ROW_START, last] {
+            let at = slot * LIST_ENTRY;
+            list.data[at..at + 8].copy_from_slice(&42u64.to_le_bytes());
+            list.data[at + 8] = BLOCKED as u8;
+        }
+        let mut list = Message::decode(&list.encode()).unwrap();
+        assert_eq!(list_entry(&list, last), Some((42, BLOCKED as u8)));
+        assert_eq!(list_entry(&list, OUTBOUND_ROWS), None);
+        list.length = (SHARED_ROW_START * LIST_ENTRY) as u64;
+        assert!(list_entry(&list, SHARED_ROW_START - 1).is_some());
+        assert_eq!(list_entry(&list, SHARED_ROW_START), None);
+        list.length += 1;
+        assert_eq!(list_entry(&list, SHARED_ROW_START - 1), None);
+    }
 }
 
 pub fn site_name(m: &super::Message) -> Option<&[u8]> {
