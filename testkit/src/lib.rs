@@ -66,7 +66,7 @@ mod computer;
 mod desk;
 mod font;
 mod picture;
-pub use computer::{Asked, Computer};
+pub use computer::{Asked, Computer, Running};
 pub use desk::Desk;
 pub use font::font;
 pub use picture::Picture;

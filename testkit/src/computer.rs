@@ -3,7 +3,7 @@
 use osaiku_runtime::{
     abi::*,
     fonts::{self, Entry, Kind},
-    host::System,
+    host::{self, System},
     launch::permission as p,
     packages::status,
     picker::{self as wire, OpenScope},
@@ -72,6 +72,15 @@ struct State {
     administrator: bool,
 }
 
+/// What [`Computer::run`] gives.
+#[must_use = "the computer runs only while this is kept"]
+pub struct Running(#[allow(dead_code)] MutexGuard<'static, ()>);
+impl Drop for Running {
+    fn drop(&mut self) {
+        host::install(None);
+    }
+}
+
 /// Copies of this value are the same computer. It outlives a window: open the
 /// next one with [`crate::Desk::on`] to see what the application finds there.
 #[derive(Clone)]
@@ -124,6 +133,24 @@ impl Computer {
             font_part: None,
             administrator: true,
         })))
+    }
+    /// Answer the calls of the program for as long as the result is kept, in a test
+    /// that opens no window. The thread that calls this counts as the one of the
+    /// window. A [`crate::Desk`] does it by itself.
+    ///
+    /// One computer runs at a time in a process: another test waits here, or while it
+    /// opens its window.
+    pub fn run(&self) -> Running {
+        let only = Self::turn();
+        self.start(only)
+    }
+    pub(crate) fn turn() -> MutexGuard<'static, ()> {
+        static ONLY: Mutex<()> = Mutex::new(());
+        ONLY.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    pub(crate) fn start(&self, only: MutexGuard<'static, ()>) -> Running {
+        host::install(Some(Arc::new(self.clone())));
+        Running(only)
     }
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)

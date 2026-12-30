@@ -6,6 +6,7 @@ use crate::{
     layout::{Layout, Rect},
     paint::{Painter, Scene},
     surface::{Refusal, MAX_TRANSFER},
+    text_area::LetterPicture,
 };
 
 /// Paint complete rows, starting at `first_y`, into tightly packed BGRA bytes.
@@ -101,6 +102,24 @@ impl Band<'_> {
             paint(&mut self.bytes[start..start + 4 * count], &pixels[..count]);
         }
     }
+    /// The pixels of a letter in `color`, by the coverage of each.
+    fn ink(&mut self, ink: Rect, color: u32, clip: Rect, coverage: impl Fn(u32, u32) -> u8) {
+        let visible = ink.intersect(clip).intersect(self.viewport);
+        if visible.width == 0 {
+            return;
+        }
+        for y in visible.y..visible.bottom() {
+            let start = (y - self.viewport.y) as usize * self.stride + visible.x as usize * 4;
+            let pixels = &mut self.bytes[start..start + visible.width as usize * 4];
+            for (x, dst) in (visible.x..).zip(pixels.chunks_exact_mut(4)) {
+                let alpha = coverage((x - ink.x) as u32, (y - ink.y) as u32);
+                if alpha != 0 {
+                    let behind = u32::from_le_bytes(dst.try_into().unwrap());
+                    dst.copy_from_slice(&foreground_over(color, alpha, behind).to_le_bytes());
+                }
+            }
+        }
+    }
     fn dot(&mut self, x: i32, y: i32, color: u32, alpha: u8, clip: Rect) {
         if alpha == 0 || !clip.contains(x, y) || !self.viewport.contains(x, y) {
             return;
@@ -184,22 +203,17 @@ impl Painter for Band<'_> {
             if rect.x + pen >= clip.right() {
                 break;
             }
-            let visible = ink.intersect(clip);
-            if visible.width == 0 || visible.height == 0 {
-                continue;
-            }
-            for y in visible.y..visible.bottom() {
-                let start = (y - self.viewport.y) as usize * self.stride + visible.x as usize * 4;
-                let pixels = &mut self.bytes[start..start + visible.width as usize * 4];
-                for (x, dst) in (visible.x..).zip(pixels.chunks_exact_mut(4)) {
-                    let alpha = glyph.alpha((x - ink.x) as u32, (y - ink.y) as u32);
-                    if alpha != 0 {
-                        let behind = u32::from_le_bytes(dst.try_into().unwrap());
-                        dst.copy_from_slice(&foreground_over(color, alpha, behind).to_le_bytes());
-                    }
-                }
-            }
+            self.ink(ink, color, clip, |x, y| glyph.alpha(x, y));
         }
+    }
+    fn letter(&mut self, at: (i32, i32), picture: &LetterPicture<'_>, color: u32, clip: Rect) {
+        let ink = Rect {
+            x: at.0 + picture.left,
+            y: at.1 + picture.top,
+            width: picture.width,
+            height: picture.height,
+        };
+        self.ink(ink, color, clip, |x, y| picture.alpha(x, y));
     }
     fn line(&mut self, from: (i32, i32), to: (i32, i32), color: u32, clip: Rect) {
         let clip = clip.intersect(self.viewport);

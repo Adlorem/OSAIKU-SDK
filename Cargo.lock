@@ -402,6 +402,17 @@ name = "osaiku-image"
 version = "0.1.0"
 
 [[package]]
+name = "osaiku-letters"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "osaiku-font",
+ "osaiku-runtime",
+ "osaiku-testkit",
+ "osaiku-ui",
+]
+
+[[package]]
 name = "osaiku-native-hello"
 version = "0.1.0"
 dependencies = [

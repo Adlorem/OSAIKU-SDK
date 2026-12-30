@@ -109,6 +109,64 @@ fn keys_reach_a_focused_area_as_editing_and_text_events() {
 }
 
 #[test]
+fn an_area_with_letters_of_its_program_gives_the_place_of_a_press() {
+    let html = HTML.replace("action=\"editor\"", "action=\"editor\" drag-pointer");
+    let mut d = compile(&html, CSS).unwrap();
+    let i = at(&d, "editor");
+    // An empty one takes a press too, and a program can only choose this one state.
+    d.validate().unwrap();
+    d.set_text(i, "zażółć\nab").unwrap();
+    d.nodes[i].value = 10001;
+    d.validate().unwrap();
+    for more in [state::TRACK_POINTER, state::KEY_INPUT] {
+        let mut wrong = compile(&html, CSS).unwrap();
+        wrong.nodes[i].state |= more;
+        assert!(wrong.validate().is_err());
+    }
+    assert!(compile(
+        &HTML.replace("action=\"before\"", "action=\"before\" drag-pointer"),
+        CSS
+    )
+    .is_err());
+
+    let scene = Scene::from_document(&d, 300, 300).unwrap();
+    let (x0, y0) = origin(&d, &scene);
+    let text = {
+        let p = scene.layout().nodes[i];
+        p.bounds.inset(d.insets(scene.layout().style(&d, i)))
+    };
+    let mut pointer = input::Pointer::EMPTY;
+    let press = pointer
+        .event(&d, &scene, IDENTITY, Press, x0 + 7, y0 + 21)
+        .unwrap();
+    assert_eq!(
+        (press.kind, press.area_place()),
+        (input::CARET, Some((7, 21)))
+    );
+    // Kept until release, and never outside the box.
+    for (x, y, place) in [
+        (x0 + 9, y0 + 3, (9, 3)),
+        (x0 - 50, y0 - 50, (0, 0)),
+        (x0 + 900, y0 + 900, (text.width - 1, text.height - 1)),
+    ] {
+        let drag = pointer.event(&d, &scene, IDENTITY, Move, x, y).unwrap();
+        assert_eq!((drag.kind, drag.area_place()), (input::SELECT, Some(place)));
+        drag.validate(IDENTITY, &d).unwrap();
+    }
+    // It stays a text: no event of a picture is one of this area.
+    for kind in [input::IMAGE_DRAG, input::IMAGE_CANCEL, input::IMAGE_PRESS] {
+        let forged = input::Event {
+            kind,
+            value: 0,
+            ..press
+        };
+        assert!(forged.validate(IDENTITY, &d).is_err(), "{kind}");
+    }
+    let forged = input::Event { value: -1, ..press };
+    assert!(forged.validate(IDENTITY, &d).is_err());
+}
+
+#[test]
 fn a_press_puts_the_caret_and_a_drag_selects_until_release() {
     let text = "first line\nsecond";
     let d = area(text, text_area::pack(0, 0, true), 10001, false);

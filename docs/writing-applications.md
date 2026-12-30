@@ -398,9 +398,13 @@ let font = osaiku_font::Font::parse(file.bytes()).ok_or(Damaged)?;
 - A loaded font stays usable after an administrator has removed it.
 - A file can have 32 MiB. Load only what is used, and count it into `memory_bytes`.
 - Letters do not join, so Arabic and Devanagari are not drawn as they should be.
+- An editor whose whole text is in such a font does not draw it itself. The
+  `osaiku-letters` crate gives the letters to a `ui-text-area`:
+  [Letters of another font](ui-v1.md#letters-of-another-font).
 
 In tests `computer.add_font("Lato", "Bold", &osaiku_testkit::font("Lato", "Bold", 700))`
-adds one, and `remove_font` takes it away.
+adds one, and `remove_font` takes it away. A test without a window keeps
+`let _running = computer.run();`, so that this computer answers the program.
 
 ## 7. Files
 
@@ -593,7 +597,7 @@ refuses the package instead of running it wrongly:
 | Id | For | Version |
 |---|---|---|
 | 1 | every program | 1.1 with `stack_bytes` |
-| 2 | every window | 1.0; 1.1 with `window_buffer::PrivateBytes`, 1.2 with `ui-ring`, 1.3 with menus |
+| 2 | every window | 1.0; 1.1 with `window_buffer::PrivateBytes`, 1.2 with `ui-ring`, 1.3 with menus, 1.4 with `drag-pointer` on a `ui-text-area` |
 | 3 | chosen files | 1.1 with `SIZE`, 1.3 with `END` |
 | 7 | private data | 1.1 with files above 4 KiB |
 | 10 | the internet | 1.0 |

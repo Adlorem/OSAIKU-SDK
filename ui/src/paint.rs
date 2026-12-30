@@ -3,6 +3,7 @@
 pub use crate::shape::RoundedShape;
 use crate::{
     layout::{Layout, Rect},
+    text_area::{LetterPicture, Letters},
     *,
 };
 
@@ -22,6 +23,28 @@ pub trait Painter {
         self.fill_alpha(rect, color, 255, clip);
     }
     fn text(&mut self, rect: Rect, text: &str, size: u16, color: u32, clip: Rect);
+    /// A letter that an application brings, with its pen at `at`. The default emits
+    /// one `fill_alpha` per run of equal coverage in a row.
+    fn letter(&mut self, at: (i32, i32), picture: &LetterPicture<'_>, color: u32, clip: Rect) {
+        for y in 0..picture.height {
+            let mut from = 0;
+            while from < picture.width {
+                let alpha = picture.alpha(from, y);
+                let same = |x: &u32| picture.alpha(*x, y) == alpha;
+                let to = from + (from..picture.width).take_while(same).count() as u32;
+                let run = Rect {
+                    x: at.0 + picture.left + from as i32,
+                    y: at.1 + picture.top + y as i32,
+                    width: to - from,
+                    height: 1,
+                };
+                if alpha != 0 {
+                    self.fill_alpha(run, color, alpha, clip);
+                }
+                from = to;
+            }
+        }
+    }
     fn line(&mut self, from: (i32, i32), to: (i32, i32), color: u32, clip: Rect);
     /// Anti-aliased box with a uniform corner radius, clamped to half the
     /// shorter side. The default emits bounded `fill_alpha` rectangles; an
@@ -169,6 +192,8 @@ pub struct Scene<'a, L = Layout> {
     /// the one the palette comes with. One byte keeps the scene small.
     accent: u8,
     images: &'a [crate::image::ImageSet],
+    /// The letters of one text area.
+    letters: Option<(u32, &'a dyn Letters)>,
 }
 pub struct Semantic<'a> {
     pub id: u32,
@@ -243,6 +268,7 @@ impl<'a> Scene<'a> {
             theme: theme::Theme::Dark,
             accent: 0,
             images: &[],
+            letters: None,
         })
     }
     /// Compose host-owned slots without creating a second paint/input layout.
@@ -260,6 +286,7 @@ impl<'a> Scene<'a> {
             theme: theme::Theme::Dark,
             accent: 0,
             images: &[],
+            letters: None,
         })
     }
     /// Native hosts use offsets from the immutable submitted recipe.
@@ -284,6 +311,7 @@ impl<'a> Scene<'a> {
             theme: theme::Theme::Dark,
             accent: 0,
             images: &[],
+            letters: None,
         })
     }
 }
@@ -317,6 +345,7 @@ impl<'a> Scene<'a, &'a Layout> {
             theme: theme::Theme::Dark,
             accent: 0,
             images: &[],
+            letters: None,
         })
     }
 }
@@ -334,6 +363,7 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
             theme: theme::Theme::Dark,
             accent: 0,
             images: &[],
+            letters: None,
         })
     }
     /// Select the host's palette for this immutable frame. Layout and semantic
@@ -374,6 +404,13 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
     /// one, replaces `NAME`: a one-colour glyph keeps its contrast on paper.
     pub fn with_images(mut self, images: &'a [crate::image::ImageSet]) -> Self {
         self.images = images;
+        self
+    }
+
+    /// Draw the text of the `ui-text-area` with this element id with letters of the
+    /// application's own.
+    pub fn with_letters(mut self, element: u32, letters: &'a dyn Letters) -> Self {
+        self.letters = Some((element, letters));
         self
     }
 
@@ -1099,6 +1136,8 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
         let text = self.text_of(i);
         let g = area::geometry_with_scroll(r, n.value, n.scroll_x);
         let size = s.font_size;
+        let own = self.letters.filter(|(id, _)| *id == n.id).map(|(_, l)| l);
+        let letters = area::Type { size, letters: own };
         let line = area::line_height(size);
         let clip = clip.intersect(g.text);
         let focused = n.state & state::FOCUSED != 0;
@@ -1122,7 +1161,7 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
             // `text-align: right` sets each line against the right edge (a
             // column of line numbers); the area itself is never edited so.
             let shift = if s.text_align == 2 {
-                g.text.width.saturating_sub(area::width(text_line, size)) as i32
+                g.text.width.saturating_sub(area::width(text_line, letters)) as i32
             } else {
                 0
             };
@@ -1139,9 +1178,9 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                 {
                     let from = selection.start.max(start) - start;
                     let to = selection.end.min(end) - start;
-                    let x0 = area::x_of(text_line, from, size);
+                    let x0 = area::x_of(text_line, from, letters);
                     // A selected line break shows as a narrow block after the line.
-                    let x1 = area::x_of(text_line, to, size)
+                    let x1 = area::x_of(text_line, to, letters)
                         + if selection.end > end {
                             (size / 3) as i32
                         } else {
@@ -1158,7 +1197,20 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                         clip,
                     );
                 }
-                for (x, run) in area::runs(text_line, size) {
+                if let Some(own) = own {
+                    let places = area::boundaries(text_line, letters);
+                    for ((_, x), c) in places.zip(text_line.chars()) {
+                        let pen = (row_box.x + x, top + lead);
+                        if pen.0 >= clip.right() {
+                            break;
+                        }
+                        if c != '\t' {
+                            own.picture(c, size, &mut |p| painter.letter(pen, p, s.color, clip));
+                        }
+                    }
+                }
+                let system = if own.is_some() { "" } else { text_line };
+                for (x, run) in area::runs(system, size) {
                     let at = Rect {
                         x: row_box.x + x,
                         y: top + lead,
@@ -1171,7 +1223,7 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                     painter.text(at, run, size, s.color, clip);
                 }
                 if let Some(c) = caret.filter(|c| (start..=end).contains(c)) {
-                    let x = area::x_of(text_line, c - start, size);
+                    let x = area::x_of(text_line, c - start, letters);
                     painter.fill(
                         Rect {
                             x: row_box.x + x,

@@ -1,5 +1,5 @@
 //! One window and the person in front of it.
-use crate::{Computer, Picture};
+use crate::{computer::Running, Computer, Picture};
 use osaiku_runtime::{
     host,
     hosted::{
@@ -22,10 +22,7 @@ use osaiku_ui::{
 };
 use std::{
     boxed::Box,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex, MutexGuard, PoisonError,
-    },
+    sync::atomic::{AtomicU64, Ordering},
     vec,
     vec::Vec,
 };
@@ -62,7 +59,7 @@ pub struct Desk<A: WindowApplication> {
     over: ImageHover,
     hover: tooltip::Hover,
     modifiers: u8,
-    _only: MutexGuard<'static, ()>,
+    _running: Running,
 }
 
 impl<A: WindowApplication> Desk<A> {
@@ -72,9 +69,8 @@ impl<A: WindowApplication> Desk<A> {
     }
     /// Open the window on `computer`, which may know the application already.
     pub fn on(computer: &Computer, width: u32, height: u32) -> Self {
-        static ONLY: Mutex<()> = Mutex::new(());
         static WINDOWS: AtomicU64 = AtomicU64::new(1);
-        let only = ONLY.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = Computer::turn();
         assert!(
             fits::<A>(),
             "the application has {} bytes and may have {STATE_BYTES}: keep the rest in a Box",
@@ -89,7 +85,7 @@ impl<A: WindowApplication> Desk<A> {
             revision: 0,
         };
         computer.opened(identity);
-        host::install(Some(Arc::new(computer.clone())));
+        let running = computer.start(turn);
         let mut context = Context {
             source: PACKAGE,
             application: FIRST_DYNAMIC_APPLICATION,
@@ -119,7 +115,7 @@ impl<A: WindowApplication> Desk<A> {
             over: ImageHover::EMPTY,
             hover: tooltip::Hover::EMPTY,
             modifiers: 0,
-            _only: only,
+            _running: running,
         };
         desk.draw();
         desk.settle();
@@ -447,12 +443,16 @@ impl<A: WindowApplication> Desk<A> {
 
     /// The window as it is painted, with its layout.
     pub fn scene(&self) -> Scene<'_> {
-        let images = self.app.as_ref().expect("the window is open").images();
-        Scene::from_document(&self.view, self.size.0, self.size.1)
+        let app = self.app.as_ref().expect("the window is open");
+        let scene = Scene::from_document(&self.view, self.size.0, self.size.1)
             .expect("the last frame has a layout")
             .with_theme(self.theme.0)
             .with_accent(self.theme.1)
-            .with_images(images)
+            .with_images(app.images());
+        match app.letters() {
+            Some((element, letters)) => scene.with_letters(element, letters),
+            None => scene,
+        }
     }
     pub fn picture(&self) -> Picture {
         Picture::of(&self.scene(), self.size.0, self.size.1)
@@ -528,7 +528,6 @@ impl<A: WindowApplication> Drop for Desk<A> {
             }
         }
         self.app = None;
-        host::install(None);
     }
 }
 

@@ -19,6 +19,7 @@ struct Scratch {
     band: [u8; MAX_TRANSFER],
     dirty: DirtyTracker,
     gpu_commands: [crate::gpu_painter::Command; crate::gpu_painter::COMMAND_CAPACITY],
+    gpu_letters: [u8; crate::gpu_painter::LETTER_ROOM],
     #[cfg(target_os = "none")]
     shared: super::shared::Pool,
 }
@@ -88,6 +89,7 @@ impl HostedRaster {
                 dirty: DirtyTracker::new(),
                 gpu_commands: [crate::gpu_painter::Command::EMPTY;
                     crate::gpu_painter::COMMAND_CAPACITY],
+                gpu_letters: [0; crate::gpu_painter::LETTER_ROOM],
                 #[cfg(target_os = "none")]
                 shared: super::shared::Pool::new(),
             }),
@@ -122,7 +124,9 @@ impl HostedRaster {
         exchange: impl FnMut(&Request, &mut [u8], &mut Receipt) -> isize,
         checkpoint: impl FnMut() -> Result<(), isize>,
     ) -> Result<Handle, RasterError> {
-        self.publish_with_damage(offer, wire, images, None, false, true, exchange, checkpoint)
+        self.publish_with_damage(
+            offer, wire, images, None, None, false, true, exchange, checkpoint,
+        )
     }
 
     pub(super) fn publish_with_damage(
@@ -130,6 +134,7 @@ impl HostedRaster {
         offer: FrameOffer,
         wire: &[u8],
         images: &'static [osaiku_ui::image::ImageSet],
+        letters: Option<(u32, &dyn osaiku_ui::text_area::Letters)>,
         _damage: Option<Rect>,
         prefer_shared: bool,
         defer_video: bool,
@@ -172,6 +177,10 @@ impl HostedRaster {
         .with_theme(theme)
         .with_accent(accent)
         .with_images(images);
+        let scene = match letters {
+            Some((element, letters)) => scene.with_letters(element, letters),
+            None => scene,
+        };
         if let Some(handle) = super::gpu::publish(
             &scene,
             offer,
@@ -180,6 +189,7 @@ impl HostedRaster {
             defer_video,
             &mut scratch.metadata,
             &mut scratch.gpu_commands,
+            &mut scratch.gpu_letters,
             &mut exchange,
             &mut checkpoint,
         )? {

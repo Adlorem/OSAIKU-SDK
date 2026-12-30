@@ -1052,7 +1052,8 @@ fn area_strip_holds(
             .contains(x, y)
         })
 }
-/// The offset under the pointer, clamped to the area's lines.
+/// The offset under the pointer, clamped to the area's lines. For an area with
+/// `drag-pointer` its place in the text box: nobody else knows those letters.
 fn area_event(
     view: &Document,
     scene: &crate::paint::Scene<'_, impl AsRef<crate::layout::Layout>>,
@@ -1063,13 +1064,18 @@ fn area_event(
     kind: u32,
 ) -> Option<Event> {
     let (g, size) = area_geometry(view, scene, index)?;
-    let text = view.text_of(index);
-    let offset = crate::text_area::offset_at(text, size, x - g.text.x, y - g.text.y);
+    let (x, y) = (x - g.text.x, y - g.text.y);
+    let value = if view.nodes[index].state & crate::state::DRAG_POINTER != 0 {
+        let within = |at: i32, size: u32| at.clamp(0, size.saturating_sub(1) as i32);
+        within(y, g.text.height) << 16 | within(x, g.text.width)
+    } else {
+        crate::text_area::offset_at(view.text_of(index), size, x, y) as i32
+    };
     let event = Event {
         target,
         element: view.nodes[index].id,
         kind,
-        value: offset as i32,
+        value,
         action: 0,
     };
     event.validate(target, view).ok()?;
@@ -1212,6 +1218,15 @@ impl Event {
         (self.positioned() && x < crate::surface::MAX_EXTENT && y < crate::surface::MAX_EXTENT)
             .then_some((x, y))
     }
+    /// The place in the text box that a CARET or SELECT event of an area with
+    /// `drag-pointer` names, for [`crate::text_area::Frame::source_at`].
+    pub fn area_place(self) -> Option<(u32, u32)> {
+        let (x, y) = (self.value as u32 & 0xffff, self.value as u32 >> 16);
+        (matches!(self.kind, CARET | SELECT)
+            && x < crate::surface::MAX_EXTENT
+            && y < crate::surface::MAX_EXTENT)
+            .then_some((x, y))
+    }
     fn positioned(self) -> bool {
         matches!(
             self.kind,
@@ -1333,11 +1348,16 @@ impl Event {
         let text_field = matches!(node.kind, crate::Kind::TextInput | crate::Kind::TextArea);
         let focused = node.state & crate::state::FOCUSED != 0;
         let area_offset = |value: i32| {
-            node.kind == crate::Kind::TextArea
-                && usize::try_from(value).is_ok_and(|at| {
-                    let text = view.text_of(index);
-                    at <= text.len() && text.is_char_boundary(at)
-                })
+            if node.kind != crate::Kind::TextArea {
+                return false;
+            }
+            if node.state & crate::state::DRAG_POINTER != 0 {
+                return self.area_place().is_some();
+            }
+            usize::try_from(value).is_ok_and(|at| {
+                let text = view.text_of(index);
+                at <= text.len() && text.is_char_boundary(at)
+            })
         };
         let keyed = || {
             let nodes = &view.nodes[..view.len as usize];
@@ -1354,9 +1374,13 @@ impl Event {
                     && self.image_position().is_some() => {}
             IMAGE_LEAVE if node.state & crate::state::TRACK_POINTER != 0 && self.value == 0 => {}
             IMAGE_DRAG
-                if node.state & crate::state::DRAG_POINTER != 0
+                if node.kind == crate::Kind::Icon
+                    && node.state & crate::state::DRAG_POINTER != 0
                     && self.image_position().is_some() => {}
-            IMAGE_CANCEL if node.state & crate::state::DRAG_POINTER != 0 && self.value == 0 => {}
+            IMAGE_CANCEL
+                if node.kind == crate::Kind::Icon
+                    && node.state & crate::state::DRAG_POINTER != 0
+                    && self.value == 0 => {}
             IMAGE_PRESS | IMAGE_RELEASE
                 if node.kind == crate::Kind::Icon
                     && node.action != 0

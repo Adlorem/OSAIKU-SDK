@@ -1,7 +1,6 @@
 //! What the system refuses, the kit refuses too.
-use osaiku_runtime::{host, threads::TaskPool};
+use osaiku_runtime::threads::TaskPool;
 use osaiku_testkit::Computer;
-use std::sync::Arc;
 
 #[test]
 fn the_window_thread_may_not_wait_for_a_pool() {
@@ -17,9 +16,9 @@ fn the_window_thread_may_not_wait_for_a_pool() {
     }
     const FULL: (bool, [usize; 8]) = (true, [1, 2, 3, 4, 5, 6, 7, 8]);
     assert_eq!(fill(), FULL, "nobody has a window here");
-    host::install(Some(Arc::new(Computer::new())));
+    let running = Computer::new().run();
     assert_eq!(fill(), (false, [0; 8]));
     assert_eq!(std::thread::spawn(fill).join().unwrap(), FULL);
-    host::install(None);
+    drop(running);
     assert_eq!(fill(), FULL);
 }

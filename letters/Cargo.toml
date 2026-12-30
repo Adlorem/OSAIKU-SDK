@@ -1,0 +1,15 @@
+[package]
+name = "osaiku-letters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libm = "=0.2.16"
+osaiku-font = { path = "../font" }
+osaiku-runtime = { path = "../runtime" }
+osaiku-ui = { path = "../ui", default-features = false }
+
+[dev-dependencies]
+osaiku-testkit = { path = "../testkit" }
+osaiku-ui = { path = "../ui", features = ["compiler"] }
