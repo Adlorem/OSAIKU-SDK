@@ -5,10 +5,10 @@ use crate::sys::osaiku;
 use crate::time::Duration;
 
 pub fn yield_now() {
-    osaiku::sleep_us(1);
+    osaiku::yield_now();
 }
 pub fn sleep(time: Duration) {
-    osaiku::sleep_us(u64::try_from(time.as_micros()).unwrap_or(u64::MAX).max(1));
+    osaiku::sleep_us(u64::try_from(time.as_nanos().div_ceil(1000)).unwrap_or(u64::MAX));
 }
 /// One: whoever asks wants to know how many threads are worth starting.
 pub fn available_parallelism() -> crate::io::Result<NonZero<usize>> {

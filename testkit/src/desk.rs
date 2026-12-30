@@ -63,6 +63,30 @@ pub struct Desk<A: WindowApplication> {
     _running: Running,
 }
 
+impl Computer {
+    /// Simulate Files sending an open request, without rendering a frame
+    /// or polling the application. This lets a test interleave file transfers
+    /// and worker completions. Call `opened` and `submitted` with the same window.
+    pub fn offer_file(&self, app: &mut impl WindowApplication, name: &str) -> bool {
+        let Some(scope) = self.hand_over(name) else {
+            return false;
+        };
+        let sender = ProcessEndpoint::new(ProcessId(1), 1);
+        let mut reply = [0; 256];
+        let length = {
+            let _scope = self.memory().enter();
+            app.host_message(sender, &scope.encode(), &mut reply)
+        };
+        let accepted = length
+            .and_then(|n| reply.get(..n))
+            .is_some_and(|bytes| scope.accepted(bytes));
+        if !accepted {
+            self.revoke(scope.token);
+        }
+        accepted
+    }
+}
+
 impl<A: WindowApplication> Desk<A> {
     /// Open the window on a new computer, with a content of this size.
     pub fn open(width: u32, height: u32) -> Self {
@@ -429,21 +453,7 @@ impl<A: WindowApplication> Desk<A> {
     /// Open a file in Files with this application. False when it does not take
     /// the file.
     pub fn hand_over(&mut self, name: &str) -> bool {
-        let Some(scope) = self.computer.hand_over(name) else {
-            return false;
-        };
-        let sender = ProcessEndpoint::new(ProcessId(1), 1);
-        let mut reply = [0; 256];
-        let length = {
-            let _scope = self.memory.enter();
-            self.app().host_message(sender, &scope.encode(), &mut reply)
-        };
-        let accepted = length
-            .and_then(|n| reply.get(..n))
-            .is_some_and(|bytes| scope.accepted(bytes));
-        if !accepted {
-            self.computer.revoke(scope.token);
-        }
+        let accepted = self.computer.clone().offer_file(self.app(), name);
         self.settle();
         accepted
     }

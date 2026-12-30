@@ -55,6 +55,35 @@ impl<const N: usize, const STACK: usize> TaskPool<N, STACK> {
     /// An optimized build gives it as much stack as a worker has in the system.
     #[cfg(not(any(target_os = "none", target_os = "uefi")))]
     pub fn try_submit<T: Sync>(&'static self, data: &'static T, run: fn(&T)) -> Result<(), isize> {
+        self.spawn(move || run(data))
+    }
+
+    /// Like `try_submit`, passing an owned word instead of borrowing static storage.
+    /// On success exactly one call consumes the token. On failure it is still yours.
+    #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    pub fn try_submit_token(&'static self, token: usize, run: fn(usize)) -> Result<(), isize> {
+        unsafe fn invoke(job: Job) -> bool {
+            // SAFETY: this job stores the exact fn(usize) passed below.
+            let run = unsafe { core::mem::transmute::<usize, fn(usize)>(job.function) };
+            run(job.start);
+            true
+        }
+        let job = Job {
+            call: invoke,
+            data: core::ptr::null(),
+            function: run as usize,
+            start: token,
+            end: 0,
+        };
+        self.post(job, online().max(2) - 1)
+    }
+    #[cfg(not(any(target_os = "none", target_os = "uefi")))]
+    pub fn try_submit_token(&'static self, token: usize, run: fn(usize)) -> Result<(), isize> {
+        self.spawn(move || run(token))
+    }
+
+    #[cfg(not(any(target_os = "none", target_os = "uefi")))]
+    fn spawn(&'static self, task: impl FnOnce() + Send + 'static) -> Result<(), isize> {
         extern crate std;
         use core::sync::atomic::Ordering::*;
         let admitted = |n| (n < N).then_some(n + 1);
@@ -85,7 +114,7 @@ impl<const N: usize, const STACK: usize> TaskPool<N, STACK> {
                 .spawn(move || {
                     let _held = held;
                     let _scope = budget.as_ref().map(|m| m.enter());
-                    run(data);
+                    task();
                 })
         });
         started.map(|_| ()).map_err(|_| SYSCALL_ERR_LIMIT_EXCEEDED)

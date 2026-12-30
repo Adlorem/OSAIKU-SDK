@@ -551,6 +551,10 @@ package and answer `host_message`; `Files::host_message` does it. Refuse while t
 are changes that would be lost, including work queued or still running. In paint,
 New and Open wait for the worker's latest revision before asking about changes.
 Only show a successful save while the file contains the current revision.
+Keep the file operation busy during decoding, password prompts and encoding,
+including the gaps before and after the transfer. Hand the destination scope
+to a save before starting the encoder. On failure return it to the document
+or release it if the document has closed.
 
 ## 8. Data of your own
 
@@ -578,6 +582,12 @@ start the program looks for one, opens it and says so.
 several files so that a power cut between two of them does no harm. Its `Keeper` goes
 into a `Worker` and does one of three tasks: look for a copy, keep one, forget it.
 `Window::protect` in [app.rs](../examples/paint/src/app.rs) decides when.
+Only `Care::Found(None)` means there is no copy. After one retry, a read
+failure returns `Care::ReadFailed`. Show a warning and let the person save
+to a file. The keeper refuses writes and cleanup until a successful `Task::Look`.
+Retry opening the old copy before accepting edits or on the next launch.
+For several documents, start with a format header and call `append_document`
+as you encode each document. Stop on failure and leave the previous copy intact.
 
 ## 9. Languages
 

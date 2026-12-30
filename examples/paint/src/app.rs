@@ -135,6 +135,7 @@ struct Window {
 
     /// Whether the look for a safety copy of the last run is over.
     ready: bool,
+    recovery_failed: bool,
     /// The revision in the safety copy.
     kept: Option<u64>,
     copying: bool,
@@ -181,6 +182,7 @@ impl Window {
             name: String::new(),
             saved: 0,
             ready: false,
+            recovery_failed: false,
             kept: None,
             copying: false,
             unsafe_since: None,
@@ -466,7 +468,14 @@ impl Window {
         match core::mem::replace(&mut keeper.done, Care::Nothing) {
             Care::Found(copy) => {
                 self.ready = true;
+                self.recovery_failed = false;
                 self.jobs.extend(copy.map(Job::Restore));
+            }
+            Care::ReadFailed(_) => {
+                // Keep manual saves available without replacing the old copy.
+                self.ready = true;
+                self.recovery_failed = true;
+                self.note = Some((m::READ_FAILED, true));
             }
             Care::Kept(result, _) => {
                 self.copying = false;
@@ -572,7 +581,7 @@ impl Window {
     }
     /// Keep a safety copy of what is in no file, and none of what is in one.
     fn protect(&mut self, now: u64) {
-        if !self.ready || self.copying {
+        if !self.ready || self.recovery_failed || self.copying {
             return;
         }
         if self.is_unsaved() {
@@ -599,7 +608,7 @@ impl Window {
         }
     }
     fn copy_now(&mut self) {
-        if self.ready && !self.copying {
+        if self.ready && !self.recovery_failed && !self.copying {
             self.copying = true;
             self.unsafe_since = None;
             self.jobs.push(Job::Copy);

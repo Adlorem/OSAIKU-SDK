@@ -335,7 +335,7 @@ impl Computer {
         self.state().revoke(token);
     }
     /// A new window. The choices of the last one end with it.
-    pub(crate) fn opened(&self, window: Identity) {
+    pub fn opened(&self, window: Identity) {
         let mut state = self.state();
         state.window = (window.window, window.incarnation);
         state.memory = Memory::new(state.memory.usage().limit);
