@@ -156,6 +156,19 @@ impl Entry {
     pub fn italic(&self) -> bool {
         self.says("italic") || self.says("oblique")
     }
+    /// What a list of fonts calls it and the styles beside it: the family, with
+    /// what the style adds to bold and italic. "Inter Light Italic" belongs to
+    /// "Inter Light", which has no bold letters of its own.
+    pub fn typeface(&self) -> Typeface<'_> {
+        Typeface {
+            family: self.family(),
+            variant: split(self.style()).0,
+        }
+    }
+    /// Whether the letters are the bold ones of the typeface.
+    pub fn bold(&self) -> bool {
+        split(self.style()).1
+    }
     /// Whether the style has this word in it, however it is written.
     fn says(&self, word: &str) -> bool {
         let mut letters = [0; STYLE];
@@ -168,12 +181,16 @@ impl Entry {
             .windows(word.len())
             .any(|part| part == word.as_bytes())
     }
-    /// Families by name. Within one, upright styles from thin to heavy and then the
-    /// slanted ones.
+    /// Families by name. Within one, the plain typeface comes before the others,
+    /// and these go from thin to heavy.
     pub fn order(&self, other: &Self) -> Ordering {
-        let place = |e: &Self| (e.italic(), e.weight());
+        let variant = |e: &Self| split(e.style()).0.len();
+        let place = |e: &Self| (variant(e) != 0, if e.bold() { 400 } else { e.weight() });
+        let letters = |e: &Self| (e.bold(), e.italic());
         order::names(self.family(), other.family())
             .then_with(|| place(self).cmp(&place(other)))
+            .then_with(|| order::names(self.typeface().variant, other.typeface().variant))
+            .then_with(|| letters(self).cmp(&letters(other)))
             .then_with(|| order::names(self.style(), other.style()))
     }
     /// The bytes of the record.
@@ -200,6 +217,71 @@ impl Entry {
     }
 }
 const _: () = assert!(core::mem::size_of::<Entry>() == Entry::BYTES);
+
+/// Up to four styles that a program tells apart by its buttons for bold and
+/// italic letters. As text it is the name for a list.
+#[derive(Clone, Copy, Debug)]
+pub struct Typeface<'a> {
+    pub family: &'a str,
+    /// Such as "Light" or "Condensed", mostly nothing.
+    pub variant: &'a str,
+}
+impl PartialEq for Typeface<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.family == other.family && self.variant.eq_ignore_ascii_case(other.variant)
+    }
+}
+impl Typeface<'_> {
+    /// Whether this is its name, as text.
+    pub fn is_called(&self, name: &str) -> bool {
+        let Some(rest) = name.strip_prefix(self.family) else {
+            return false;
+        };
+        let variant = rest.strip_prefix(' ').unwrap_or("");
+        // A space too much is another name.
+        variant.eq_ignore_ascii_case(self.variant) && rest.is_empty() == variant.is_empty()
+    }
+}
+impl core::fmt::Display for Typeface<'_> {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        out.write_str(self.family)?;
+        if self.variant.is_empty() {
+            return Ok(());
+        }
+        write!(out, " {}", self.variant)
+    }
+}
+/// The style without the words for bold and italic, and whether it is bold.
+fn split(style: &str) -> (&str, bool) {
+    const PLAIN: [&str; 6] = ["regular", "normal", "roman", "book", "italic", "oblique"];
+    let is = |word: &str, other: &str| word.eq_ignore_ascii_case(other);
+    let mut bold = false;
+    let mut drops = |word: &str| {
+        bold |= is(word, "bold");
+        is(word, "bold") || PLAIN.iter().any(|plain| is(word, plain))
+    };
+    let mut rest = style.trim();
+    // Some write "BoldItalic".
+    for slant in ["italic", "oblique"] {
+        let at = rest.len().saturating_sub(slant.len());
+        if rest.is_char_boundary(at) && is(&rest[at..], slant) {
+            rest = rest[..at].trim_end_matches([' ', '-']);
+        }
+    }
+    loop {
+        let first = rest.split(' ').next().unwrap_or("");
+        let last = rest.rsplit(' ').next().unwrap_or("");
+        rest = if rest.is_empty() {
+            return (rest, bold);
+        } else if drops(first) {
+            rest[first.len()..].trim_start()
+        } else if drops(last) {
+            rest[..rest.len() - last.len()].trim_end()
+        } else {
+            return (rest, bold);
+        };
+    }
+}
 
 /// A name that can also be the name of a file: UTF-8, then zeros.
 fn named(bytes: &[u8]) -> Option<&str> {
@@ -340,6 +422,23 @@ impl Catalogue {
     pub fn find(&self, family: &str, style: &str) -> Option<&Entry> {
         self.family(family).iter().find(|e| e.style() == style)
     }
+    /// One entry of every typeface, for a list to choose from. Its name is
+    /// [`Entry::typeface`].
+    pub fn typefaces(&self) -> impl Iterator<Item = &Entry> {
+        let entries = self.entries();
+        let others = entries.iter().skip(1).map(Entry::typeface).map(Some);
+        // The styles of a typeface stand beside each other.
+        entries
+            .iter()
+            .zip(others.chain([None]))
+            .filter(|(entry, next)| *next != Some(entry.typeface()))
+            .map(|(entry, _)| entry)
+    }
+    /// The style of a typeface for these letters. Without one of its own it is the
+    /// nearest, see [`nearest`].
+    pub fn face(&self, typeface: &str, bold: bool, italic: bool) -> Option<&Entry> {
+        nearest(self.entries(), typeface, bold, italic)
+    }
     /// The style of a family that is closest to a weight, slanted or not. The
     /// program makes the letters thicker or slants them if that is not enough.
     pub fn closest(&self, family: &str, weight: u16, italic: bool) -> Option<&Entry> {
@@ -347,6 +446,21 @@ impl Catalogue {
             .iter()
             .min_by_key(|e| (e.italic() != italic, e.weight().abs_diff(weight)))
     }
+}
+
+/// The entry of a typeface for bold or italic letters, else the nearest. The
+/// program makes letters bold where `bold` is false and slants them where
+/// `italic` is false.
+pub fn nearest<'a>(
+    entries: impl IntoIterator<Item = &'a Entry>,
+    typeface: &str,
+    bold: bool,
+    italic: bool,
+) -> Option<&'a Entry> {
+    entries
+        .into_iter()
+        .filter(|e| e.typeface().is_called(typeface))
+        .min_by_key(|e| (e.italic() != italic, e.bold() != bold))
 }
 
 /// The whole file of an entry. It waits for the disk: call it from a worker.
@@ -540,6 +654,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn styles_with_buttons_of_their_own_share_a_typeface() {
+        for (style, name, bold, italic) in [
+            ("Regular", "Ala", false, false),
+            ("Book Oblique", "Ala", false, true),
+            ("Bold Italic", "Ala", true, true),
+            ("BoldItalic", "Ala", true, true),
+            ("BOLD", "Ala", true, false),
+            ("Light Italic", "Ala Light", false, true),
+            ("LightItalic", "Ala Light", false, true),
+            ("Bold Condensed Italic", "Ala Condensed", true, true),
+            ("SemiBold", "Ala SemiBold", false, false),
+            ("Żółty", "Ala Żółty", false, false),
+        ] {
+            let e = entry("Ala", style);
+            assert_eq!(std::format!("{}", e.typeface()), name, "{style}");
+            assert_eq!((e.bold(), e.italic()), (bold, italic), "{style}");
+            assert!(e.typeface().is_called(name));
+            for other in ["Al", "Ala 2", "Ala ", "AlaLight", ""] {
+                assert!(!e.typeface().is_called(other), "{style} {other}");
+            }
+        }
+        let fonts = ["Bold", "Regular", "Light", "Italic"].map(|style| entry("Ala", style));
+        let style = |bold, italic| nearest(&fonts, "Ala", bold, italic).unwrap().style();
+        assert_eq!(
+            (style(false, false), style(true, false)),
+            ("Regular", "Bold")
+        );
+        // Slanted letters can be made bold better than the other way round.
+        assert_eq!(
+            (style(false, true), style(true, true)),
+            ("Italic", "Italic")
+        );
+        assert_eq!(
+            nearest(&fonts, "Ala light", true, true).unwrap().style(),
+            "Light"
+        );
+        assert!(nearest(&fonts, "Ola", false, false).is_none());
+    }
+
     /// A list that changes once while it is being read.
     #[test]
     fn a_catalogue_is_sorted_and_whole() {
@@ -578,17 +732,23 @@ mod tests {
         assert_eq!(
             names.collect::<Vec<_>>(),
             [
-                ("Ala", "Light"),
                 ("Ala", "Regular"),
-                ("Ala", "Bold"),
                 ("Ala", "Italic"),
+                ("Ala", "Bold"),
                 ("Ala", "Bold Italic"),
+                ("Ala", "Light"),
                 ("Ala 2", "Regular"),
                 ("ala 10", "Regular"),
                 ("Zebra", "Regular"),
             ]
         );
         assert_eq!(list.family("Ala").len(), 5);
+        let names = list.typefaces().map(|e| std::format!("{}", e.typeface()));
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            ["Ala", "Ala Light", "Ala 2", "ala 10", "Zebra"]
+        );
+        assert_eq!(list.face("Ala", true, true).unwrap().style(), "Bold Italic");
         assert!(list.find("Ala", "Bold").is_some() && list.find("Zebra", "Bold").is_none());
         let closest = |weight, italic| list.closest("Ala", weight, italic).unwrap().style();
         assert_eq!(closest(900, false), "Bold");
