@@ -232,15 +232,16 @@ impl PartialEq for Typeface<'_> {
     }
 }
 impl Typeface<'_> {
-    /// Whether this is its name, as text.
+    /// Whether this is its name, as text. Capitals do not matter, as in documents
+    /// that come from elsewhere.
     pub fn is_called(&self, name: &str) -> bool {
-        let Some(rest) = name.strip_prefix(self.family) else {
-            return false;
-        };
-        let variant = rest.strip_prefix(' ').unwrap_or("");
-        // A space too much is another name.
-        variant.eq_ignore_ascii_case(self.variant) && rest.is_empty() == variant.is_empty()
+        let space = if self.variant.is_empty() { "" } else { " " };
+        let own = [self.family, space, self.variant];
+        own.into_iter().flat_map(small).eq(small(name))
     }
+}
+fn small(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().flat_map(char::to_lowercase)
 }
 impl core::fmt::Display for Typeface<'_> {
     fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -672,6 +673,7 @@ mod tests {
             assert_eq!(std::format!("{}", e.typeface()), name, "{style}");
             assert_eq!((e.bold(), e.italic()), (bold, italic), "{style}");
             assert!(e.typeface().is_called(name));
+            assert!(e.typeface().is_called(&name.to_uppercase()));
             for other in ["Al", "Ala 2", "Ala ", "AlaLight", ""] {
                 assert!(!e.typeface().is_called(other), "{style} {other}");
             }
