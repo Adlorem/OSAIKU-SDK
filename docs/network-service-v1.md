@@ -213,11 +213,11 @@ closed on old kernels; deploy kernel, SDK clients and services together.
 | POLICY_TAKE 33 / POLICY_DECIDE 34 | policyd only; exact pending id and owner. Decision revalidates the live application instance. Public callers cannot impersonate the policy service. |
 | CONTROL_POLL 35 | Owner/id; BUSY until terminal result, consumed once. Request admission deadline 30 s. Wi-Fi-on completion returns authority epoch and SESSION_DEADLINE (u64::MAX); the panel then asynchronously submits RADIO. Explicit revocation or owner/service termination ends authority; individual operations remain bounded to 30 s. |
 | OUTBOUND_REQUEST 36 | Live application only; kernel replaces owner and package identity. Destination, deadline/budget and intent payload described below. Returns stable request id. |
-| OUTBOUND_ROW 37 | The panel reads one slot. Slots 0–7 hold individual requests (0 pending, 1 active, 2 completed or revoked). Slots 8–15 hold site or application sessions (3 or 5). Slots 16–31 hold remembered applications (7 saved, 8 committing, 9 write failed). The reply carries the stable ID and the authenticated package ID in bytes 384–511. |
+| OUTBOUND_ROW 37 | The panel reads one slot. Slots 0–7 hold individual requests (0 pending, 1 active, 2 completed or revoked). Slots 8–15 hold site sessions (3) or application sessions (5). State 3 reports the TCP allowance even if the first request was DNS. Slots 16–31 hold personal permissions and 32–71 hold computer-wide permissions (7 saved, 8 committing, 9 write failed, 10 blocked). The reply carries the stable ID. Bytes 384–511 identify the package or show the stored label for a shared entry. |
 | OUTBOUND_DECIDE 38 | The panel supplies a physical action receipt and stable ID. Flag 0 denies, 1 allows one operation, 2 allows the named origin, 4 allows this application instance, and 6 saves Internet access for the signed application. Each handle still goes through policyd. |
 | OUTBOUND_RESULT 39 | The owner polls the request ID until it completes. A successful result gives the handle and epoch for OPEN or RESOLVE. |
-| OUTBOUND_REVOKE 40 | The panel supplies the selected ID and a physical receipt. Revoking a saved permission removes it from OSAIFS and invalidates the handles it covers. |
-| OUTBOUND_LIST 41 | The trusted panel receives 32 consecutive nine-byte slots. Each holds a little-endian u64 ID and a one-byte state. ID zero denotes a free slot. Connections covered by an existing session or saved application are omitted. The panel uses this directory to update its SDK virtual list and resolves details by slot and stable ID. |
+| OUTBOUND_REVOKE 40 | The panel supplies the selected ID and a physical receipt. Revoking a personal permission removes it from OSAIFS. Revoking a computer-wide default records a block. Both invalidate the affected handles. |
+| OUTBOUND_LIST 41 | The trusted panel receives 72 consecutive nine-byte slots. Each holds a little-endian u64 ID and a one-byte state. ID zero denotes a free slot. Connections covered by an existing permission are omitted. Bit 0 requests opening the panel. Bit 1 indicates that the current session can manage computer-wide permissions. The SDK can also read the earlier 32-slot directory. |
 
 `control::outbound(Destination, purpose, DataClass, Redaction, deadline, budget)`
 constructs the typed request. Payload byte 0 is UTF-8 purpose length 1..124,
@@ -244,7 +244,14 @@ the saved-rule rows or create new permissions.
 An Internet session covers new destinations for the same process instance.
 The protected OSAIFS system volume can remember 16 applications by verified
 publisher and package ID. The panel publishes a permanent change after commit.
-Saved applications appear in the list even after their processes exit. A
+Saved applications appear in the list even after their processes exit.
+Computer-wide defaults are attached to trusted application identities.
+Administrators can revoke a default with OUTBOUND_REVOKE. They can also
+block installed packages by publisher and package ID. A block closes active
+Internet handles, survives restarts, overrides personal grants and prevents
+new prompts. OUTBOUND_DECIDE (ALLOW_REMEMBERED) on a blocked row removes
+the restriction. For an installed package this restores ordinary consent
+checks without creating a grant. Local network permissions are independent. A
 deadline is an absolute monotonic time up to 60 seconds ahead and includes
 the wait for user consent. Named HTTP(S) TCP requests can ask for up to 8 MiB.
 Ordinary TCP/UDP transfers allow up to 1 MiB and DNS allows up to 16 queries.
