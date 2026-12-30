@@ -333,7 +333,7 @@ impl Style {
             && self.direction <= ROW_WRAP
             && self.overflow <= 2
             && self.text_align <= 2
-            && self.follow <= text_size::LENGTHS | text_size::TEXT
+            && self.follow <= text_size::LENGTHS | text_size::TEXT | text_size::WINDOW
     }
 }
 
@@ -776,6 +776,7 @@ impl Document {
             }
             inherited_style = style;
         }
+        text_size::text(&mut inherited_style);
         inherited_style
     }
     /// The decoration a resolved style names; NONE when it names none.

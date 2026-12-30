@@ -486,7 +486,7 @@ values/cycles. Aliases resolve within the view before computing styles. A `theme
 
 Implemented properties: `display: block|flex`, `flex-direction: row|column`,
 `flex-wrap: nowrap|wrap` (a row's), `flex-grow: 0|1`, `flex-shrink: 0|1` (0 unless set), `width: auto|Npx|N%|fit-content`, `height: auto|Npx`, `padding`, `gap`,
-`font-size` (`text(name)` or pixels), `text-size-adjust: auto|none`, `color` (#RRGGBB), `background-color` (#RRGGBB or #RRGGBBAA),
+`font-size` (`text(name)` or pixels), `text-size-adjust: auto|text|none`, `color` (#RRGGBB), `background-color` (#RRGGBB or #RRGGBBAA),
 `background-image` (`none` or `theme(preset)`, below),
 `overflow: visible|hidden|auto`, and the box/alignment properties below.
 Dimensions: 0–4096; padding/gap: 0–256; font size: 12, 14, 16, 18, 20, 22, 24,
@@ -536,7 +536,7 @@ same name from `osaiku_ui::text_size`:
 
 A person who sees poorly may have all of them larger. `text_size::select(level)`
 sets one of four `LEVELS` for the process, as `language::select` sets the
-language; the host stores and announces it. A view gets its sizes while it is
+language; the host stores and announces it, and the hosted runtime selects it. A view gets its sizes while it is
 bound (`text_model::bind_into`, `Document::bind_into`), so bind again after a
 change. Heights, widths in pixels, padding, gaps, corners, rows of a virtual list
 and the `@media` width grow by the same step, so what fits at the standard level
@@ -546,10 +546,13 @@ scaled: a larger place shows the largest one built that fits it.
 
 What a program places or measures itself follows with `BODY.px()` for a text and
 `text_size::length(48)` for a length; `text_size::chosen(size)` is for a size the
-person picked, such as an editor's zoom. Both sides of
+person picked, such as an editor's zoom. The other way round, `natural` says how
+much a length in pixels is at the standard level, and `covering` finds the place
+of a measured text: a layout that chooses by the width of its window works in
+these lengths and grows as a whole. Both sides of
 `text_model::matches` have to use the same level.
 
-Two ways keep a size as it is:
+Three ways keep a size as it is:
 
 - `font-size: 18px` never changes, though the place around it grows;
 - `text-size-adjust: none` keeps an element and everything in it, texts and
@@ -557,6 +560,10 @@ Two ways keep a size as it is:
   would break the layout; an element inside takes part again with `auto`. A
   rule for narrow windows can say something else than the one for wide windows,
   and what an element inherits is found for each of the two widths on its own.
+  The width where a view becomes narrow belongs to all of it: it follows larger
+  text unless `main` keeps its size;
+- with `text-size-adjust: text` the texts grow and every length stays, for a
+  layout whose places the host gives in pixels, such as the frame of a window.
 
 A program that shortens a text by itself finds the end of what fits with
 `font::ui_font_text_end(text, size, width)`, in one pass over the text.
@@ -825,7 +832,7 @@ No native struct layout, Rust enum ABI,
 padding, process pointer or callback. Unknown versions/kinds/roles, trailing
 bytes, invalid parents, duplicate IDs, bad ranges/styles are refused.
 Limits: wire 64 KiB, nodes 256, depth 24, text 8 KiB, leaf text 256 bytes, points 120;
-source markup 32 KiB, styles 16 KiB, rules 96, declarations/rule 16.
+source markup 32 KiB, styles 16 KiB, rules 112, declarations/rule 16.
 
 `decode`/`bind` are convenience APIs with Document-sized stack temporaries.
 Freestanding callers use `decode_into`/`bind_into` with separately admitted
@@ -992,7 +999,7 @@ only `button { height:24px; font-size:text(tiny); }`; its remaining native skin 
 A literal color intentionally stays unchanged across themes. To customize a
 semantic color while following system preferences, use `color:theme(secondary)`
 or `:root { --series:theme(secondary); }` with `color:var(--series)`.
-The 96-rule/16KiB source limit applies to application CSS; SDK defaults are
+The 112-rule/16KiB source limit applies to application CSS; SDK defaults are
 separate. Rules never leak from one view into another.
 
 Palette names: `text`, `muted`, `surface`, `card`, `line`, `track`, `selected`,

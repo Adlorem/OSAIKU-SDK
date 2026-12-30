@@ -47,8 +47,8 @@ impl Writer<'_> {
             s.direction,
             s.overflow,
             u8::from(s.fill),
-            // Bits 1 to 3 are newer: a reader without them refuses the view. The
-            // last two never leave a program, only its packed templates.
+            // Bits 1 to 4 are newer: a reader without them refuses the view. The
+            // last three never leave a program, only its packed templates.
             u8::from(s.grow) | u8::from(s.shrink) << 1 | s.follow << 2,
             s.text_align,
             s.decoration,
@@ -120,7 +120,7 @@ impl<'a> Reader<'a> {
             ..Style::DEFAULT
         };
         let flex = self.u8()?;
-        if flex > 15 {
+        if flex > 31 {
             return Err(Error::Structure);
         }
         (s.grow, s.shrink) = (flex & 1 != 0, flex & 2 != 0);

@@ -589,9 +589,9 @@ fn css_rules(
                 return Err(p.error("expected type, .class or #id with optional state suffixes"));
             }
             let selector = base.to_string();
-            // SDK defaults plus the application's 96 rules, which are limited
+            // SDK defaults plus the application's 112 rules, which are limited
             // separately below; rules are compile-time only.
-            if rules.len() == 224 {
+            if rules.len() == 240 {
                 return Err(p.error("style rule limit exceeded"));
             }
             rules.push(Rule {
@@ -641,15 +641,16 @@ struct Computed {
     style: Style,
     decoration: Decoration,
     wrap: bool,
-    /// `text-size-adjust`: whether the element follows larger text, inherited.
-    adjust: bool,
+    /// `text-size-adjust`: what of the element follows larger text, inherited;
+    /// the marks of [`text_size`].
+    adjust: u8,
 }
 impl Computed {
     const DEFAULT: Self = Self {
         style: Style::DEFAULT,
         decoration: Decoration::NONE,
         wrap: false,
-        adjust: true,
+        adjust: text_size::LENGTHS | text_size::TEXT,
     };
 }
 /// CSS border-width with one to four values (top, right, bottom, left).
@@ -763,8 +764,9 @@ fn property(computed: &mut Computed, name: &str, value: &str) -> Option<usize> {
         }
         "text-size-adjust" => {
             *adjust = match value {
-                "none" => false,
-                "auto" => true,
+                "none" => 0,
+                "text" => text_size::TEXT,
+                "auto" => text_size::LENGTHS | text_size::TEXT,
                 _ => return None,
             };
             23
@@ -966,7 +968,7 @@ fn styles(view: &mut Document, meta: &[Meta], css: &str, base: &str) -> Result<(
     css_rules(&mut defaults, &mut rules, &mut vars, 0)?;
     let base_count = rules.len();
     css_rules(&mut p, &mut rules, &mut vars, 0)?;
-    if rules.len() - base_count > 96 {
+    if rules.len() - base_count > 112 {
         return Err(p.error("application style rule limit exceeded"));
     }
     let threshold = rules.iter().find(|r| r.media != 0).map_or(0, |r| r.media);
@@ -996,11 +998,11 @@ fn styles(view: &mut Document, meta: &[Meta], css: &str, base: &str) -> Result<(
             })?;
         }
     }
-    // For the wide and the narrow window: whether each element follows larger
+    // For the wide and the narrow window: what of each element follows larger
     // text, by its own rule or its parent's, and whether its size has a name.
     // The name stays known where the size is kept, for an element further
     // inside that takes part again.
-    let mut follows = [[true; MAX_NODES]; 2];
+    let mut follows = [[Computed::DEFAULT.adjust; MAX_NODES]; 2];
     let mut names = [[false; MAX_NODES]; 2];
     for i in 0..view.len as usize {
         for narrow in [false, true] {
@@ -1116,21 +1118,15 @@ fn styles(view: &mut Document, meta: &[Meta], css: &str, base: &str) -> Result<(
                 }
                 // Where a named size begins to stay, or to grow again, the
                 // element has its own from here on: the one above it differs.
-                // If they part in the wide window, the narrow one begins at
-                // another width for each of them, so neither size is shared.
-                let parts = |range: usize| {
-                    above != NONE && follows[range][i] != follows[range][usize::from(above)]
-                };
-                let own_size = ranks[4] != 0 || named && (parts(range) || parts(0));
+                let parts =
+                    above != NONE && follows[range][i] != follows[range][usize::from(above)];
+                let own_size = ranks[4] != 0 || named && parts;
                 let follows = follows[range][i];
                 let mut decoration = style.decoration.canonical();
-                decoration.follows = follows && decoration != Decoration::NONE;
+                decoration.follows =
+                    follows & text_size::LENGTHS != 0 && decoration != Decoration::NONE;
                 let mut style = style.style;
-                style.follow = if follows {
-                    style.follow | text_size::LENGTHS
-                } else {
-                    0
-                };
+                style.follow = follows & (style.follow | text_size::LENGTHS);
                 if decoration != Decoration::NONE {
                     let len = view.decoration_len as usize;
                     let index = match view.decorations[..len]
@@ -1188,6 +1184,10 @@ fn styles(view: &mut Document, meta: &[Meta], css: &str, base: &str) -> Result<(
             }
         }
         view.nodes[i].breakpoint = threshold;
+        // The view has one width where it becomes narrow.
+        if threshold != 0 && follows[0][0] & text_size::LENGTHS != 0 {
+            view.nodes[i].style.follow |= text_size::WINDOW;
+        }
     }
     Ok(())
 }

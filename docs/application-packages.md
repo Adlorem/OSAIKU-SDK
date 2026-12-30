@@ -676,6 +676,16 @@ Every set has every shape in 24, 32, 40, 48 and 64 pixels. `Size::Automatic` fol
 the height of the screen, 24 pixels up to 1399 rows, and `Size::drawn` says which
 size that is.
 
+## Size of the text
+
+`osaiku_runtime::text_size::levels` tells which of the four sizes of text the person
+has chosen, which one the desktop shows and which is the largest it has room for.
+`choose` changes it at once and for later sessions; that needs
+`DESKTOP_APPEARANCE_WRITE` (bit 2). Windows, the taskbar, the start menu and the
+questions of the system all follow. A window grows with its text, at most to the whole
+desktop. The hosted loop reads the size before every frame and tells it to
+`text_size_changed`; only a program with a loop of its own calls `refresh`.
+
 ## Size of the desktop
 
 The desktop can be smaller than the screen. The system then draws all of it in the

@@ -524,6 +524,10 @@ A text needed in both places needs two keys. `app.name` is the name of the progr
 on the desktop. The person can change the language while the window is open. The
 runtime asks for a new frame; only texts that you have stored need `language_changed`.
 
+The size of the text changes in the same way. Views follow on their own, and the
+window grows with them where the screen has room. `text_size_changed` is for what you
+have measured and kept: the lines of a text, or where a list has scrolled to.
+
 The palette changes in the same way, and `theme` tells you when you draw pictures
 that should match it.
 
@@ -552,8 +556,8 @@ fn the_drawing_can_be_saved() {
 - **Look at the picture** after every change of the view. It is what a person would
   see, pixel by pixel.
 - `click`, `drag`, `wheel`, `key`, `command`, `type_text`, `choose` (from a menu),
-  `resize`, `dress` (palette) and `speak` (language) are what a person does. `text`,
-  `state`, `place`, `shown`, `entries` and `picture` are what they see.
+  `resize`, `dress` (palette), `speak` (language) and `enlarge` (size of the text)
+  are what a person does. `text`, `state`, `place`, `shown`, `entries` and `picture` are what they see.
 - In a list, `lines[3].line` is the element `line` of the fourth row:
   `desk.click("lines[3].line")`.
 - `press`, `move_to` and `release` are for what happens in the middle of a drag, and

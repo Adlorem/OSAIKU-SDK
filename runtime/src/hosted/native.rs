@@ -705,6 +705,7 @@ unsafe fn open_state<A: WindowApplication>(
     status: isize,
     owner_pid: u64,
 ) -> SessionPage<State<A>> {
+    crate::text_size::refresh();
     let value = State {
         window,
         language: crate::language::refresh(),
