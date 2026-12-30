@@ -397,6 +397,7 @@ let font = osaiku_font::Font::parse(file.bytes()).ok_or(Damaged)?;
   the text with another one, say so, and keep the name.
 - A loaded font stays usable after an administrator has removed it.
 - A file can have 32 MiB. Load only what is used, and count it into `memory_bytes`.
+  `fonts::read` gives a part, for a program that needs one table of many fonts.
 - Letters do not join, so Arabic and Devanagari are not drawn as they should be.
 - An editor whose whole text is in such a font does not draw it itself. The
   `osaiku-letters` crate gives the letters to a `ui-text-area`:

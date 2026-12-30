@@ -786,6 +786,31 @@ mod tests {
         assert!(computer.font_names().is_empty());
     }
     #[test]
+    fn a_program_reads_single_parts_of_a_font() {
+        let mut file = crate::font("Ala", "Regular", 400);
+        file.extend((file.len()..fonts::PIECE + 100).map(|i| i as u8));
+        let computer = opened("permissions = 0");
+        computer.add_font("Ala", "Regular", &file);
+        let _running = computer.run();
+        let mut entry = Entry::EMPTY;
+        assert_eq!(fonts::ask(fonts::Request::List(0, &mut entry)), Ok(1));
+        let mut out = vec![0; file.len()];
+        // As much as one call gives, then the rest, then nothing.
+        assert_eq!(fonts::read(entry.id, 0, &mut out), Ok(fonts::PIECE));
+        assert_eq!(out[..fonts::PIECE], file[..fonts::PIECE]);
+        assert_eq!(
+            fonts::read(entry.id, fonts::PIECE as u64 + 60, &mut out),
+            Ok(40)
+        );
+        assert_eq!(out[..40], file[fonts::PIECE + 60..]);
+        assert_eq!(fonts::read(entry.id, file.len() as u64, &mut out), Ok(0));
+        computer.remove_font("Ala", "Regular");
+        assert_eq!(
+            fonts::read(entry.id, 0, &mut out),
+            Err(SYSCALL_ERR_NOT_FOUND)
+        );
+    }
+    #[test]
     fn private_data_has_a_limit_and_no_file_is_an_answer_of_its_own() {
         let computer = opened("private_data_bytes = 10_000");
         let send = |r: &data::Request| {

@@ -464,6 +464,18 @@ pub fn nearest<'a>(
         .min_by_key(|e| (e.italic() != italic, e.bold() != bold))
 }
 
+/// A part of the file of an entry, from the place `at` on: how many bytes there were
+/// for `out`, of which at most [`PIECE`] are filled, and zero behind the end. For a
+/// program that needs only some tables. It waits for the disk like [`load`].
+pub fn read(id: u64, at: u64, out: &mut [u8]) -> Result<usize, isize> {
+    let room = out.len().min(PIECE);
+    let read = patiently(|| ask(Request::Read(id, at, &mut out[..room])), &mut pause)?;
+    let read = usize::try_from(read).unwrap_or(usize::MAX);
+    if read > room {
+        return Err(SYSCALL_ERR_INVALID_STATE);
+    }
+    Ok(read)
+}
 /// The whole file of an entry. It waits for the disk: call it from a worker.
 /// `SYSCALL_ERR_NOT_FOUND` says that the font has been removed.
 pub fn load(entry: &Entry) -> Result<ImageBuffer, isize> {
