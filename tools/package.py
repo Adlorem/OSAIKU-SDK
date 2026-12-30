@@ -86,14 +86,36 @@ def atomic(path, data, validate, replace=False):
         Path(name).unlink(missing_ok=True)
 
 
-def signing_key(path):
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+def private_path(path, parents=()):
     path = Path(path).resolve()
     # Private material belongs outside both SDK and any containing OS checkout.
-    for parent in (ROOT, *ROOT.parents):
+    for parent in (ROOT, *ROOT.parents, *parents):
         if (parent / ".git").exists() and path.is_relative_to(parent):
             raise ValueError("private key must be outside repository checkouts")
-    data = read(path, 32)
+    return path
+
+
+def new_key(seed, public):
+    """Make a publisher's key. Neither file may exist: a lost seed cannot come back."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    # A new one stays out of every other checkout too.
+    seed = private_path(seed, seed.resolve().parents)
+    if public.suffix != ".osakey":
+        raise ValueError("the public key needs the ending .osakey")
+    if seed.exists() or public.exists():
+        raise ValueError("a key is never overwritten")
+    key = Ed25519PrivateKey.generate()
+    with os.fdopen(os.open(seed, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600), "wb") as f:
+        f.write(key.private_bytes_raw())
+    data = key.public_key().public_bytes_raw()
+    with public.open("xb") as f:
+        f.write(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+def signing_key(path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    data = read(private_path(path), 32)
     if len(data) != 32:
         raise ValueError("private key must be a raw 32-byte seed")
     return Ed25519PrivateKey.from_private_bytes(data)
@@ -445,6 +467,9 @@ def main():
         p.add_argument("--fingerprint", required=True, help="explicit SHA-256 approval of the public key")
         p.add_argument("--domain", choices=DOMAINS, required=True)
         p.add_argument("--epoch", type=int, required=True)
+    p = sub.add_parser("new-key", help="make a publisher's private seed and public key")
+    p.add_argument("--key", type=Path, required=True, help="new file for the seed, outside of every repository")
+    p.add_argument("--public-key", type=Path, required=True, help="new .osakey file to give away")
     p = sub.add_parser("driver-key")
     p.add_argument("--public-key", type=Path, required=True)
     p.add_argument("--classes", type=lambda v: int(v, 0), required=True)
@@ -463,6 +488,8 @@ def main():
                 raise ValueError("source extension must match its domain")
             atomic(args.output, data, lambda p: checker(args, "source-driver" if driver else "source-application", p))
             print(f"created={args.output}\nsha256={hashlib.sha256(data).hexdigest()}")
+        elif args.command == "new-key":
+            print("fingerprint=" + new_key(args.key, args.public_key))
         elif args.command == "driver-key":
             public = read(args.public_key, 32)
             if len(public) != 32 or not 1 <= args.classes <= 127 or args.output.suffix != ".osadkey":

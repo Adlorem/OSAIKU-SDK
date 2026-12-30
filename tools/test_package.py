@@ -84,6 +84,23 @@ description_pl = "Wita się."
         self.repository()
         self.assertEqual((self.root / "index.osaidx").read_bytes(), bytes.fromhex((VECTORS / "repository.hex").read_text()))
 
+    def test_new_key_signs_and_is_never_overwritten_or_kept_in_a_repository(self):
+        keys = ("--key", "new.seed", "--public-key", "new.osakey")
+        fingerprint = self.run_tool("new-key", *keys).stdout.strip().removeprefix("fingerprint=")
+        seed, public = (self.root / "new.seed").read_bytes(), (self.root / "new.osakey").read_bytes()
+        self.assertEqual((len(seed), len(public)), (32, 32))
+        self.assertEqual(hashlib.sha256(public).hexdigest(), fingerprint)
+        self.run_tool("pack", "app.toml", "--key", "new.seed", "--output", "app.osapp")
+        self.run_tool("trust-add", "--policy", "policy", "--public-key", "new.osakey",
+                      "--fingerprint", fingerprint, "--domain", "application", "--epoch", 2)
+        self.run_tool("verify", "app.osapp", "--policy", "policy")
+        self.run_tool("new-key", *keys, ok=False)
+        self.assertEqual((self.root / "new.seed").read_bytes(), seed)
+        checkout = self.root / "checkout"
+        (checkout / ".git").mkdir(parents=True)
+        self.run_tool("new-key", "--key", "checkout/a.seed", "--public-key", "a.osakey", ok=False)
+        self.assertFalse((checkout / "a.seed").exists() or (self.root / "a.osakey").exists())
+
     def test_signed_initial_stack(self):
         for size in (16384, 20480, 1048576, 0, 12288, 16385, 1052672, True, 16384.0):
             manifest = self.manifest.replace("[package]", f"[package]\nstack_bytes = {str(size).lower()}")
