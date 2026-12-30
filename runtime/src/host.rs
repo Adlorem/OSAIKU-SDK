@@ -6,7 +6,10 @@
 //! Without anybody to answer, every call fails with `SYSCALL_ERR_NOT_SUPPORTED`.
 extern crate std;
 use crate::{abi::*, picker, pointer, private_data};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
+use std::{
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock},
+    thread::{current, ThreadId},
+};
 
 /// What the system does for an application, call by call.
 pub trait System: Send + Sync {
@@ -21,14 +24,23 @@ pub trait System: Send + Sync {
     fn pointer(&self, element: u32, shape: pointer::Shape);
 }
 
-static SYSTEM: RwLock<Option<Arc<dyn System>>> = RwLock::new(None);
-/// From here on `system` answers every thread of this process.
+/// With the window thread.
+static SYSTEM: RwLock<Option<(ThreadId, Arc<dyn System>)>> = RwLock::new(None);
+/// From here on `system` answers every thread of this process, and the calling
+/// thread is the one of the window.
 pub fn install(system: Option<Arc<dyn System>>) {
+    let system = system.map(|system| (current().id(), system));
     *SYSTEM.write().unwrap_or_else(PoisonError::into_inner) = system;
 }
 pub(crate) fn system() -> Result<Arc<dyn System>, isize> {
     let system = SYSTEM.read().unwrap_or_else(PoisonError::into_inner);
-    system.clone().ok_or(SYSCALL_ERR_NOT_SUPPORTED)
+    let system = system.as_ref().map(|(_, system)| system.clone());
+    system.ok_or(SYSCALL_ERR_NOT_SUPPORTED)
+}
+/// Whether this is the window thread, which may not wait for others.
+pub(crate) fn is_window() -> bool {
+    let system = SYSTEM.read().unwrap_or_else(PoisonError::into_inner);
+    system.as_ref().is_some_and(|(id, _)| *id == current().id())
 }
 
 /// As in the running system: milliseconds that never go back.

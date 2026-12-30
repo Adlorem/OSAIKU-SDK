@@ -7,7 +7,8 @@ use std::{fs, path::Path, vec, vec::Vec};
 pub struct Picture {
     pub width: u32,
     pub height: u32,
-    /// `0xAARRGGBB`, row by row, with the colours multiplied by alpha.
+    /// `0xAARRGGBB`, row by row, with the colours multiplied by alpha. See
+    /// [`Picture::at`] for the pixels of pictures.
     pub pixels: Vec<u32>,
 }
 impl Picture {
@@ -38,7 +39,8 @@ impl Picture {
             pixels: bytes.chunks_exact(4).map(pixel).collect(),
         }
     }
-    /// The colour at a place, `0xRRGGBB`.
+    /// The colour at a place, `0xRRGGBB`. In an image named `picture-` a part of
+    /// 254 comes out as 255: the system stores both in the same way.
     pub fn at(&self, x: i32, y: i32) -> u32 {
         assert!(x >= 0 && y >= 0 && (x as u32) < self.width && (y as u32) < self.height);
         self.pixels[y as usize * self.width as usize + x as usize] & 0xff_ffff

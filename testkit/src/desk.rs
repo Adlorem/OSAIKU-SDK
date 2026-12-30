@@ -16,7 +16,9 @@ use osaiku_ui::{
     paint::Scene,
     symbol,
     theme::Theme,
-    tooltip, Document, Identity, Kind, MAX_WIRE,
+    tooltip,
+    virtual_list::item_id,
+    Document, Identity, Kind, MAX_WIRE,
 };
 use std::{
     boxed::Box,
@@ -41,8 +43,10 @@ const LOOK_MS: u64 = 200;
 /// the system: a second test that opens one waits until the first is done.
 ///
 /// A place is given in pixels from the upper left corner of the content, and an
-/// element by its `id`. An element that cannot be seen cannot be pressed: the
-/// test ends with its name.
+/// element by its `id`. An element in a row of a virtual list is `LIST[ROW].ID`,
+/// such as `lines[3].line-name` for the fourth row, counted from the start of the
+/// list and not from the first row that is seen. An element that cannot be seen
+/// cannot be pressed: the test ends with its name.
 pub struct Desk<A: WindowApplication> {
     app: Option<Box<A>>,
     computer: Computer,
@@ -234,8 +238,10 @@ impl<A: WindowApplication> Desk<A> {
             self.deliver(event.with_modifiers(&self.view, self.modifiers));
         }
     }
-    /// Press the button at a place and keep it down. No worker is waited for.
+    /// Move the pointer to a place, press the button and keep it down. No worker
+    /// is waited for.
     pub fn press(&mut self, x: i32, y: i32) {
+        self.move_to(x, y);
         self.phase(PointerPhase::Press, x, y);
     }
     /// Move the pointer, with the button down or not.
@@ -253,10 +259,15 @@ impl<A: WindowApplication> Desk<A> {
             .expect("room for one movement");
         let rests = hover.event(&self.view, scene.layout(), self.identity, Some((x, y)));
         (self.over, self.hover) = (over, hover);
-        let moved = queue.take_event(&[(self.identity, &self.view)]);
-        for event in [moved, rests].into_iter().flatten() {
+        self.pass_on(queue, rests);
+    }
+    /// What a movement of the pointer means for pictures, and then for help.
+    fn pass_on(&mut self, mut queue: Queue, rests: Option<Event>) {
+        let mut next = || queue.take_event(&[(self.identity, &self.view)]);
+        // It can leave one picture and enter another.
+        for event in [next(), next(), rests].into_iter().flatten() {
             let event = event.with_modifiers(&self.view, self.modifiers);
-            // The first one can have changed the view.
+            // The one before can have changed the view.
             self.deliver(Event {
                 target: self.identity,
                 ..event
@@ -265,6 +276,18 @@ impl<A: WindowApplication> Desk<A> {
     }
     pub fn release(&mut self, x: i32, y: i32) {
         self.phase(PointerPhase::Release, x, y);
+    }
+    /// The window loses the pointer, as when another window comes to the front
+    /// while the button is down. What was dragged is cancelled.
+    pub fn lose_pointer(&mut self) {
+        self.phase(PointerPhase::Cancel, 0, 0);
+        let mut queue = Queue::EMPTY;
+        self.over
+            .leave(&self.view, self.identity, &mut queue)
+            .expect("room for one movement");
+        let rests = self.hover.leave(&self.view, self.identity);
+        self.pass_on(queue, rests);
+        self.settle();
     }
     /// Move the pointer to a place and leave it there.
     pub fn hover(&mut self, x: i32, y: i32) {
@@ -329,8 +352,14 @@ impl<A: WindowApplication> Desk<A> {
         taken
     }
     /// Press the keys of a command: `save`, `save-as`, `open`, or one of
-    /// [`input::COMMANDS`], such as `undo`, `copy` and `paste`.
+    /// [`input::COMMANDS`], such as `undo`, `copy` and `paste`. Delete and Ctrl+A
+    /// are keys: `Key::Edit(edit::DELETE)` with `osaiku_ui::text_area::edit`.
+    ///
+    /// False when nothing takes it. An image with `key-input` takes every command
+    /// that no control and no menu entry has.
     pub fn command(&mut self, name: &str) -> bool {
+        let known = ["save", "save-as", "open"].contains(&name) || input::COMMANDS.contains(&name);
+        assert!(known, "{name} is no command of the keyboard");
         self.key(Key::Shortcut(symbol(name)))
     }
     /// Type into whatever has the focus.
@@ -436,8 +465,16 @@ impl<A: WindowApplication> Desk<A> {
         self.identity.revision
     }
     fn index(&self, id: &str) -> Option<usize> {
+        let wanted = match id.split_once('[') {
+            None => symbol(id),
+            Some((list, rest)) => {
+                let (row, id) = rest.split_once("].").expect("LIST[ROW].ID");
+                let row = row.parse().expect("the number of a row");
+                item_id(symbol(list), symbol(id), row)
+            }
+        };
         let nodes = &self.view.nodes[..self.view.len as usize];
-        nodes.iter().position(|n| n.id == symbol(id))
+        nodes.iter().position(|n| n.id == wanted)
     }
     fn known(&self, id: &str) -> usize {
         self.index(id).unwrap_or_else(|| panic!("no element {id}"))

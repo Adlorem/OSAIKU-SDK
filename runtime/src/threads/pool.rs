@@ -138,6 +138,11 @@ impl<const N: usize> TaskPool<N> {
         return self.split(count, grain, &f);
         #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
         {
+            // One part after the other, but refused where the system refuses it.
+            #[cfg(not(any(target_os = "none", target_os = "uefi")))]
+            if crate::host::is_window() {
+                return Err(SYSCALL_ERR_INVALID_STATE);
+            }
             f(0..count);
             Ok(())
         }
