@@ -1,5 +1,16 @@
 //! Atomic private files. The kernel resolves the caller's live package
 //! lease; no publisher, path, Context or capability supplied here grants access.
+//!
+//! Up to [`MAX_FILES`] files of [`MAX_FILE_BYTES`], together as many bytes as
+//! `private_data_bytes` of the package says. `safety.rs` of the paint example shows
+//! both directions: [`replace_with`] writes a whole file, READ takes it in blocks.
+//!
+//! - READ of a file that is not there answers UNAVAILABLE, and OK with length 0 at
+//!   or behind the end of a file.
+//! - BUSY means that the store is in use, and for good that the limit is reached.
+//! - A file cannot be deleted. An empty one takes no room, only its name.
+//! - Only one call of a program may be under way at a time, from any one thread.
+//!   They wait for the disk, so make them from a worker.
 pub const SYSCALL: u64 = 396;
 pub const VERSION: u64 = 1;
 pub const CAPACITY: usize = 4096;

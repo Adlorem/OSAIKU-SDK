@@ -1,0 +1,543 @@
+# Writing an application
+
+This is the whole way from an empty folder to a signed package, for a program with
+a window. You need this SDK, the Rust toolchain that `rust-toolchain.toml` names
+and Python 3.11 or later. You need no OSAIKU sources and no computer that runs
+OSAIKU: the window can be run, tested and looked at on your own computer.
+
+Three examples go with it. Start from the one that is closest to your program:
+
+| Example | What it is |
+|---|---|
+| [window-hello](../examples/window-hello) | the smallest window: two buttons and a number |
+| [paint](../examples/paint) | a small editor: workers, a picture that changes, menus, files, undo, a safety copy |
+| [https-download](../examples/https-download) | a window that downloads a file from the internet |
+
+The other guides are references. Look something up in them when you need it; the
+[last chapter](#where-the-rest-is) says what stands where. Where one of them seems
+to say something else than this page, the comments in the source decide, and the
+difference is a mistake worth reporting.
+
+## 1. A project
+
+Your program is a crate of its own, beside the SDK. Everything goes into the
+library, so that tests can reach it, and the program itself is a few lines.
+
+```text
+my-app/
+  Cargo.toml   build.rs   package.toml   icon.svg
+  .cargo/config.toml
+  src/main.rs  src/lib.rs  ...
+  ui/main.ui.html  ui/main.ui.css
+  locales/en.toml  locales/pl.toml
+  icons/*.svg
+sdk/
+```
+
+```toml
+# Cargo.toml
+[package]
+name = "my-app"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+native = []
+
+[dependencies]
+osaiku-heap = { path = "../sdk/heap" }
+osaiku-runtime = { path = "../sdk/runtime" }
+osaiku-ui = { path = "../sdk/ui", default-features = false }
+
+[build-dependencies]
+osaiku-build = { path = "../sdk/build" }
+
+[dev-dependencies]
+osaiku-testkit = { path = "../sdk/testkit" }
+
+[[bin]]
+name = "my-app"
+path = "src/main.rs"
+required-features = ["native"]
+test = false
+```
+
+`src/main.rs` and `build.rs` are those of [paint](../examples/paint/src/main.rs)
+with other names. `src/lib.rs` begins with
+
+```rust
+#![cfg_attr(target_os = "none", no_std)]
+extern crate alloc;
+```
+
+so that it is `no_std` in the system and an ordinary library in tests. Copy
+`rust-toolchain.toml` from the SDK as well. The build for the system has a long
+line of options, so give it a name:
+
+```toml
+# .cargo/config.toml
+[alias]
+osaiku = "build --release --features native --target ../sdk/targets/x86_64-osaiku-user.json -Z json-target-spec -Z build-std=core,alloc,compiler_builtins -Z build-std-features=compiler-builtins-mem"
+```
+
+`cargo test` runs the tests on your computer and `cargo osaiku` builds the program
+for the system, as `target/x86_64-osaiku-user/release/my-app`. That file does not
+run on your own computer.
+
+Crates from elsewhere work when they are `no_std` (with `alloc` if they need it)
+and call no operating system. There is no `std`, no libc and no file system. The
+processor counts as a plain x86-64 with SSE2: the system does not keep the registers
+of AVX for a program.
+
+## 2. How a window lives
+
+You implement [`hosted::WindowApplication`](../runtime/src/hosted.rs) and `_start`
+calls `hosted::run::<App>()`. The runtime owns the loop. It calls you on one
+thread, the window thread, and draws what you return:
+
+| Call | When | What to do |
+|---|---|---|
+| `new` | once, before the first frame | make the state, start loading |
+| `event` | the person did something | change the state; `true` when the view is another one now |
+| `poll` | every time before the window goes to sleep: after events, frames and the end of a task, and when the time of `poll_interval_us` is over | take results; `true` when the view is another one now |
+| `render_for_viewport` | a frame is wanted | put the view together for this width and height |
+| `images` | right after that | the pictures that the view names |
+| `submitted` | the frame was accepted | remember the window's identity: files are asked for in its name |
+| `host_message` | Files opens a file with this program | see [files](#7-files) |
+| `prepare_shutdown` | only services are asked today | `true` when nothing would be lost |
+
+The rest have a useful default. Four rules follow from this:
+
+- **Nothing on the window thread may take long.** While you compute, the window
+  neither draws nor reacts. A few milliseconds are fine. More goes to a
+  [worker](#5-threads).
+- **Nothing is called while nothing happens.** The window sleeps until there is an
+  event, a finished task or the time that `poll_interval_us` gave. It is a time
+  from now, at most 200 ms, and `None` means that there is nothing to wait for.
+  Return an interval only as long as you wait for something: an open window that
+  polls forever drains the battery.
+- **The application value is small.** It lives in a page of 4 KiB together with the
+  runtime's own data. A larger one does not compile; `hosted::STATE_BYTES` is the
+  room there is. Keep a `Box` in it.
+- **The end comes without a word.** When the person closes the window, the system
+  ends the process. `closing` may not get a turn, and there is no way to ask
+  "save the changes?" at that moment. When the computer is switched off,
+  installed programs are not asked either. What is not to be lost has to be
+  [kept while the person works](#8-data-of-your-own).
+
+`new` may meet statics that have been used before, so keep state in the value and
+not in statics. A static `TaskPool` is fine.
+
+## 3. The view
+
+A window is an HTML-like file and a CSS-like one, compiled by `build.rs`. They hold
+a small, fixed part of both languages, and a mistake ends the build with its place.
+Everything that the program changes is a *binding*: `bind:text="name"`,
+`bind:hidden`, `bind:selected`, `bind:disabled`, `bind:value`. The program answers
+for each name with a [`Value`](../ui/src/lib.rs):
+
+```html
+<main id="root">
+  <p id="count" bind:text="count">0</p>
+  <button class="action action-primary" id="more" action="more" bind:text="l10n.com.example.my-app.more">More</button>
+</main>
+```
+
+```rust
+static VIEW: PackagedView = PackagedView::new();
+
+impl Bindings for Model {
+    fn get(&self, name: u32) -> Option<Value<'_>> {
+        (name == symbol("count")).then_some(Value::Text(self.count.as_str()))
+    }
+}
+// In render_for_viewport:
+VIEW.encode(TEMPLATE, &messages::DOMAIN.localized(&model), focus, bytes)
+```
+
+Names are numbers at run time: `symbol("count")` is a `const fn`. A press on an
+element with `action="more"` arrives as an `Event` with `kind == input::ACTIVATE`
+and `action == symbol("more")`.
+
+What to know before you draw the first window:
+
+- **Use what is there.** [`controls.css`](../ui/src/controls.css) applies to every
+  view. It has the look of the system for buttons, fields, sliders and switches, and
+  classes for the rest: `action`, `action-primary`, `action-toggle`, `toolbar`,
+  `menu-bar`, `card`, `panel`, `chip`, `status-bar`, `tab-strip`, `search-box`,
+  `list-row`. Your own file is then mostly layout.
+- **A button with an icon** is a list item: see `brush` in
+  [paint.ui.html](../examples/paint/ui/paint.ui.html). The word in it is not seen,
+  but whoever cannot see the icon needs it.
+- **Colours** are `theme(name)`, which follows the desktop's palette and accent, or
+  hex. Names such as `red` are refused. The usual ones are `text`, `muted`, `soft`,
+  `surface`, `content`, `card`, `line`, `selected`, `accent`, `accent-fill` and
+  `danger`; [theme.rs](../ui/src/theme.rs) has all.
+- **Text sizes** are names too: `text(body)`, `text(note)`, `text(heading)`,
+  [and so on](ui-v1.md#text-sizes). They grow when the person wants larger text.
+- **Layout** is `display: flex` in rows and columns. `flex-grow: 1` takes what is
+  left, `flex-shrink: 1` gives way, `width: fit-content` is as wide as the text.
+  There are no margins and no positions; use `gap`, `padding` and empty elements that
+  grow. The [list of properties](ui-v1.md#styles-and-layout) is complete.
+- **Text is one line** and is cut where the room ends. For more lines use
+  `ui-text-area`, or several elements.
+- **Limits**: 256 elements, 24 levels, 8 KiB of text in a view and 256 bytes in one
+  element. Long lists are [virtual lists](ui-v1.md#virtual-lists-and-lazy-data),
+  which count only the rows that are seen.
+- **`overflow: auto` draws a scroll bar and moves nothing.** An `input::SCROLL` event
+  brings the new position. Remember it, and set `scroll_y` of that node in the bound
+  document before the next layout. This needs `Document`, not `PackagedView`.
+- **The mouse wheel** presses the control with the action `wheel-up` or
+  `wheel-down`. Without such a control it does nothing.
+- **The focus** is yours to remember. An `input::FOCUS` event names the element;
+  give it to `encode` as the focus of the next frame.
+- **A slider** has values from 0 to 10000: `Value::Percent(Some(v))` in,
+  `event.value` of an `input::VALUE` event out.
+
+`PackagedView` is enough for a window without menus. With menus, or when you must
+know how large an element has become, copy
+[view.rs](../examples/paint/src/view.rs): it binds, lays out, and then lets you look.
+
+### Menus and keys
+
+The markup has the titles and one hidden pattern for all menus. The entries come
+from the program each time a menu is open: implement `menu::Tree`, keep a
+`menu::State`, give it every event first and act on `Outcome::Command`. The model is
+[app.rs](../examples/paint/src/app.rs), the reference is
+[Menu bar and command keys](ui-v1.md#menu-bar-and-command-keys).
+
+The keys of a command belong to its action. A control or an entry with the action
+`undo` gets Ctrl+Z, `save` gets Ctrl+S, also while the menu is closed. The text
+given to `keys` is only what the menu shows. An entry that is off (`when(false)`)
+takes no key. The names are in `input::COMMANDS`, together with `save`, `save-as`
+and `open`. A package whose view has menus needs the window protocol 1.3, see
+[the package](#11-the-package).
+
+## 4. Memory
+
+`osaiku_heap::Heap` as the global allocator gives you `Box`, `Vec` and `String`, on
+any thread. `memory_bytes` in the package is a limit: nothing is set aside, and
+nothing beyond it is given. When it is reached, `Vec::push` ends the program. Ask
+with `try_reserve_exact` for whatever can be large, and tell the person when there
+is not enough.
+
+The stack of the window thread has 16 KiB unless the package says `stack_bytes`. A
+bound view and its layout do not fit there by value, so keep them in a `Box` or a
+static, and ask for 262144 when you put views together as paint does. A worker of a
+`TaskPool` always has 64 KiB. Large arrays belong on the heap:
+`vec![0; n].into_boxed_slice()`, since `Box::new([0; n])` may build them on the
+stack first.
+
+## 5. Threads
+
+`TaskPool<N>` in a static runs tasks on up to N threads of its own.
+`try_submit(&'static data, function)` starts one and **its end wakes the window**,
+whose `poll` then looks for the result. Nothing else that a thread does wakes the
+window. For progress, end the task and start the next one, or let the window poll
+while the work runs.
+
+`try_submit` answers with an error while all threads are busy, and there may be
+fewer than N: on a computer with two processors it is one. The work is then still
+yours. Ask again a little later through `poll_interval_us`, and never do it on the
+window thread instead. `threads` in the package counts the window thread as well.
+
+The hard part is who owns the data. The pattern that needs no locks: the document
+belongs to a worker, the window keeps only what a frame needs, and the value travels
+between them. Copy [worker.rs](../examples/paint/src/worker.rs), 93 lines:
+
+```rust
+engine: Worker<Engine>,                       // Worker::new(engine, Engine::work)
+
+if let Some(engine) = self.engine.value() {   // it is here, no task runs
+    engine.jobs.append(&mut self.jobs);
+    self.refused = !self.engine.start(&POOL); // away until the task ends
+}
+if self.engine.returned() { ... }             // in poll: once after each task
+```
+
+What the person does meanwhile waits in `jobs` at the window. So events are never
+lost, and a slow computer shows fewer steps in between.
+
+## 6. Pictures
+
+A picture in a view is `<ui-icon src="NAME">`, and `images()` gives the pixels for
+each name: an `ImageSet` with the same picture at one or more sizes, straight ARGB,
+alpha in the top byte. Nothing is scaled when it is drawn. The largest size that
+fits into the element is shown in its middle, and when none fits, a plain square. A
+picture that is to fill its element therefore has to be made for it: ask
+[`View::room`](../examples/paint/src/view.rs) after the layout.
+
+**Icons** are made by `tools/icons.py` from SVG files into a Rust table:
+
+```text
+python ../sdk/tools/icons.py icons src/icons.rs 20
+```
+
+Names that start with `tint-` are drawn in the element's `color` and so follow the
+palette. The tool needs `pip install pillow` and `cargo install resvg`. The entries
+of menus have a set of their own, `menu::icons::after(&ICONS)` joins both.
+
+**Pictures that change** are the same thing with pixels of your own. The list that
+`images` returns has to stay as it is until the next call of the application, and
+after that you may change it. [pictures.rs](../examples/paint/src/pictures.rs) does
+that; copy it. In short: `show(index, size, pixels)` when a worker brings a new
+frame, and `crop` when the window has become smaller than the last one.
+
+- A name that starts with `picture-` is for an opaque picture, such as a photo or a
+  canvas. Its clear pixels become black. Give a picture with clear parts another name.
+- Answer `true` in `prefer_shared_surface` when the picture is most of the window.
+- `image_damage` can say which part has changed, for a large picture in which little
+  does.
+- With `action` and `drag-pointer` the element reports presses and drags with
+  positions inside the *element*, `event.image_position()`. The picture stands in its
+  middle. Drags can skip points, so draw a line from the last one. `IMAGE_CANCEL`
+  ends a drag that must leave no trace.
+- An element grows with the person's text size and a picture does not. For a control
+  that is a picture, such as `color_field`, put `text-size-adjust: none` on it.
+
+`osaiku-image` reads PNG, JPEG and BMP and writes PNG, row by row, without needing
+the whole file in memory. Each decoder has working memory of some hundred KiB:
+`Box` it. Other formats have to come with your program.
+
+## 7. Files
+
+There are no paths. The program asks, the system opens Files, the person chooses,
+and the program gets a **scope**: a number that means the right to that one file as
+long as the window is open. Copy [files.rs](../examples/paint/src/files.rs), which
+does all of the following without blocking; the protocol under it is
+[the file picker](application-packages.md#protected-file-picker-a5).
+
+```rust
+self.files.open();                       // or save(name, bytes), save_as(name, bytes)
+// in poll:
+match self.files.poll(now_ms) {
+    Some(Done::Opened { name, bytes, scope }) => ...
+    Some(Done::Saved { name }) => ...
+    Some(Done::Cancelled) => ...
+    Some(Done::Failed(trouble)) => ...
+    None => {}                           // also use files.interval_us()
+}
+```
+
+What it takes care of, and what you must know to change it:
+
+- Nothing wakes the window after a choice, so it asks ten times a second.
+- A scope belongs to a window. Pass every `submitted` on.
+- A file on a USB stick can only be read. A scope that was opened for reading and
+  writing loses the second right there, and the first save has to ask for a place.
+- The person can choose an existing name for `save_as`. The system asks whether to
+  replace it. After the first save the scope is an ordinary one for writing, so the
+  next saves need no question.
+- Saving is whole or not at all. Until the last part is written everybody sees the
+  old file, also after a power cut.
+- When someone else has changed the file, the answer is `STALE`. The program must not
+  write over it silently; paint asks for a place again.
+- `BUSY` means that the store is in use: try the same call again for a while. That is
+  safe for every operation.
+
+The numbers in `Reply::status` are those of `packages::status`:
+
+| Status | Name | Meaning here |
+|---|---|---|
+| 0 | `OK` | done |
+| 1 | `BUSY` | still choosing, or in use: ask again |
+| 2 | `STALE` | cancelled, changed by someone else, or gone |
+| 3 | `DENIED` | the package has no permission, or the file is only for reading |
+| 4 | `UNAVAILABLE` | there is no such thing now |
+| 5 | `FAILED` | an error of the disk or of the request |
+| 6 | `END` | a list has ended |
+| 7 | `picker::NO_SPACE` | the disk is full; the old file stays |
+
+To be offered in Files for a kind of file, list the endings under `[opens]` in the
+package and answer `host_message`; `Files::host_message` does it. Refuse while there
+are changes that would be lost: the system then opens nothing here.
+
+## 8. Data of your own
+
+Settings and safety copies go to the *private data* of the program, which nobody
+else reads and which needs no permission: up to 64 files of up to 4 MiB, together
+4 MiB unless the package says `private_data_bytes` (up to 256 MiB). Writing replaces
+a whole file at once, so a power cut leaves the old or the new one.
+
+```rust
+private_data::replace_with(1, b"settings", &bytes, private_data::exchange_patiently)
+```
+
+- The calls wait for the disk, so they belong on a worker.
+- Only one of them may be under way in the whole program. Let one worker do all.
+- Reading a file that is not there answers `UNAVAILABLE`; that is every first start.
+  Reading at its end answers `OK` with length 0.
+- Files cannot be deleted. Replace one with an empty one to get its room back.
+- `BUSY` that stays after `exchange_patiently` means that the limit is reached: too
+  many bytes, or a 65th name.
+
+An editor keeps a **safety copy**: two seconds after a change, also while the person
+goes on, and not only when they pause. After a normal save it is emptied. At the
+start the program looks for one, opens it and says so.
+[safety.rs](../examples/paint/src/safety.rs) keeps a value of up to 32 MiB in several
+files so that a power cut between two of them does no harm. `Window::protect` in
+[app.rs](../examples/paint/src/app.rs) decides when.
+
+## 9. Languages
+
+`locales/en.toml` has the texts with a key each, `locales/pl.toml` the translations.
+Without one the English text is shown. `osaiku_build::languages(id)` makes Rust of
+them. A key is one of two things, by its name:
+
+- `msg.save-as` becomes the constant `messages::SAVE_AS` for the program: `.text()`
+  is the text now, `.write(&mut out, &[format_args!(...)])` fills `{0}`, `{1}`;
+- every other key, such as `menu.file`, is for a view:
+  `bind:text="l10n.<package id>.menu.file"`, with
+  `messages::DOMAIN.localized(&model)` given to the encoder.
+
+A text needed in both places needs two keys. `app.name` is the name of the program
+on the desktop. The person can change the language while the window is open. The
+runtime asks for a new frame; only texts that you have stored need `language_changed`.
+
+The palette changes in the same way, and `theme` tells you when you draw pictures
+that should match it.
+
+## 10. Trying it on your own computer
+
+`osaiku-testkit` runs your application without the system: the same code, the same
+layout and the same drawing, with a computer around it that a test controls.
+
+```rust
+use osaiku_testkit::{Asked, Computer, Desk};
+
+#[test]
+fn the_drawing_can_be_saved() {
+    let computer = Computer::for_package(include_str!("../package.toml"));
+    let mut desk = Desk::<MyApp>::on(&computer, 1000, 720);
+    let (x, y) = desk.middle("canvas");
+    desk.drag(&[(x - 100, y), (x + 100, y)]);
+    desk.command("save");
+    assert_eq!(computer.asked(), Some(Asked::Save { name: "Drawing.png".into() }));
+    desk.save_as("cat.png");
+    assert!(computer.file("cat.png").is_some());
+    desk.picture().save("target/window.png"); // look at it
+}
+```
+
+- **Look at the picture** after every change of the view. It is what a person would
+  see, pixel by pixel.
+- `click`, `drag`, `wheel`, `key`, `command`, `type_text`, `choose` (from a menu),
+  `resize`, `dress` (palette) and `speak` (language) are what a person does. `text`,
+  `state`, `place`, `shown`, `entries` and `picture` are what they see.
+- `choose_file`, `choose_usb_file`, `save_as` and `cancel_file` answer the Files
+  window; `hand_over` opens a file from there.
+- `fill_disk`, a missing permission in the package, `put_file` over a file in use and
+  `crash` are the bad days. `crash` returns the computer: open another `Desk` on it
+  and see what comes back.
+- Time stands still. `advance(ms)` lets it pass.
+
+Run `cargo test --release` as well: only there do workers have their real stack. What
+the kit cannot show is speed, memory limits, `stack_bytes` and drawing by a GPU.
+
+Put the logic that has nothing to do with a window into modules with plain tests, as
+[painting.rs](../examples/paint/src/painting.rs) does.
+
+In the system a panic is seen by nobody. Write it to the log as `main.rs` of paint
+does. `log_write` is also the way to say why something failed. Never log what the
+person has written.
+
+## 11. The package
+
+`package.toml` says what the program is and what it needs. Start from
+[the one of paint](../examples/paint/package.toml).
+
+| Field | What to write |
+|---|---|
+| `id` | your own domain backwards, for ever the same: the private data belong to it and to your key |
+| `release` | a number that grows with every package you give away |
+| `sdk`, `epoch` | as in the example |
+| `memory_bytes` | the most the program may use, with some room; not set aside |
+| `io_bytes` | 65536 |
+| `stack_bytes` | the stack of the window thread, 16 KiB when left out, at most 1 MiB |
+| `private_data_bytes` | 4 MiB when left out |
+| `threads` | the window thread and those of your pools, at most 63 |
+| `instances` | 1 unless two windows can share the private data |
+| `permissions` | the sum of the bits below |
+
+Ask only for what you use: the person sees the list before the installation.
+
+| Bit | Value | Allows |
+|---|---|---|
+| 0 | 1 | reading files that the person chooses |
+| 1 | 2 | writing files that the person chooses |
+| 4 | 16 | [drawing with the graphics card](gpu-3d.md); a normal window needs no bit |
+| 7 | 128 | the other pictures in the folder of a chosen one |
+| 8 | 256 | memory for machine code made at run time |
+| 9 | 512 | [asking for connections](network-service-v1.md) to the internet |
+| 13, 14 | 8192, 16384 | answering an agent's questions about the window, and taking changes |
+| 15 | 32768 | connections without a limit of time, with bit 9 |
+| 16 | 65536 | notifications |
+
+The others are for programs that manage the computer;
+[`permission`](../package/src/application.rs) has all of them with comments.
+
+`protocols` names the interfaces that the system must have, and an older system then
+refuses the package instead of running it wrongly:
+
+| Id | For | Version |
+|---|---|---|
+| 1 | every program | 1.1 with `stack_bytes` |
+| 2 | every window | 1.3 with menus, else 1.1 |
+| 3 | chosen files | 1.1 with `SIZE`, 1.3 with `END` and `NO_SPACE` |
+| 7 | private data | 1.1 with files above 4 KiB |
+| 10 | the internet | 1.0 |
+
+The icon is an SVG of its own without text, scripts or links. Every language that you
+ship is a resource named `locale.<tag>`.
+
+Building and signing, from the SDK's folder; the
+[key](application-packages.md#tools) is 32 random bytes that stay outside of every
+repository:
+
+```text
+cargo build -p osaiku-package --example package-check
+python tools/package.py --checker target/debug/examples/package-check pack ../my-app/package.toml --executable ../my-app/target/x86_64-osaiku-user/release/my-app --key /private/publisher.seed --output my-app.osapp
+python tools/package.py --checker target/debug/examples/package-check inspect my-app.osapp
+```
+
+The person installs it with Package Manager from a file. The first time they also
+approve your public key, a file of 32 bytes with the ending `.osakey`, by comparing
+its fingerprint with the one that you publish.
+
+## 12. Before you call it finished
+
+- The window at its smallest and its largest, in both palettes and with large text.
+- Everything with the keyboard alone, and every icon button with a word.
+- A file that is damaged, too large, on a USB stick, changed by another program; a
+  full disk; the Files window closed without a choice.
+- `crash` in the middle of the work, and what comes back.
+- `cargo test --release`, `cargo osaiku` without warnings, and `inspect` of the
+  package.
+- One known trap of this toolchain: a function that stores the result of a comparison
+  and also returns it can lose it in an optimized build. Return early instead.
+
+## Where the rest is
+
+For programs with a window:
+
+| Guide | What is in it |
+|---|---|
+| [ui-v1.md](ui-v1.md) | every element, property, state and event; lists, tabs, trees, text areas, charts |
+| [tooltips.md](tooltips.md) | help at an element |
+| [application-packages.md](application-packages.md) | the package in every detail, private data, file picker, notifications, questions of an agent |
+| [native-runtime.md](native-runtime.md) | the hosted window, languages, memory, threads, libraries in a package |
+| [https-downloads.md](https-downloads.md), [network-service-v1.md](network-service-v1.md) | the internet |
+| [gpu-3d.md](gpu-3d.md) | scenes drawn by the graphics card |
+| [report-contracts.md](report-contracts.md), [report-host.md](report-host.md) | windows made of checked reports |
+
+Modules of `osaiku_runtime` for programs: `hosted`, `packaged`, `threads`, `picker`,
+`private_data`, `private_memory`, `image_buffer`, `clipboard`, `pointer`,
+`notifications`, `wall_clock`, `language`, `launch`, `opens`, `audio`, `network`,
+`questions`, `gpu_3d`, and at the root `monotonic_ms`, `log_write` and
+`process_exit`.
+
+Leave alone, unless you write a part of the system: `lifecycle`, `session`,
+`surface`, `window`, `files`, `file_browser`, `file_manager`, `package_service`,
+`gpu_compositor`, `bcs`, `raw` and the guides on drivers. The kernel refuses their
+calls to installed programs, and the hosted window already does what you would look
+for there.

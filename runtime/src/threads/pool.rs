@@ -28,7 +28,10 @@ impl<const N: usize> TaskPool<N> {
     /// Enqueue an independent operation and wake the window host on completion.
     /// Publish results in application-owned synchronized storage before returning.
     /// BUSY leaves the work with the caller. Never run a rejected task inline
-    /// on the window thread. Workers have a 64 KiB stack and no foreign CRT.
+    /// on the window thread: ask again a little later. Fewer than N tasks run at
+    /// once on a computer with few processors, one with two of them. The end of a
+    /// task is all that wakes the window. Workers have a 64 KiB stack and no
+    /// foreign CRT.
     #[cfg(all(target_os = "none", target_arch = "x86_64"))]
     pub fn try_submit<T: Sync>(&'static self, data: &'static T, run: fn(&T)) -> Result<(), isize> {
         unsafe fn invoke<T>(job: Job) -> bool {

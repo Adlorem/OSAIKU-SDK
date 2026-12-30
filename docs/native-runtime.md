@@ -1,4 +1,14 @@
-# Experimental native runtime foundation
+# Native runtime reference
+
+To write a program, begin with [Writing an application](writing-applications.md).
+Of this reference such a program needs
+[Hosted window application](#hosted-window-application),
+[Following the system language](#following-the-system-language),
+[Large private memory](#large-private-memory),
+[Package-local native libraries](#package-local-native-libraries),
+[Background CPU work](#background-cpu-work-and-responsive-windows) and
+[Retained application images](#retained-application-images). The other chapters
+describe the interfaces between parts of the system.
 
 `osaiku-runtime` 0.1.0 is a `no_std`, allocation-free crate with no external or
 private OS dependencies. It is the canonical source for the x86_64 interrupt
@@ -9,11 +19,11 @@ without UI compiler features. The OS ABI reexports these contracts; its
 `user_rt` delegates traps to this implementation. The OS still owns admission,
 pointer validation, permissions, scheduling and lifecycle policy.
 
-The minimal single-window runtime is available for images already admitted by
-OS deployment policy. General package registration, arbitrary privileges and
-migration of every built-in application remain outside this subset. See
-[window-hello](../examples/window-hello/README.md) for a complete SDK-only UI.
-The smaller four-call native example remains a link/ABI example without a window.
+A program with one window runs from an installed, signed
+[package](application-packages.md). The examples are
+[window-hello](../examples/window-hello/README.md), the smallest window, and
+[paint](../examples/paint/README.md), a small editor. `native-hello` makes four
+calls and has no window.
 
 ## Hosted window application
 
@@ -24,7 +34,13 @@ kernel; applications do not declare a numeric `APP_ID`. The optional
 permissions and exact process endpoint. These descriptive bytes do not transfer
 authority. Window identities arrive separately via `submitted`. The trait provides initial state, event handling, rendering into a bounded output slice and an explicit
 shutdown-readiness callback. One process owns one window session. State plus
-host metadata must fit one 4 KiB session page; an oversized type is refused.
+host metadata must fit one 4 KiB session page; `hosted::STATE_BYTES` is what is
+left for the state, and a larger type does not compile. Keep the rest in a `Box`.
+
+When the person closes the last window, the system ends the process. `closing` is
+not certain to run, and installed programs are not asked before the computer is
+switched off, so [keep unsaved work](writing-applications.md#8-data-of-your-own)
+while the person works.
 
 Applications that wrap text or realize virtual lists should implement
 `render_for_viewport(width, height, bytes)`. The dimensions come from the exact
@@ -378,8 +394,7 @@ The OS constructors are now free functions named
 private editor/surface types from the public wire representation. Current OS
 consumers still check those exact sources before submission. Do not manufacture
 identities or bypass lifecycle authentication because the fields are public.
-Lifecycle exchanges and receipt delivery/authentication still require extraction
-before an external app can own a complete window.
+A hosted application needs none of this: the runtime makes these exchanges.
 
 `ui_content_declined(&request)` encodes the existing 24-byte `OSUINO01` response,
 bound to request ID and hash. It only creates bytes: the lifecycle host must
@@ -473,8 +488,8 @@ adapters and are not exported as generic SDK lifecycle authority.
 `lifecycle` owns the v2 `WindowSessionTeardownNotice` (156 wire bytes) and
 `WindowSessionTeardownReceipt` (120 wire bytes), their constants, hashes and
 canonical validators. The OS ABI reexports the same definitions; shell close
-requests and compositor/window-registry decisions remain OS-owned. This does
-not yet provide a complete public application lifecycle or receipt dispatcher.
+requests and compositor/window-registry decisions remain OS-owned. The hosted
+runtime answers these messages for an application.
 
 Use `encode` and `decode`, never a native struct byte cast: the notice occupies
 160 bytes in memory including padding. Decode validates exact length only.
@@ -537,13 +552,10 @@ mapping checks; this extraction changes no admission or release policy.
 The pinned toolchain is `nightly-2026-04-19`; its `rust-src` component is required
 for `build-std`. Use `targets/x86_64-osaiku-user.json`. The shared
 `runtime/linker.ld` places `_start` and static application sections at
-`0x4e000000`, with 4 KiB alignment. It does not provide allocation, startup
-arguments, a host C runtime or permission to launch a package.
-
-Use `ld.lld` on PATH or set `CARGO_TARGET_X86_64_OSAIKU_USER_LINKER` to the
-toolchain's `rust-lld` (`rust-lld.exe` on Windows), located under the directory
-printed by `rustc --print sysroot`, in `lib/rustlib/<host-triple>/bin`.
-`rustc -vV` reports the host triple. From the SDK root:
+`0x4e000000`, with 4 KiB alignment. There are no startup arguments and there is no
+C runtime. `osaiku_build::link()` in `build.rs` names that script, and the target
+file names the toolchain's own linker, `rust-lld`, so nothing has to be installed or
+set. `CARGO_TARGET_X86_64_OSAIKU_USER_LINKER` chooses another one. From the SDK root:
 
 ```text
 cargo build --offline --locked --release -p osaiku-native-hello --features native --target targets/x86_64-osaiku-user.json -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem -Z json-target-spec
@@ -551,10 +563,8 @@ cargo build --offline --locked --release -p osaiku-native-hello --features nativ
 
 The binary is `target/x86_64-osaiku-user/release/osaiku-native-hello` when no
 target-directory override is active. It obtains its endpoint, writes a log
-message, yields and exits. It has no window and does not speak the current
-built-in application launch protocol. **Do not replace an installed application
-with it or execute it as a host program.** Loading/running it through the public
-application lifecycle is a later integration step.
+message, yields and exits. It has no window. It shows the least that a program
+needs; one with a window is built in the same way.
 
 In the OS checkout, `tools/ci/test-sdk-native.py --output <evidence-directory>`
 copies only public SDK inputs into an isolated temporary directory, removes
@@ -568,8 +578,8 @@ gate; final native guest acceptance follows the OS test-execution policy.
 The OS's old `targets/x86_64-osaiku-user.json` remains a compatibility copy for
 existing commands; an ABI host test requires it to match the public target.
 Production QEMU builds and `OSAIKU_USER_TARGET` use the SDK file. System Manager
-uses the public linker script directly. Other built-in app/service linker
-scripts retain their existing roles until their own migration.
+uses the public linker script directly. Other built-in programs and services have
+linker scripts of their own.
 
 ## License and scope
 
@@ -669,9 +679,8 @@ retaining the candidate for explicit cancellation. Cancel that candidate and
 reconstruct the frame for current geometry; do not retry its SEAL. Returning to
 the same dimensions does not revive a candidate from an earlier generation.
 Ordinary moves do not invalidate content. This guard covers BEGIN-to-SEAL;
-the geometry offer below additionally covers query-to-BEGIN. Binding the frame
-to its document request through the frame offer below is available; the presentation/input barrier is still required before desktop
-migration. A stale SEAL is not itself a cleanup
+the geometry offer below additionally covers query-to-BEGIN. The frame offer below
+binds the frame to its document request. A stale SEAL is not itself a cleanup
 acknowledgement; only CANCEL or lifecycle retirement releases that candidate.
 
 Call `geometry_with(target, exchange)` before layout to fetch a `GeometryOffer`
@@ -723,9 +732,9 @@ with re-arm/revocation is rejected by the following transport transition.
 Decode the frozen recipe and prepare a `Scene` at the offered content extent,
 then use `SurfacePublisher::from_frame` and service scheduling/cancellation
 between its bounded steps. Keep large document/layout/metadata/band storage
-outside the application's default 16 KiB stack. Sealing still requires a future broker
-completion/presentation integration; it must not call the hosted `submitted`
-callback or enable input on its own.
+outside the application's default 16 KiB stack. Sealing alone must not call the
+hosted `submitted` callback or enable input: the hosted loop does both after the
+request has been answered.
 
 The request binding is retained atomically with the sealed pixels and metadata.
 
@@ -747,7 +756,9 @@ that requires initialization of a foreign runtime.
 Use `try_submit` with a static, synchronized input and a function that publishes
 its own result before returning. Completion wakes the window mailbox. A busy
 pool or rejected worker leaves responsibility for the pending task with the
-caller. Retain the newest applicable request and retry later. The same input
+caller. Retain the newest applicable request and retry later. Fewer than `N` tasks
+run at once on a computer with few processors, one with two of them. Only the end of a
+task wakes the window: a worker cannot report progress in the middle. The same input
 can be submitted more than once, so guard mutable state and stale completions.
 
 On a **background** worker, `for_each_range` and `for_each_chunk_mut` split
@@ -759,6 +770,9 @@ updates an application-owned comparison bitmap inside a paint hint and
 returns the exact bounding rectangle of changed pixels. `surface::fingerprint_rows`
 computes per-row change hints in parallel. Keep a valid base for both operations.
 All presentation and sealing stays on the owning thread.
+
+[worker.rs](../examples/paint/src/worker.rs) of the paint example is a small, safe
+way to hand a value to such a task and get it back.
 
 ### Retained application images
 
@@ -796,15 +810,13 @@ action. FRAME_OFFER uses the request handle's revision field for the expected
 request ID and offset for its hash; BEGIN_FRAME uses revision for the issued frame.
 
 This protocol does not consume or complete the broker transaction, acknowledge
-scanout, or route input. The hosted application loop still uses its recipe path;
-integration must retire/complete that request coherently with presentation. A
-sealed request revision cannot be republished as a different arm of the same
-revision. Full compositor migration and transaction recovery remain pending.
+scanout, or route input. The hosted application loop seals its frame and then
+answers the request. A sealed request revision cannot be republished as a different
+arm of the same revision.
 
 This limits work per call, not elapsed time. Document decoding/layout and initial
-semantic preparation still happen before stepping. A host application must
-integrate scheduling/cancellation into its event loop; the existing desktop does
-not yet use this transport. No latency improvement is claimed from these bounds.
+semantic preparation happen before stepping. A host with a loop of its own has to
+fit scheduling and cancellation into it.
 
 Server-side `SurfaceReader` reads incrementally: `start_with` acquires a per-window
 lease and fetches validated metadata, `next_with` copies at most 64 KiB, and

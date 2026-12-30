@@ -603,7 +603,7 @@ impl WindowApplication for Paint {
     fn poll_interval_us(&self) -> Option<u64> {
         let w = &self.window;
         let again = w.refused.then_some(10_000);
-        let clock = w.unsafe_since.map(|_| 500_000);
+        let clock = w.unsafe_since.map(|_| 200_000);
         [again, clock, w.files.interval_us()]
             .into_iter()
             .flatten()

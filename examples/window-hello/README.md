@@ -5,13 +5,15 @@ A complete `no_std` counter application using only `osaiku-runtime` and
 literal text, handles stable button IDs and supplies explicit shutdown readiness.
 Reset is disabled at zero; pointer and keyboard activation use the same controls.
 
-From the SDK root, with the pinned toolchain and rust-src installed:
+It is the smallest window. [Writing an application](../../docs/writing-applications.md)
+explains it, and [paint](../paint) is the next step.
+
+From the SDK root:
 
 ```text
 cargo build --offline --locked --release -p osaiku-window-hello --features native --target targets/x86_64-osaiku-user.json -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem -Z json-target-spec
 ```
 
-See [native runtime](../../docs/native-runtime.md) for the public linker setup.
 The ELF is `target/x86_64-osaiku-user/release/osaiku-window-hello` unless a target
 directory override is active. It is an OSAIKU executable, not a host program.
 No OS checkout is needed to compile it.

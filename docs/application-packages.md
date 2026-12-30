@@ -1,5 +1,13 @@
 # Application packages v1
 
+This is the reference of the package format, its tools and the services that an
+installed program uses. To write a program, begin with
+[Writing an application](writing-applications.md); it says what to put into
+`package.toml`. For an application the chapters to know are
+[Tools](#tools), [Files an application opens](#files-an-application-opens),
+[Private application data](#private-application-data-a5) and
+[Protected file picker](#protected-file-picker-a5).
+
 `osaiku-package` is the single `no_std`, allocation-free source for package,
 compatibility, repository, publisher-policy and system-release validation. It
 has no OS checkout dependency and no private-key loading code. `osaiku-runtime`
@@ -255,14 +263,32 @@ signed metadata and therefore the complete package digest.
 Application memory requests are 4096 through 4,294,967,295 × 4096 bytes. I/O requests are 1 through
 16 MiB. Native entry has no surface or window dimensions; window entry requires
 at least one surface and dimensions 64–4096. Requests never override host policy.
-Permission bits 0–10 are selected-file read, selected-file write, desktop
-appearance write, system-metrics read, GPU rendering, disk information read,
-date and time write, reading other pictures in the folder of a selected one,
-running code of its own, asking for internet connections and changing the
-keyboard layout. Browsing
-neighbouring pictures requires bits 0 and 7 together. The host refuses unknown
-bits. None grants raw-disk access, arbitrary process control or a privileged
-role.
+The permission bits are
+
+| Bit | Value | Name in `launch::permission` | Allows |
+| --- | --- | --- | --- |
+| 0 | 1 | `SELECTED_FILE_READ` | reading a file that the person chose |
+| 1 | 2 | `SELECTED_FILE_WRITE` | writing a file that the person chose |
+| 2 | 4 | `DESKTOP_APPEARANCE_WRITE` | changing the look of the desktop |
+| 3 | 8 | `SYSTEM_METRICS_READ` | reading the load of the computer |
+| 4 | 16 | `GPU_RENDER` | drawing with the graphics card |
+| 5 | 32 | `DISK_INFO_READ` | reading the state of the disks |
+| 6 | 64 | `DATE_TIME_WRITE` | setting the clock and the time zone |
+| 7 | 128 | `FOLDER_PICTURES_READ` | with bit 0, the other pictures in the folder of a chosen one |
+| 8 | 256 | `RUN_OWN_CODE` | running machine code of its own |
+| 9 | 512 | `INTERNET` | asking for connections to the internet |
+| 10 | 1024 | `KEYBOARD_LAYOUT_WRITE` | choosing the keyboard layout |
+| 11 | 2048 | `ACCOUNTS_WRITE` | managing accounts |
+| 12 | 4096 | `FILE_PROGRAMS_WRITE` | choosing which program opens which files |
+| 13 | 8192 | `AGENT_ANSWERS` | answering an agent's questions about its window |
+| 14 | 16384 | `AGENT_CHANGES` | with bit 13, taking changes that the person has approved |
+| 15 | 32768 | `LONG_CONNECTIONS` | with bit 9, connections without a limit |
+| 16 | 65536 | `NOTIFICATIONS` | telling the person something |
+| 17 | 131072 | `NOTIFICATIONS_READ` | reading the notifications of every program |
+| 18 | 262144 | `DISKS_WRITE` | formatting and dividing disks |
+
+The host refuses unknown bits. None gives a program the bytes of a disk, control
+over other processes or a role in the system.
 
 Bit 8 (256) lends memory for machine code that the application makes while it
 runs, such as compiled scripts. A page is writable or executable, never both.
@@ -449,7 +475,13 @@ failure. `BUSY` is retryable; client helpers validate sequence, lengths and
 unused bytes before exposing results. Any other use of the storage can cause it,
 at every block of a large file. Pass `private_data::exchange_patiently` instead
 of `exchange` to repeat a busy request with growing pauses for up to two
-seconds. It blocks the calling thread, so prefer a worker for large files.
+seconds. It blocks the calling thread, so make these calls from a worker, and from
+one alone: a program may have only one of them under way.
+
+READ of a file that does not exist answers `UNAVAILABLE`, as at every first start.
+READ at or behind the end of a file answers `OK` with length 0. A write beyond the
+declared limit and a 65th name answer `BUSY` for good. No operation deletes a file;
+an empty replacement gives its space back and keeps its name.
 
 An old running revision retains its data after an update or uninstall. A
 separate purge stops future installations from inheriting that realm, while
@@ -530,7 +562,8 @@ replacement whose length is not known at the start, and the status NO_SPACE.
 OPEN names the caller's exact live window,
 incarnation and requested selected-file READ/WRITE rights. Use a new nonzero
 sequence for each new chooser; repeating the same OPEN returns the same token.
-STATUS polls that token. The request opens a Files window with a bar that names
+STATUS polls that token, and it has to be polled: nothing wakes the window after the
+choice. All these calls may come from any thread. The request opens a Files window with a bar that names
 the application and holds the chosen file, **Open** (or a file name and **Save**)
 and **Cancel**. Opening a file there grants the scope at once, closes that window
 and returns to the application. Closing the window is a cancel: STATUS then
@@ -547,7 +580,11 @@ CANCEL releases a pending request or scope.
 Closing the window, process reuse, changed authority/policy and detached media
 invalidate access. There are at most 64 scopes and one pending chooser.
 Request/Reply sizes are 4168/4136 bytes; initialize with EMPTY. Failed replies
-contain no file data. Ordinary apps never pass raw paths, object IDs or another
+contain no file data. Their status numbers are those of `packages::status`, with
+NO_SPACE (7) added: BUSY (1) while the person chooses or the store is in use, STALE
+(2) after a cancel or when the file is another one now, DENIED (3) without the
+permission or for writing to a file that can only be read, UNAVAILABLE (4), FAILED (5).
+A request that got BUSY can be repeated as it is, also a WRITE. Ordinary apps never pass raw paths, object IDs or another
 process's Context to this protocol.
 
 CREATE (6) uses the same window binding and requires exactly WRITE. Its payload
@@ -556,10 +593,11 @@ is one UTF-8 filename of 1–64 bytes, without path separators, controls, `:`,
 folder, may change the name in the bar, and chooses **Save**. An existing file is
 replaced only after a confirmation; the scope is then a WRITE scope on that file.
 The scope binds that folder's mount/object/version and the exact filename.
-REPLACE publishes the complete new file atomically, only if the name is absent;
-it never overwrites a collision or first exposes an empty placeholder. Success
-turns this scope into a version-bound file WRITE scope. A refused, stale or
-uncertain operation requires an explicit user retry; preserve the draft.
+Without that confirmation REPLACE publishes the complete new file only while the
+name is still free: a file that has appeared there meanwhile is not overwritten, and
+nobody ever sees an empty one. Success turns this scope into an ordinary WRITE scope of
+the file, so the next save needs no new choice. A scope of CREATE never reads.
+After a refusal keep the document and let the person decide again.
 
 A file above 4096 bytes is a staged replacement. BEGIN_REPLACE (8) names the
 whole length in `offset`, up to `MAX_REPLACE` (64 GiB), or zero when nobody knows
@@ -844,16 +882,15 @@ the rest of the desktop. Legacy RGBA components use a bounded thumbnail.
 Catalog mutation notifications coalesce refreshes of a visible panel. A hidden
 panel does not poll the catalog. Painting reads ready pixels in memory.
 
-Themes' **Choose image** asks for a read-only selected-file scope. In Files,
-choose **Select file for application**, browse the native disk or USB, open the
-image and approve the protected dialog. Themes reads only that opaque scope in
+Themes' **Choose image** asks for a read-only selected-file scope. In the Files
+window that opens, go to the image and open it there. Themes reads only that scope in
 4 KiB chunks. Its two wire payload buffers live in a retained workspace through
 `picker::exchange_into`, away from the decoder’s 16 KiB thread stack. Cancel/reselection/window close release scopes. Changing desktop
 appearance still requires the independently approved appearance permission.
 The wallpaper is system appearance state; it is not a private application file.
 
-The OS build verifier exports Themes, its own `image` library and the public
-SDK into a temporary workspace. `tools/ci/test-sdk-native.py --example themes`
+The OS build verifier exports Themes and the public SDK, which has the `image`
+library, into a temporary workspace. `tools/ci/test-sdk-native.py --example themes`
 and `--example window-hello` preserve source/ELF hashes and validate mappings.
 `tools/ci/test-installed-sdk-apps.py --output target/application-installation/a6-installed`
 builds both, creates **test-only** signed fixtures and exercises actual OSAIFS
