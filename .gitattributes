@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Files and raw pixels. Some hold no NUL byte, and other line endings would break them.
+image/tests/fixtures/** binary
