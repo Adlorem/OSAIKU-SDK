@@ -29,7 +29,21 @@
     <button class="action action-primary" id="discard" action="discard" bind:text="l10n.dev.sdk-examples.paint.discard">Discard them</button>
     <button class="action" id="stay" action="stay" bind:text="l10n.dev.sdk-examples.paint.stay">Go back</button>
   </div>
-  <ui-icon id="canvas" src="picture-canvas" action="canvas" drag-pointer></ui-icon>
+  <div class="middle" id="middle">
+    <ui-icon id="canvas" src="picture-canvas" action="canvas" drag-pointer></ui-icon>
+    <section class="side" id="side" bind:hidden="no-side">
+      <h2 class="side-name" id="side-name" bind:text="l10n.dev.sdk-examples.paint.side.lines">Lines</h2>
+      <!-- One element in a row: a view has 256, and a high window shows many rows. -->
+      <ui-virtual-list id="lines" source="lines" item-height="32" overscan="2">
+        <template>
+          <button class="line" id="line" action="line" bind:text="line-name" bind:selected="line-on"></button>
+        </template>
+      </ui-virtual-list>
+      <!-- A step of the mouse wheel presses these, wherever the pointer is. -->
+      <ui-icon class="wheel" id="wheel-up" src="picture-none" action="wheel-up"></ui-icon>
+      <ui-icon class="wheel" id="wheel-down" src="picture-none" action="wheel-down"></ui-icon>
+    </section>
+  </div>
   <footer class="status-bar" id="status-bar">
     <span class="status-item name" id="name" bind:text="name">Drawing</span>
     <span class="status-item note" id="note" bind:text="note" bind:selected="note-bad"></span>

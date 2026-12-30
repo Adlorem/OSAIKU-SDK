@@ -39,8 +39,10 @@ pub enum Done {
         bytes: Vec<u8>,
         scope: Scope,
     },
-    /// From now on [`Files::save`] writes to this file.
-    Saved { name: String },
+    /// Give the scope to [`Files::adopt`], and [`Files::save`] writes to this file
+    /// from now on. An export is not the file of the document: give the scope to
+    /// [`Files::release`], or the next save writes over what was exported.
+    Saved { name: String, scope: Scope },
     /// The person closed the Files window.
     Cancelled,
     /// A file that was to be replaced is as it was.
@@ -289,9 +291,9 @@ impl Files {
                 self.at += part;
                 if self.at == self.bytes.len() {
                     self.bytes = Vec::new();
-                    self.adopt(Scope(self.scope));
                     return Ok(Some(Done::Saved {
                         name: self.name.clone(),
+                        scope: Scope(self.scope),
                     }));
                 }
             }

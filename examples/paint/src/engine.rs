@@ -1,6 +1,6 @@
 //! What the worker with the drawing does. The window collects jobs while the
 //! worker is away and gives them all at once the next time.
-use crate::painting::{Frame, Painting};
+use crate::painting::{Frame, History, Painting};
 use alloc::vec::Vec;
 use osaiku_image::Error;
 
@@ -15,6 +15,8 @@ pub enum Job {
     Cancel,
     Undo,
     Redo,
+    /// The drawing after so many lines.
+    GoTo(u32),
     New,
     Open(Vec<u8>),
     /// From the safety copy.
@@ -37,16 +39,14 @@ pub enum Made {
 pub struct Facts {
     pub revision: u64,
     pub size: (u32, u32),
-    pub can_undo: bool,
-    pub can_redo: bool,
+    pub history: History,
 }
 impl Facts {
     fn of(painting: &Painting) -> Self {
         Self {
             revision: painting.revision,
             size: painting.size(),
-            can_undo: painting.can_undo(),
-            can_redo: painting.can_redo(),
+            history: painting.history(),
         }
     }
 }
@@ -100,6 +100,7 @@ impl Engine {
             Job::Cancel => painting.cancel(),
             Job::Undo => painting.undo(),
             Job::Redo => painting.redo(),
+            Job::GoTo(line) => painting.go_to(line),
             Job::New => {
                 let (width, height) = painting.size();
                 let made = Made::New(self.replace(Painting::new(width, height)));

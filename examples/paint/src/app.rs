@@ -4,10 +4,10 @@ use crate::{
     engine::{Engine, Facts, Job, Made},
     files::{Done, Files, Scope, Trouble},
     icons, messages as m,
-    painting::WHITE,
+    painting::{History, WHITE},
     pictures::Pictures,
     safety,
-    view::View,
+    view::{List, Rows, View},
     worker::Worker,
 };
 use alloc::{boxed::Box, format, string::String, vec::Vec};
@@ -23,6 +23,8 @@ use osaiku_ui::{
     menu::{self, Entry, Menu, Outcome, Tree},
     symbol,
     text_model::Text,
+    text_size::length,
+    virtual_list::{item_id, Items},
     Bindings, Error, Identity, Value,
 };
 
@@ -31,7 +33,7 @@ static POOL: TaskPool<2> = TaskPool::new();
 static TEMPLATE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/paint.ui.bin"));
 
 /// A new drawing.
-const SIZE: (u32, u32) = (960, 560);
+const SIZE: (u32, u32) = (760, 560);
 /// The colours of the buttons from the left: the action, the binding for the
 /// chosen one, and the colour, which is in the style sheet too.
 const COLORS: [(u32, u32, u32); 8] = [
@@ -45,6 +47,9 @@ const COLORS: [(u32, u32, u32); 8] = [
     (symbol("color-7"), symbol("color-7-on"), 0xffdb_2777),
 ];
 const BAR: [Menu; 2] = [Menu::named("file"), Menu::named("edit")];
+/// The list of lines and a row of it.
+const LINES: u32 = symbol("lines");
+const LINE: u32 = symbol("line");
 const MAX_BRUSH: u32 = 64;
 /// A change is in the safety copy after this time, also while painting goes on.
 const SAFE_AFTER_MS: u64 = 2_000;
@@ -70,6 +75,15 @@ enum Filing {
     /// With the revision that is in the file, once the engine has made it.
     Saving(Option<u64>),
 }
+/// The list of the lines as the last frame has it.
+#[derive(Default)]
+struct Lines {
+    scroll: u32,
+    rows: Rows,
+    /// The texts of these rows.
+    names: Vec<String>,
+    history: History,
+}
 struct Window {
     engine: Worker<Engine>,
     /// For the engine, as soon as it is back.
@@ -92,6 +106,9 @@ struct Window {
     brush: u32,
     /// The button is down on the canvas.
     painting: bool,
+    /// The window has room for the list beside the canvas.
+    is_wide: bool,
+    lines: Lines,
     /// The command that waits for the answer whether the changes may be lost.
     question: Option<u32>,
     /// What the last command came to, and whether that is bad news.
@@ -164,7 +181,8 @@ impl Window {
             keeper: Worker::new(keeper, Keeper::work),
             keeper_due: true,
             refused: false,
-            pictures: Pictures::new(&IMAGES, &["picture-canvas"]),
+            // The second one is never shown: it is what the wheel presses.
+            pictures: Pictures::new(&IMAGES, &["picture-canvas", "picture-none"]),
             room: Rect::default(),
             shrink: 1,
             menu: menu::State::CLOSED,
@@ -173,6 +191,8 @@ impl Window {
             color: 0,
             brush: 8,
             painting: false,
+            is_wide: true,
+            lines: Lines::default(),
             question: None,
             note: None,
             files: Files::new(),
@@ -211,7 +231,9 @@ impl Window {
             Outcome::Command(choice) => self.command(choice.action),
             Outcome::Ignored => match event.kind {
                 input::FOCUS => self.focus = event.element,
+                input::ACTIVATE if event.action == LINE => self.go_to(event.element),
                 input::ACTIVATE => self.press(event.action),
+                input::SCROLL => self.lines.scroll = event.value as u32,
                 input::VALUE => self.brush = 1 + event.value as u32 * (MAX_BRUSH - 1) / 10_000,
                 _ => {
                     // The new picture comes with the worker.
@@ -230,6 +252,11 @@ impl Window {
             self.tool = Tool::Brush;
         } else if is("eraser") {
             self.tool = Tool::Eraser;
+        } else if action == input::WHEEL_UP {
+            self.lines.scroll = self.lines.scroll.saturating_sub(3 * self.lines.rows.row);
+        } else if action == input::WHEEL_DOWN {
+            // The view knows where the list ends.
+            self.lines.scroll += 3 * self.lines.rows.row;
         } else if is("discard") {
             if let Some(command) = self.question.take() {
                 self.carry_out(command);
@@ -238,6 +265,19 @@ impl Window {
             self.question = None;
         } else {
             self.command(action);
+        }
+    }
+    /// A row was pressed. Its name says which one it is in the list, and what that
+    /// means is what the frame said that the person has seen.
+    fn go_to(&mut self, row: u32) {
+        // Tab and Enter go on from here. A press alone does not move the focus.
+        self.focus = row;
+        let Lines { rows, history, .. } = &self.lines;
+        let pressed = |i: &u32| item_id(LINES, LINE, *i) == row;
+        if let Some(i) = rows.range.clone().find(pressed) {
+            if self.ready && self.question.is_none() {
+                self.jobs.push(Job::GoTo(history.fixed + i));
+            }
         }
     }
     /// From a menu, a button or the keyboard.
@@ -352,6 +392,10 @@ impl Window {
         let Some(engine) = self.engine.value() else {
             return;
         };
+        if self.facts.history != engine.facts.history {
+            // The line that was painted, undone or chosen last stays in sight.
+            self.lines.scroll = self.lines.rows.reveal(engine.facts.history.done);
+        }
         self.facts = engine.facts;
         if engine.is_new {
             let frame = &mut engine.frame;
@@ -426,7 +470,8 @@ impl Window {
                 self.opening = Some((name, scope));
                 self.jobs.push(Job::Open(bytes));
             }
-            Done::Saved { name } => {
+            Done::Saved { name, scope } => {
+                self.files.adopt(scope);
                 if let Filing::Saving(Some(revision)) = filing {
                     self.saved = revision;
                 }
@@ -532,10 +577,21 @@ impl Tree for Window {
             each(entry(m::SAVE, "save").keys("Ctrl+S").when(free));
             each(entry(m::SAVE_AS, "save-as").keys("Ctrl+Shift+S").when(free));
         } else if menu == BAR[1].menu {
-            let (undo, redo) = (calm && self.facts.can_undo, calm && self.facts.can_redo);
+            let History { done, undone, .. } = self.facts.history;
+            let (undo, redo) = (calm && done != 0, calm && undone != 0);
             each(entry(m::UNDO, "undo").keys("Ctrl+Z").when(undo));
             each(entry(m::REDO, "redo").keys("Ctrl+Y").when(redo));
         }
+    }
+}
+/// The rows of the list. The view asks only for those in `Rows::range`.
+impl Items for Window {
+    fn get(&self, _: u32, row: u32, name: u32) -> Option<Value<'_>> {
+        if name == symbol("line-on") {
+            return Some(Value::Bool(row == self.lines.history.done));
+        }
+        let at = row.checked_sub(self.lines.rows.range.start)?;
+        Some(Value::Text(self.lines.names.get(at as usize)?))
     }
 }
 impl Bindings for Window {
@@ -556,6 +612,8 @@ impl Bindings for Window {
             Value::Percent(Some(((self.brush - 1) * 10_000 / (MAX_BRUSH - 1)) as u16))
         } else if is("brush-text") {
             Value::Text(self.brush_text.as_str())
+        } else if is("no-side") {
+            Value::Bool(!self.is_wide)
         } else if is("no-question") {
             Value::Bool(self.question.is_none())
         } else if is("name") {
@@ -627,13 +685,37 @@ impl WindowApplication for Paint {
             format_args!("{}", w.facts.size.1),
         ];
         let _ = m::SIZE.write(&mut w.size_text, &size);
-        view.bind(w, m::DOMAIN, w.focus, (width, height))?;
+        // A style can only make it narrow. `length` grows with the person's text.
+        w.is_wide = width >= length(720);
+        // The first row is the drawing before the first of these lines.
+        let history = w.facts.history;
+        let lines = List {
+            id: "lines",
+            total: 1 + history.done + history.undone,
+            scroll: w.lines.scroll,
+        };
+        view.bind(w, m::DOMAIN, &[lines], (width, height))?;
+        let rows = view.rows("lines")?;
+        w.lines.names.clear();
+        for row in rows.range.clone() {
+            let mut name = String::new();
+            if row == 0 {
+                name.push_str(m::START.text());
+            } else {
+                let _ = m::LINE.write(&mut name, &[format_args!("{}", history.fixed + row)]);
+            }
+            w.lines.names.push(name);
+        }
+        if w.is_wide {
+            w.lines.scroll = rows.scroll;
+        }
+        (w.lines.rows, w.lines.history) = (rows, history);
         w.room = view.room("canvas");
         // A picture for this place comes from the engine.
         w.pictures
             .crop(CANVAS, (w.room.width as u16, w.room.height as u16));
         w.send();
-        view.encode(&w.menu, w, bytes)
+        view.encode(&w.menu, w, w.focus, bytes)
     }
     fn submitted(&mut self, window: Identity) {
         self.window.files.window(window);

@@ -17,9 +17,22 @@ main { padding: 0px; gap: 0px; }
 .c7 { background-color: #db2777; }
 .question { flex-direction: row; height: 52px; padding: 8px; gap: 8px; align-items: center; background-color: theme(selected); }
 .grow { flex-grow: 1; height: 24px; vertical-align: middle; }
-/* No height of its own: it takes what the bars leave. */
-#canvas { height: 0px; flex-grow: 1; background-color: theme(content); }
+/* No size of their own: they take what the bars and the side leave. */
+.middle { flex-direction: row; height: 0px; flex-grow: 1; gap: 0px; align-items: stretch; }
+#canvas { flex-grow: 1; background-color: theme(content); }
+.side { width: 200px; padding: 8px; gap: 4px; border-width: 0 0 0 1px; border-color: theme(line); }
+/* `padding` is the same on every side. A clear border makes room on one or two. */
+.side-name { height: 28px; font-size: text(body); border-width: 0 8px; border-color: #00000000; }
+.line { border-width: 0 8px; border-color: #00000000; font-size: text(body); text-align: left; }
+/* It has to be seen to be pressed, so it is one pixel in the colour behind it. */
+.wheel { width: 1px; height: 1px; padding: 0px; color: theme(surface); }
 .name { width: fit-content; color: theme(text); }
 .note { flex-grow: 1; }
 .note:selected { color: theme(danger); }
 .size { width: 160px; text-align: right; }
+/* The smallest window has about 340 pixels: the colours get a line of their own. */
+@media (max-width: 560px) {
+  #tools { flex-wrap: wrap; height: 85px; gap: 4px; }
+  .words { width: 0px; }
+  .number { width: 0px; }
+}

@@ -8,8 +8,10 @@ use osaiku_image::{encode_png::Encoder, Bytes, Decoder, Error, Rows};
 /// The safety copy of the largest drawing has to fit into the private data.
 pub const MAX_SIDE: u32 = 2048;
 pub const WHITE: u32 = 0xffff_ffff;
-/// What the steps of undo may hold together.
+/// What the steps of undo may hold together, and how many there are at most. A
+/// view refuses a list of more than a million pixels.
 const MAX_HISTORY: usize = 16 << 20;
+const MAX_STEPS: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Area {
@@ -17,6 +19,16 @@ struct Area {
     y: u32,
     width: u32,
     height: u32,
+}
+/// The lines of the drawing, in the order in which they were painted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    /// They are too old to be undone.
+    pub fixed: u32,
+    /// They can be undone.
+    pub done: u32,
+    /// They were undone and can come back.
+    pub undone: u32,
 }
 /// A part of the drawing as it was before a change, or before that was undone.
 struct Step {
@@ -42,6 +54,7 @@ pub struct Painting {
     stroke: Option<Stroke>,
     done: VecDeque<Step>,
     undone: Vec<Step>,
+    fixed: u32,
     /// Another number after every change.
     pub revision: u64,
 }
@@ -57,17 +70,19 @@ impl Painting {
             stroke: None,
             done: VecDeque::new(),
             undone: Vec::new(),
+            fixed: 0,
             revision: 0,
         }
     }
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
     }
-    pub fn can_undo(&self) -> bool {
-        !self.done.is_empty()
-    }
-    pub fn can_redo(&self) -> bool {
-        !self.undone.is_empty()
+    pub fn history(&self) -> History {
+        History {
+            fixed: self.fixed,
+            done: self.done.len() as u32,
+            undone: self.undone.len() as u32,
+        }
     }
 
     pub fn press(&mut self, at: (i32, i32), color: u32, size: u32) {
@@ -136,8 +151,10 @@ impl Painting {
         self.done.push_back(step);
         let held = |steps: &VecDeque<Step>| steps.iter().map(|s| 4 * s.pixels.len()).sum::<usize>();
         // The last one stays, however large it is.
-        while self.done.len() > 1 && held(&self.done) > MAX_HISTORY {
+        while self.done.len() > 1 && (self.done.len() > MAX_STEPS || held(&self.done) > MAX_HISTORY)
+        {
             self.done.pop_front();
+            self.fixed += 1;
         }
     }
     pub fn undo(&mut self) {
@@ -152,6 +169,15 @@ impl Painting {
         if let Some(step) = self.undone.pop() {
             let step = self.swap(step);
             self.done.push_back(step);
+        }
+    }
+    /// The drawing as it was after so many lines, counted from the first.
+    pub fn go_to(&mut self, line: u32) {
+        while self.fixed + (self.done.len() as u32) > line && !self.done.is_empty() {
+            self.undo();
+        }
+        while self.fixed + (self.done.len() as u32) < line && !self.undone.is_empty() {
+            self.redo();
         }
     }
     fn swap(&mut self, step: Step) -> Step {
@@ -356,6 +382,31 @@ mod tests {
         painting.press(at, RED, 9);
         painting.release();
     }
+    fn history(painting: &Painting) -> (u32, u32, u32) {
+        let History {
+            fixed,
+            done,
+            undone,
+        } = painting.history();
+        (fixed, done, undone)
+    }
+    #[test]
+    fn every_line_that_is_remembered_can_be_gone_back_to() {
+        let mut painting = Painting::new(64, 48);
+        let lines = MAX_STEPS as u32 + 2;
+        for i in 0..lines as i32 {
+            dot(&mut painting, (i % 64, i % 48));
+        }
+        assert_eq!(history(&painting), (2, lines - 2, 0));
+        let last = painting.pixels.clone();
+        painting.go_to(5);
+        assert_eq!(history(&painting), (2, 3, lines - 5));
+        assert_eq!(painting.pixels[30 * 64 + 30], WHITE);
+        painting.go_to(0);
+        assert_eq!(history(&painting), (2, 0, lines - 2));
+        painting.go_to(u32::MAX);
+        assert!(painting.pixels == last);
+    }
     #[test]
     fn a_stroke_is_one_step_and_its_overlap_no_darker() {
         let mut painting = Painting::new(64, 48);
@@ -368,7 +419,7 @@ mod tests {
         assert_eq!(painting.pixels[10 * 64 + 25], RED);
         painting.undo();
         assert!(painting.pixels.iter().all(|p| *p == WHITE));
-        assert!(!painting.can_undo() && painting.can_redo());
+        assert_eq!(history(&painting), (0, 0, 1));
         painting.redo();
         assert!(painting.pixels == once);
         painting.press((30, 30), RED, 9);
@@ -383,7 +434,7 @@ mod tests {
         assert_eq!(painting.done.len(), 1, "nothing was painted there");
         painting.undo();
         dot(&mut painting, (63, 47));
-        assert!(!painting.can_redo());
+        assert_eq!(history(&painting), (0, 1, 0));
         assert_eq!(painting.pixels[64 * 48 - 1], RED);
     }
     #[test]

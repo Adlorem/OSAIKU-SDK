@@ -26,6 +26,10 @@ role = "button"
 text = "Size"
 role = "label"
 
+[messages."side.lines"]
+text = "Lines"
+role = "heading"
+
 [messages."question"]
 text = "The drawing has changes that are in no file."
 role = "label"
@@ -60,6 +64,14 @@ role = "button"
 
 [messages."msg.redo"]
 text = "Redo"
+role = "button"
+
+[messages."msg.start"]
+text = "Beginning"
+role = "button"
+
+[messages."msg.line"]
+text = "Line {0}"
 role = "button"
 
 [messages."msg.untitled"]
