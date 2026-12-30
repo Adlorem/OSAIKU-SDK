@@ -7,10 +7,14 @@ use core::cmp::Ordering;
 /// name counts as a number: "Scan 2" before "Scan 10". Only equal texts are
 /// equal, so a list has one order.
 pub fn names(a: &str, b: &str) -> Ordering {
+    natural(a, b).then_with(|| a.cmp(b))
+}
+/// Natural order before the caller breaks ties in spelling.
+pub(crate) fn natural(a: &str, b: &str) -> Ordering {
     let (mut one, mut two) = (a, b);
     loop {
         let (Some(x), Some(y)) = (one.chars().next(), two.chars().next()) else {
-            return one.len().cmp(&two.len()).then_with(|| a.cmp(b));
+            return one.len().cmp(&two.len());
         };
         let order = if x.is_ascii_digit() && y.is_ascii_digit() {
             let (x, y) = (number(&mut one), number(&mut two));

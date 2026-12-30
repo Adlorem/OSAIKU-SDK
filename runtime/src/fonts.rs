@@ -73,6 +73,8 @@ impl Kind {
 
 const FAMILY: usize = 64;
 const STYLE: usize = 48;
+/// Longest display name of a typeface, including the space before its variant.
+pub const MAX_TYPEFACE_BYTES: usize = (FAMILY - 1) + 1 + (STYLE - 1);
 
 /// One style of a family.
 #[repr(C)]
@@ -123,38 +125,23 @@ impl Entry {
     }
     /// Such as "Noto Serif".
     pub fn family(&self) -> &str {
-        named(&self.family).unwrap_or("")
+        text(&self.family)
     }
     /// Such as "Bold Italic".
     pub fn style(&self) -> &str {
-        named(&self.style).unwrap_or("")
+        text(&self.style)
+    }
+    /// Two files describe the same style, independently of their spelling in capitals.
+    pub fn same_style(&self, other: &Self) -> bool {
+        same(self.family(), other.family()) && same(self.style(), other.style())
     }
     /// From 100 to 900, as the name of the style says. 400 is regular, 700 bold.
     pub fn weight(&self) -> u16 {
-        // The longer words come before those that they contain.
-        const WORDS: [(&str, u16); 16] = [
-            ("extralight", 200),
-            ("ultralight", 200),
-            ("semilight", 300),
-            ("light", 300),
-            ("thin", 100),
-            ("hairline", 100),
-            ("semibold", 600),
-            ("demibold", 600),
-            ("demi", 600),
-            ("extrabold", 800),
-            ("ultrabold", 800),
-            ("extrablack", 900),
-            ("bold", 700),
-            ("black", 900),
-            ("heavy", 900),
-            ("medium", 500),
-        ];
-        let word = WORDS.iter().find(|(word, _)| self.says(word));
-        word.map_or(400, |(_, weight)| *weight)
+        weight(self.style())
     }
     pub fn italic(&self) -> bool {
-        self.says("italic") || self.says("oblique")
+        let word = Style::new(self.style());
+        word.says("italic") || word.says("oblique")
     }
     /// What a list of fonts calls it and the styles beside it: the family, with
     /// what the style adds to bold and italic. "Inter Light Italic" belongs to
@@ -169,29 +156,21 @@ impl Entry {
     pub fn bold(&self) -> bool {
         split(self.style()).1
     }
-    /// Whether the style has this word in it, however it is written.
-    fn says(&self, word: &str) -> bool {
-        let mut letters = [0; STYLE];
-        let mut length = 0;
-        for byte in self.style().bytes().filter(u8::is_ascii_alphabetic) {
-            letters[length] = byte.to_ascii_lowercase();
-            length += 1;
-        }
-        letters[..length]
-            .windows(word.len())
-            .any(|part| part == word.as_bytes())
-    }
-    /// Families by name. Within one, the plain typeface comes before the others,
-    /// and these go from thin to heavy.
+    /// Families by name. Sort by the weight of the variant, so that its bold
+    /// and slanted files always stay with it.
     pub fn order(&self, other: &Self) -> Ordering {
-        let variant = |e: &Self| split(e.style()).0.len();
-        let place = |e: &Self| (variant(e) != 0, if e.bold() { 400 } else { e.weight() });
-        let letters = |e: &Self| (e.bold(), e.italic());
-        order::names(self.family(), other.family())
-            .then_with(|| place(self).cmp(&place(other)))
-            .then_with(|| order::names(self.typeface().variant, other.typeface().variant))
-            .then_with(|| letters(self).cmp(&letters(other)))
-            .then_with(|| order::names(self.style(), other.style()))
+        compare(self.family(), other.family()).then_with(|| {
+            let (a, bold_a) = split(self.style());
+            let (b, bold_b) = split(other.style());
+            let place = |variant: &str| (!variant.is_empty(), weight(variant));
+            place(a)
+                .cmp(&place(b))
+                .then_with(|| compare(a, b))
+                .then_with(|| bold_a.cmp(&bold_b))
+                .then_with(|| self.italic().cmp(&other.italic()))
+                .then_with(|| order::names(self.style(), other.style()))
+                .then_with(|| self.family().cmp(other.family()))
+        })
     }
     /// The bytes of the record.
     pub fn bytes(&self) -> [u8; Self::BYTES] {
@@ -218,6 +197,55 @@ impl Entry {
 }
 const _: () = assert!(core::mem::size_of::<Entry>() == Entry::BYTES);
 
+/// Lowercase ASCII letters of the style, once for all the words being looked up.
+struct Style {
+    letters: [u8; STYLE],
+    length: usize,
+}
+impl Style {
+    fn new(style: &str) -> Self {
+        let mut letters = [0; STYLE];
+        let mut length = 0;
+        for byte in style.bytes().filter(u8::is_ascii_alphabetic).take(STYLE) {
+            letters[length] = byte.to_ascii_lowercase();
+            length += 1;
+        }
+        Self { letters, length }
+    }
+    fn says(&self, word: &str) -> bool {
+        self.letters[..self.length]
+            .windows(word.len())
+            .any(|part| part == word.as_bytes())
+    }
+}
+fn weight(style: &str) -> u16 {
+    if style.is_empty() {
+        return 400;
+    }
+    let style = Style::new(style);
+    // The longer words come before those that they contain.
+    const WORDS: [(&str, u16); 16] = [
+        ("extralight", 200),
+        ("ultralight", 200),
+        ("semilight", 300),
+        ("light", 300),
+        ("thin", 100),
+        ("hairline", 100),
+        ("semibold", 600),
+        ("demibold", 600),
+        ("demi", 600),
+        ("extrabold", 800),
+        ("ultrabold", 800),
+        ("extrablack", 900),
+        ("bold", 700),
+        ("black", 900),
+        ("heavy", 900),
+        ("medium", 500),
+    ];
+    let word = WORDS.iter().find(|(word, _)| style.says(word));
+    word.map_or(400, |(_, weight)| *weight)
+}
+
 /// Up to four styles that a program tells apart by its buttons for bold and
 /// italic letters. As text it is the name for a list.
 #[derive(Clone, Copy, Debug)]
@@ -228,20 +256,63 @@ pub struct Typeface<'a> {
 }
 impl PartialEq for Typeface<'_> {
     fn eq(&self, other: &Self) -> bool {
-        self.family == other.family && self.variant.eq_ignore_ascii_case(other.variant)
+        same(self.family, other.family) && same(self.variant, other.variant)
     }
 }
 impl Typeface<'_> {
     /// Whether this is its name, as text. Capitals do not matter, as in documents
     /// that come from elsewhere.
     pub fn is_called(&self, name: &str) -> bool {
-        let space = if self.variant.is_empty() { "" } else { " " };
-        let own = [self.family, space, self.variant];
+        if self.variant.is_empty() {
+            return same(self.family, name);
+        }
+        if self.family.is_ascii() && name.is_ascii() {
+            return name
+                .get(..self.family.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(self.family))
+                && name[self.family.len()..]
+                    .strip_prefix(' ')
+                    .is_some_and(|s| same(self.variant, s));
+        }
+        let own = [self.family, " ", self.variant];
         own.into_iter().flat_map(small).eq(small(name))
     }
 }
 fn small(text: &str) -> impl Iterator<Item = char> + '_ {
     text.chars().flat_map(char::to_lowercase)
+}
+fn same(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || (!(a.is_ascii() && b.is_ascii()) && small(a).eq(small(b)))
+}
+fn compare(a: &str, b: &str) -> Ordering {
+    if same(a, b) {
+        return Ordering::Equal;
+    }
+    // Keep the entire lowercase spelling when one letter becomes several
+    // (for example İ becomes i followed by a combining dot).
+    fn folded<'a>(name: &'a str, out: &'a mut [u8; FAMILY * 3]) -> &'a str {
+        if name.is_ascii() {
+            return name;
+        }
+        let mut end = 0;
+        for letter in small(name) {
+            if end + letter.len_utf8() > out.len() {
+                // Only an external lookup can exceed the space for a catalogue name.
+                return name;
+            }
+            end += letter.encode_utf8(&mut out[end..]).len();
+        }
+        core::str::from_utf8(&out[..end]).unwrap()
+    }
+    let order = if a.is_ascii() && b.is_ascii() {
+        order::natural(a, b)
+    } else {
+        order::natural(
+            folded(a, &mut [0; FAMILY * 3]),
+            folded(b, &mut [0; FAMILY * 3]),
+        )
+    };
+    order.then_with(|| small(a).cmp(small(b)))
 }
 impl core::fmt::Display for Typeface<'_> {
     fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -284,6 +355,11 @@ fn split(style: &str) -> (&str, bool) {
     }
 }
 
+/// Accessing a name does not repeat the admission checks on every comparison.
+fn text(bytes: &[u8]) -> &str {
+    let end = bytes.iter().position(|b| *b == 0).unwrap_or(0);
+    core::str::from_utf8(&bytes[..end]).unwrap_or("")
+}
 /// A name that can also be the name of a file: UTF-8, then zeros.
 fn named(bytes: &[u8]) -> Option<&str> {
     let end = bytes.iter().position(|b| *b == 0)?;
@@ -343,8 +419,8 @@ impl Catalogue {
         count: 0,
         state: 0,
     };
-    /// Read the list again if it is another one now. Says whether it was. Without
-    /// memory for it the list stays as it is until the next time.
+    /// True when a complete new list has replaced the old one. On a read or
+    /// allocation failure the old snapshot stays in place until the next try.
     pub fn refresh(&mut self) -> bool {
         self.refresh_with(ask)
     }
@@ -357,25 +433,23 @@ impl Catalogue {
             if state == self.state {
                 return false;
             }
-            self.count = 0;
-            self.state = 0;
+            // A failed read or a moving list must not publish half a catalogue.
+            let mut next = Self::EMPTY;
             loop {
                 let mut entry = Entry::EMPTY;
-                match ask(Request::List(self.count as u64, &mut entry)) {
+                match ask(Request::List(next.count as u64, &mut entry)) {
                     Ok(0) => break,
-                    Ok(_) if self.insert(entry) => {}
-                    _ => {
-                        self.count = 0;
-                        return true;
-                    }
+                    Ok(1) if next.insert(entry) => {}
+                    _ => return false,
                 }
             }
             if ask(Request::State) == Ok(state) {
-                self.state = state;
+                next.state = state;
+                *self = next;
                 return true;
             }
         }
-        true
+        false
     }
     fn insert(&mut self, entry: Entry) -> bool {
         if self.count == MAX_FONTS || !entry.valid() {
@@ -412,28 +486,24 @@ impl Catalogue {
     /// The styles of one family.
     pub fn family(&self, family: &str) -> &[Entry] {
         let entries = self.entries();
-        let Some(first) = entries.iter().position(|e| e.family() == family) else {
-            return &[];
-        };
+        let first = entries.partition_point(|e| compare(e.family(), family).is_lt());
         let rest = &entries[first..];
-        let count = rest.iter().take_while(|e| e.family() == family).count();
+        let count = rest.iter().take_while(|e| same(e.family(), family)).count();
         &rest[..count]
     }
     /// One style by its names.
     pub fn find(&self, family: &str, style: &str) -> Option<&Entry> {
-        self.family(family).iter().find(|e| e.style() == style)
+        self.family(family).iter().find(|e| same(e.style(), style))
     }
     /// One entry of every typeface, for a list to choose from. Its name is
     /// [`Entry::typeface`].
     pub fn typefaces(&self) -> impl Iterator<Item = &Entry> {
-        let entries = self.entries();
-        let others = entries.iter().skip(1).map(Entry::typeface).map(Some);
         // The styles of a typeface stand beside each other.
-        entries
-            .iter()
-            .zip(others.chain([None]))
-            .filter(|(entry, next)| *next != Some(entry.typeface()))
-            .map(|(entry, _)| entry)
+        let mut last = None;
+        self.entries().iter().filter(move |entry| {
+            let face = entry.typeface();
+            last.replace(face) != Some(face)
+        })
     }
     /// The style of a typeface for these letters. Without one of its own it is the
     /// nearest, see [`nearest`].
@@ -458,10 +528,32 @@ pub fn nearest<'a>(
     bold: bool,
     italic: bool,
 ) -> Option<&'a Entry> {
-    entries
-        .into_iter()
-        .filter(|e| e.typeface().is_called(typeface))
-        .min_by_key(|e| (e.italic() != italic, e.bold() != bold))
+    let ascii = typeface.is_ascii();
+    let mut best = None;
+    for entry in entries {
+        let family = entry.family();
+        // Avoid parsing the style of every unrelated family in a document.
+        if ascii
+            && family.is_ascii()
+            && !typeface
+                .get(..family.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(family))
+        {
+            continue;
+        }
+        let (variant, thick) = split(entry.style());
+        if !(Typeface { family, variant }).is_called(typeface) {
+            continue;
+        }
+        let distance = (entry.italic() != italic, thick != bold);
+        if distance == (false, false) {
+            return Some(entry);
+        }
+        if best.is_none_or(|(old, _)| distance < old) {
+            best = Some((distance, entry));
+        }
+    }
+    best.map(|(_, entry)| entry)
 }
 
 /// A part of the file of an entry, from the place `at` on: how many bytes there were
@@ -706,6 +798,54 @@ mod tests {
             "Light"
         );
         assert!(nearest(&fonts, "Ola", false, false).is_none());
+    }
+
+    #[test]
+    fn case_and_bold_variants_do_not_split_a_family() {
+        let mut list = Catalogue::EMPTY;
+        for (family, style) in [
+            ("Łódź", "Light Bold"),
+            ("ŁÓDŹ", "Regular"),
+            ("łódź", "Medium"),
+            ("Łódź", "Light"),
+            ("ŁÓDŹ", "Bold"),
+        ] {
+            assert!(list.insert(entry(family, style)));
+        }
+        assert_eq!(list.family("łÓDŹ").len(), 5);
+        assert_eq!(list.typefaces().count(), 3);
+        let light = list.face("ŁÓDŹ light", true, false).unwrap();
+        assert_eq!(light.style(), "Light Bold");
+        assert!(light.same_style(&entry("łódź", "LIGHT bold")));
+        assert_eq!(list.find("łódź", "BOLD").unwrap().style(), "Bold");
+        for (family, style) in [("İ", "Regular"), ("iZ", "Regular"), ("i\u{307}", "Bold")] {
+            assert!(list.insert(entry(family, style)));
+        }
+        assert_eq!(list.family("İ").len(), 2);
+    }
+
+    #[test]
+    fn only_a_complete_snapshot_replaces_a_catalogue() {
+        let mut list = Catalogue::EMPTY;
+        assert!(list.insert(entry("Old", "Regular")));
+        let mut revision = 1;
+        for failure in [true, false] {
+            let changed = list.refresh_with(|request| match request {
+                Request::State => {
+                    revision += 1;
+                    Ok(revision)
+                }
+                Request::List(0, out) => {
+                    *out = entry("New", "Regular");
+                    Ok(1)
+                }
+                Request::List(..) if failure => Err(SYSCALL_ERR_BUSY),
+                Request::List(..) => Ok(0),
+                _ => panic!(),
+            });
+            assert!(!changed);
+            assert_eq!(list.entries(), &[entry("Old", "Regular")]);
+        }
     }
 
     /// A list that changes once while it is being read.
