@@ -12,7 +12,7 @@ osaiku-heap = { path = "../../heap" }
 osaiku-https = { path = "../../https" }
 osaiku-runtime = { path = "../../runtime" }
 osaiku-ui = { path = "../../ui", default-features = false }
-sha2 = { version = "=0.10.9", default-features = false }
+sha2 = { version = "0.10", default-features = false }
 
 [build-dependencies]
 osaiku-build = { path = "../../build" }

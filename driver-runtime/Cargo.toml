@@ -7,6 +7,6 @@ description = "Bounded no_std Driver Kit lifecycle, resource and request contrac
 
 [dependencies]
 osaiku-wifi-protocol = { path = "../wifi-protocol" }
-zeroize = { version = "=1.8.2", default-features = false }
+zeroize = { version = "1.8", default-features = false }
 osaiku-network-protocol = { path = "../network-protocol" }
 osaiku-driver-protocol = { path = "../driver-protocol" }
