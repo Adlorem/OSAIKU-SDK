@@ -111,6 +111,8 @@ struct Window {
     lines: Lines,
     /// The command that waits for the answer whether the changes may be lost.
     question: Option<u32>,
+    /// A destructive command waits for the revision of earlier edits.
+    pending: Option<u32>,
     /// What the last command came to, and whether that is bad news.
     note: Option<(Message, bool)>,
 
@@ -131,6 +133,8 @@ struct Window {
     copying: bool,
     /// Since when there is a change that is not in the safety copy.
     unsafe_since: Option<u64>,
+    /// Failed cleanup must wait before another attempt.
+    retry_forget_at: Option<u64>,
 
     /// The texts with numbers, which the view borrows.
     brush_text: Text,
@@ -151,18 +155,15 @@ enum Task {
 enum Care {
     Found(Option<Vec<u8>>),
     Kept(Result<u64, u64>),
-    Forgot,
+    Forgot(Result<(), u64>),
+    Idle,
 }
 impl Keeper {
     fn work(&mut self) {
         self.done = match core::mem::replace(&mut self.task, Task::Look) {
             Task::Look => Care::Found(safety::kept()),
             Task::Keep(copy, revision) => Care::Kept(safety::keep(&copy).map(|()| revision)),
-            Task::Forget => {
-                // A copy that stays is only offered once more.
-                let _ = safety::forget();
-                Care::Forgot
-            }
+            Task::Forget => Care::Forgot(safety::forget()),
         };
     }
 }
@@ -171,7 +172,7 @@ impl Window {
     fn new() -> Self {
         let keeper = Keeper {
             task: Task::Look,
-            done: Care::Forgot,
+            done: Care::Idle,
         };
         let engine = Engine::new(SIZE.0, SIZE.1);
         let mut window = Self {
@@ -182,7 +183,7 @@ impl Window {
             keeper_due: true,
             refused: false,
             // The second one is never shown: it is what the wheel presses.
-            pictures: Pictures::new(&IMAGES, &["picture-canvas", "picture-none"]),
+            pictures: Pictures::new(&["picture-canvas", "picture-none"]),
             room: Rect::default(),
             shrink: 1,
             menu: menu::State::CLOSED,
@@ -194,6 +195,7 @@ impl Window {
             is_wide: true,
             lines: Lines::default(),
             question: None,
+            pending: None,
             note: None,
             files: Files::new(),
             filing: Filing::No,
@@ -205,6 +207,7 @@ impl Window {
             kept: None,
             copying: false,
             unsafe_since: None,
+            retry_forget_at: None,
             brush_text: Text::EMPTY,
             size_text: Text::EMPTY,
         };
@@ -214,10 +217,17 @@ impl Window {
     fn is_unsaved(&self) -> bool {
         self.facts.revision != self.saved
     }
+    fn caught_up(&self) -> bool {
+        self.jobs.is_empty() && self.engine.is_home()
+    }
+    fn accepts_commands(&self) -> bool {
+        self.ready && self.question.is_none() && self.pending.is_none()
+    }
     /// The drawing is in a file or in the safety copy, all of it.
     fn is_safe(&self) -> bool {
-        let last = self.jobs.is_empty() && self.engine.is_home();
-        last && (!self.is_unsaved() || self.kept == Some(self.facts.revision))
+        self.ready
+            && self.caught_up()
+            && (!self.is_unsaved() || self.kept == Some(self.facts.revision))
     }
 
     // What the person does
@@ -275,7 +285,7 @@ impl Window {
         let Lines { rows, history, .. } = &self.lines;
         let pressed = |i: &u32| item_id(LINES, LINE, *i) == row;
         if let Some(i) = rows.range.clone().find(pressed) {
-            if self.ready && self.question.is_none() {
+            if self.accepts_commands() && self.filing != Filing::Opening {
                 self.jobs.push(Job::GoTo(history.fixed + i));
             }
         }
@@ -283,14 +293,27 @@ impl Window {
     /// From a menu, a button or the keyboard.
     fn command(&mut self, action: u32) {
         let loses = [symbol("new"), symbol("open")].contains(&action);
-        if !self.ready || self.question.is_some() {
+        if !self.accepts_commands() {
             return;
         }
-        if loses && self.filing == Filing::No && self.is_unsaved() {
-            self.question = Some(action);
-        } else {
-            self.carry_out(action);
+        if loses {
+            if self.filing != Filing::No {
+                return;
+            }
+            if self.painting {
+                self.painting = false;
+                self.jobs.push(Job::Release);
+            }
+            if !self.caught_up() {
+                self.pending = Some(action);
+                return;
+            }
+            if self.is_unsaved() {
+                self.question = Some(action);
+                return;
+            }
         }
+        self.carry_out(action);
     }
     fn carry_out(&mut self, action: u32) {
         let is = |name| action == symbol(name);
@@ -317,16 +340,20 @@ impl Window {
             // The picture stands in the middle of its place.
             let (width, height) = self.pictures.size(CANVAS);
             let shrink = self.shrink as i32;
-            let on = |at: u32, room: u32, length: u16| {
-                (at as i32 - (room as i32 - i32::from(length)) / 2) * shrink + shrink / 2
+            // A partial block at the right or bottom has its own centre.
+            // Coordinates in the margin must stay outside the drawing.
+            let on = |at: u32, room: u32, length: u16, full: u32| {
+                let index = at as i32 - (room as i32 - i32::from(length)) / 2;
+                let start = index * shrink;
+                start + (full as i32 - start).clamp(0, shrink) / 2
             };
             (
-                on(x, self.room.width, width),
-                on(y, self.room.height, height),
+                on(x, self.room.width, width, self.facts.size.0),
+                on(y, self.room.height, height, self.facts.size.1),
             )
         });
         // Another drawing is on its way: what is painted now would be lost.
-        let free = self.ready && self.question.is_none() && self.filing != Filing::Opening;
+        let free = self.accepts_commands() && self.filing != Filing::Opening;
         match (event.kind, place) {
             (input::IMAGE_PRESS, Some(at)) if free => {
                 self.painting = true;
@@ -358,7 +385,7 @@ impl Window {
         let now = monotonic_ms().unwrap_or(0);
         let mut changed = false;
         if self.keeper.returned() {
-            self.take_from_keeper();
+            self.take_from_keeper(now);
             changed = true;
         }
         if self.engine.returned() {
@@ -368,6 +395,12 @@ impl Window {
         if let Some(done) = self.files.poll(now) {
             self.filed(done);
             changed = true;
+        }
+        if self.caught_up() {
+            if let Some(action) = self.pending.take() {
+                self.command(action);
+                changed = true;
+            }
         }
         self.protect(now);
         self.send();
@@ -383,8 +416,15 @@ impl Window {
         if let Some(engine) = self.engine.value() {
             engine.jobs.append(&mut self.jobs);
             if !engine.jobs.is_empty() || engine.room != room {
-                engine.room = room;
-                self.refused |= !self.engine.start(&POOL);
+                let previous = core::mem::replace(&mut engine.room, room);
+                if !self.engine.start(&POOL) {
+                    // A refused start leaves these edits in the queue, not
+                    // in an idle worker that would look caught up.
+                    let engine = self.engine.value().expect("a refused task stays here");
+                    engine.room = previous;
+                    self.jobs = core::mem::take(&mut engine.jobs);
+                    self.refused = true;
+                }
             }
         }
     }
@@ -395,6 +435,11 @@ impl Window {
         if self.facts.history != engine.facts.history {
             // The line that was painted, undone or chosen last stays in sight.
             self.lines.scroll = self.lines.rows.reveal(engine.facts.history.done);
+        }
+        if self.facts.revision != engine.facts.revision
+            && self.note.is_some_and(|(_, error)| !error)
+        {
+            self.note = None;
         }
         self.facts = engine.facts;
         if engine.is_new {
@@ -437,11 +482,11 @@ impl Window {
             }
         }
     }
-    fn take_from_keeper(&mut self) {
+    fn take_from_keeper(&mut self, now: u64) {
         let Some(keeper) = self.keeper.value() else {
             return;
         };
-        match core::mem::replace(&mut keeper.done, Care::Forgot) {
+        match core::mem::replace(&mut keeper.done, Care::Idle) {
             Care::Found(copy) => {
                 self.ready = true;
                 self.jobs.extend(copy.map(Job::Restore));
@@ -449,7 +494,12 @@ impl Window {
             Care::Kept(result) => {
                 self.copying = false;
                 match result {
-                    Ok(revision) => self.kept = Some(revision),
+                    Ok(revision) => {
+                        self.kept = Some(revision);
+                        if matches!(self.note, Some((m::UNSAFE | m::FORGET_FAILED, true))) {
+                            self.note = None;
+                        }
+                    }
                     Err(status) => {
                         let mut line = Text::EMPTY;
                         let words = format_args!("sdk-paint: safety copy: {status}\n");
@@ -459,7 +509,20 @@ impl Window {
                     }
                 }
             }
-            Care::Forgot => {}
+            Care::Forgot(result) => {
+                self.copying = false;
+                if result.is_ok() {
+                    self.kept = None;
+                    if self.note == Some((m::FORGET_FAILED, true)) {
+                        self.note = None;
+                    }
+                } else {
+                    // The old record may still be active. Retry after a delay.
+                    self.retry_forget_at = Some(now.saturating_add(SAFE_AFTER_MS));
+                    self.note = Some((m::FORGET_FAILED, true));
+                }
+            }
+            Care::Idle => {}
         }
     }
     fn filed(&mut self, done: Done) {
@@ -476,7 +539,7 @@ impl Window {
                     self.saved = revision;
                 }
                 self.name = name;
-                self.note = Some((m::SAVED, false));
+                self.note = (!self.is_unsaved()).then_some((m::SAVED, false));
             }
             Done::Cancelled => {}
             Done::Failed(trouble) => {
@@ -484,7 +547,8 @@ impl Window {
                     Trouble::Denied => m::DENIED,
                     Trouble::Changed => m::CHANGED,
                     Trouble::NoSpace => m::NO_SPACE,
-                    Trouble::TooLarge => m::TOO_LARGE,
+                    Trouble::TooLarge => m::FILE_TOO_LARGE,
+                    Trouble::NoMemory => m::NO_MEMORY,
                     Trouble::Failed => m::FAILED,
                 };
                 self.note = Some((text, true));
@@ -513,6 +577,7 @@ impl Window {
                 self.files.release(scope);
                 let text = match error {
                     FileError::Size => m::TOO_LARGE,
+                    FileError::Sink => m::NO_MEMORY,
                     _ => m::NO_PICTURE,
                 };
                 self.note = Some((text, true));
@@ -524,6 +589,9 @@ impl Window {
         if !self.ready || self.copying {
             return;
         }
+        if self.is_unsaved() {
+            self.retry_forget_at = None;
+        }
         if self.is_unsaved() && self.kept != Some(self.facts.revision) {
             let since = *self.unsafe_since.get_or_insert(now);
             if now - since >= SAFE_AFTER_MS {
@@ -533,15 +601,19 @@ impl Window {
         }
         self.unsafe_since = None;
         if !self.is_unsaved() && self.kept.is_some() {
+            if self.retry_forget_at.is_some_and(|due| now < due) {
+                return;
+            }
             if let Some(keeper) = self.keeper.value() {
+                self.retry_forget_at = None;
                 keeper.task = Task::Forget;
                 self.keeper_due = true;
-                self.kept = None;
+                self.copying = true;
             }
         }
     }
     fn copy_now(&mut self) {
-        if !self.copying {
+        if self.ready && !self.copying {
             self.copying = true;
             self.unsafe_since = None;
             self.jobs.push(Job::Copy);
@@ -568,7 +640,7 @@ impl Tree for Window {
     }
     fn entries(&self, menu: u32, each: &mut dyn FnMut(Entry<'_>)) {
         let entry = |label: Message, action| Entry::new(label.text(), symbol(action)).icon(action);
-        let calm = self.ready && self.question.is_none();
+        let calm = self.accepts_commands();
         let free = calm && self.filing == Filing::No;
         if menu == BAR[0].menu {
             each(entry(m::NEW, "new").keys("Ctrl+N").when(free));
@@ -661,7 +733,7 @@ impl WindowApplication for Paint {
     fn poll_interval_us(&self) -> Option<u64> {
         let w = &self.window;
         let again = w.refused.then_some(10_000);
-        let clock = w.unsafe_since.map(|_| 200_000);
+        let clock = w.unsafe_since.or(w.retry_forget_at).map(|_| 200_000);
         [again, clock, w.files.interval_us()]
             .into_iter()
             .flatten()
@@ -721,8 +793,10 @@ impl WindowApplication for Paint {
         self.window.files.window(window);
     }
     fn images(&self) -> &'static [ImageSet] {
-        // SAFETY: the runtime draws the frame before it calls anything else here.
-        unsafe { self.window.pictures.sets() }
+        &IMAGES
+    }
+    fn pictures(&self) -> Option<&dyn osaiku_ui::image::PictureSource> {
+        Some(&self.window.pictures)
     }
     /// The canvas is most of the window, and it is not drawn by the GPU.
     fn prefer_shared_surface(&self) -> bool {
@@ -736,7 +810,11 @@ impl WindowApplication for Paint {
         reply: &mut [u8],
     ) -> Option<usize> {
         let w = &mut *self.window;
-        let free = w.ready && w.filing == Filing::No && !w.is_unsaved();
+        let free = w.accepts_commands()
+            && !w.painting
+            && w.caught_up()
+            && w.filing == Filing::No
+            && !w.is_unsaved();
         let length = w.files.host_message(free, message, reply)?;
         if w.files.is_busy() && w.filing == Filing::No {
             w.filing = Filing::Opening;

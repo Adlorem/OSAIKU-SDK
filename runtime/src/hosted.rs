@@ -185,13 +185,14 @@ pub trait WindowApplication: Sized {
     /// calls the shutdown off. At present the system asks its own services and no
     /// installed application.
     fn prepare_shutdown(&mut self) -> bool;
-    /// Images the view names with `ui-icon src` or `background-image:
-    /// image(N)`, read while the frame that follows `render` is drawn. Their
-    /// pixels must not change until that drawing is finished, which it is at the
-    /// next call of any method here. `pictures.rs` of the paint example keeps
-    /// pictures that change.
+    /// Built-in images with permanent storage. Use `pictures` for pixels
+    /// that can change between frames.
     fn images(&self) -> &'static [osaiku_ui::image::ImageSet] {
         &[]
+    }
+    /// Pictures for this frame, borrowed from the window while it is drawn.
+    fn pictures(&self) -> Option<&dyn osaiku_ui::image::PictureSource> {
+        None
     }
 }
 

@@ -25,11 +25,24 @@ const PARTS: usize = 8;
 pub const MAX_BYTES: usize = PARTS * MAX_FILE_BYTES;
 
 /// Which of the two places counts, and the length of what is there.
-fn head() -> Option<(u8, usize)> {
-    let mut bytes = [0; 9];
-    let read = read(HEAD, 0, &mut bytes).ok()?;
-    let length = u64::from_le_bytes(bytes[1..].try_into().ok()?);
-    (read == 9 && bytes[0] < 2 && length <= MAX_BYTES as u64).then_some((bytes[0], length as usize))
+fn head() -> Result<Option<(u8, usize)>, u64> {
+    // Ask for one extra byte so that a longer record is not a valid prefix.
+    let mut bytes = [0; 10];
+    let result = read(HEAD, 0, &mut bytes);
+    decode_head(result, &bytes)
+}
+fn decode_head(result: Result<usize, u64>, bytes: &[u8; 10]) -> Result<Option<(u8, usize)>, u64> {
+    match result {
+        Ok(0) | Err(status::UNAVAILABLE) => return Ok(None),
+        Ok(9) if bytes[0] < 2 => {}
+        Ok(_) => return Err(status::FAILED),
+        Err(error) => return Err(error),
+    }
+    let length = u64::from_le_bytes(bytes[1..9].try_into().unwrap());
+    if length > MAX_BYTES as u64 {
+        return Err(status::FAILED);
+    }
+    Ok(Some((bytes[0], length as usize)))
 }
 fn part(place: u8, index: usize) -> String {
     format!("copy-{place}-{index}")
@@ -42,7 +55,8 @@ pub fn keep(bytes: &[u8]) -> Result<(), u64> {
     if bytes.len() > MAX_BYTES {
         return Err(status::FAILED);
     }
-    let old = head();
+    // Never guess which slot is free after a failed read.
+    let old = head()?;
     let place = old.map_or(0, |(place, _)| 1 - place);
     for (index, part_bytes) in bytes.chunks(MAX_FILE_BYTES).enumerate() {
         write(&part(place, index), part_bytes)?;
@@ -57,7 +71,7 @@ pub fn keep(bytes: &[u8]) -> Result<(), u64> {
 }
 /// What `keep` kept, here or in an earlier run.
 pub fn kept() -> Option<Vec<u8>> {
-    let (place, length) = head()?;
+    let (place, length) = head().ok()??;
     let mut bytes = vec![0; length];
     for (index, part_bytes) in bytes.chunks_mut(MAX_FILE_BYTES).enumerate() {
         let name = part(place, index);
@@ -71,7 +85,7 @@ pub fn kept() -> Option<Vec<u8>> {
     (length != 0).then_some(bytes)
 }
 pub fn forget() -> Result<(), u64> {
-    let Some((place, length)) = head() else {
+    let Some((place, length)) = head()? else {
         return Ok(());
     };
     write(HEAD, &[])?;
@@ -105,4 +119,29 @@ fn read(name: &str, offset: usize, out: &mut [u8]) -> Result<usize, u64> {
     let length = reply.length as usize;
     out[..length].copy_from_slice(&reply.bytes[..length]);
     Ok(length)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_or_cleared_record_has_no_active_slot() {
+        let mut bytes = [0u8; 10];
+        bytes[1] = 72;
+        assert_eq!(decode_head(Ok(9), &bytes), Ok(Some((0, 72))));
+        assert_eq!(decode_head(Ok(0), &bytes), Ok(None));
+        assert_eq!(decode_head(Err(status::UNAVAILABLE), &bytes), Ok(None));
+        for error in [status::FAILED, status::BUSY, status::DENIED] {
+            assert_eq!(decode_head(Err(error), &bytes), Err(error));
+        }
+        for size in [1, 8, 10] {
+            assert_eq!(decode_head(Ok(size), &bytes), Err(status::FAILED));
+        }
+        bytes[0] = 2;
+        assert!(decode_head(Ok(9), &bytes).is_err());
+        bytes[0] = 1;
+        bytes[8] = 1;
+        assert!(decode_head(Ok(9), &bytes).is_err());
+    }
 }

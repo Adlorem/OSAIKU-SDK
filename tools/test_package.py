@@ -101,6 +101,12 @@ description_pl = "Wita się."
         self.run_tool("new-key", "--key", "checkout/a.seed", "--public-key", "a.osakey", ok=False)
         self.assertFalse((checkout / "a.seed").exists() or (self.root / "a.osakey").exists())
 
+    def test_public_file_cannot_receive_private_bytes_even_on_failure(self):
+        for seed in ("a.osakey", "./a.osakey", "b.OSAKEY"):
+            self.run_tool("new-key", "--key", seed, "--public-key", "a.osakey", ok=False)
+            self.assertFalse((self.root / seed).exists())
+            self.assertFalse((self.root / "a.osakey").exists())
+
     def test_signed_initial_stack(self):
         for size in (16384, 20480, 1048576, 0, 12288, 16385, 1052672, True, 16384.0):
             manifest = self.manifest.replace("[package]", f"[package]\nstack_bytes = {str(size).lower()}")

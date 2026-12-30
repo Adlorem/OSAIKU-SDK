@@ -41,7 +41,8 @@ On Windows the checker has `.exe`. An OS checkout may configure a different
 Cargo target directory; pass that actual checker path. Seed and public key
 files contain exactly 32 raw bytes each. `new-key --key NEW.seed --public-key
 NEW.osakey` makes such a pair and prints the fingerprint. It overwrites nothing and
-refuses a seed inside a repository. Another trusted Ed25519 implementation does as
+refuses a seed inside a repository. Use distinct paths and reserve `.osakey`
+for the public key. Another trusted Ed25519 implementation does as
 well. Keep seeds outside repository checkouts, and approve the public key fingerprint
 independently. Packages contain only the fingerprint, not a
 trusted key. The tool refuses private-key paths inside SDK or containing

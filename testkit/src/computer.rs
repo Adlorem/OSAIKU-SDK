@@ -199,8 +199,14 @@ impl Computer {
         self.state().pending.take().expect("nobody asks for a file");
     }
     /// The scope of a file that Files opens with this application.
-    pub(crate) fn hand_over(&self, name: &str) -> OpenScope {
+    pub(crate) fn hand_over(&self, name: &str) -> Option<OpenScope> {
         let mut state = self.state();
+        // Keep room for a choice already offered in Files.
+        if state.permissions & p::SELECTED_FILE_READ == 0
+            || state.scopes.len() + usize::from(state.pending.is_some()) >= SCOPES
+        {
+            return None;
+        }
         let version = state.files.get(name).expect("a file of that name").0;
         state.tokens += 1;
         let (window, token) = (state.window, state.tokens);
@@ -214,12 +220,15 @@ impl Computer {
             creates: false,
             version,
         });
-        OpenScope {
+        Some(OpenScope {
             sequence: token,
             window: window.0,
             incarnation: window.1,
             token,
-        }
+        })
+    }
+    pub(crate) fn revoke(&self, token: u64) {
+        self.state().revoke(token);
     }
     /// A new window. The choices of the last one end with it.
     pub(crate) fn opened(&self, window: Identity) {
@@ -260,11 +269,25 @@ impl State {
             .map(|(_, bytes)| bytes.as_slice())
             .ok_or(status::STALE)
     }
-    fn save(&mut self, r: &wire::Request, bytes: Vec<u8>) -> Result<(), u64> {
+    fn revoke(&mut self, token: u64) {
+        self.staged.take_if(|s| s.token == token);
+        self.scopes.retain(|s| s.token != token);
+    }
+    /// A new name must still be free. Replacing an existing file instead
+    /// requires the exact version the person confirmed.
+    fn writable(&mut self, r: &wire::Request) -> Result<Scope, u64> {
         let scope = self.scope(r, p::SELECTED_FILE_WRITE)?.clone();
-        if !scope.creates {
+        if scope.creates {
+            if self.files.contains_key(&scope.name) {
+                return Err(status::STALE);
+            }
+        } else {
             self.content(&scope)?;
         }
+        Ok(scope)
+    }
+    fn save(&mut self, r: &wire::Request, bytes: Vec<u8>) -> Result<(), u64> {
+        let scope = self.writable(r)?;
         if self.full {
             return Err(wire::NO_SPACE);
         }
@@ -300,7 +323,7 @@ impl State {
                     reply.token = known.token;
                     return Err(status::BUSY);
                 }
-                if self.pending.is_some() || self.scopes.len() == SCOPES {
+                if self.pending.is_some() || self.scopes.len() >= SCOPES {
                     return Err(status::BUSY);
                 }
                 if self.permissions & r.rights != r.rights {
@@ -327,8 +350,7 @@ impl State {
                     reply.length = name.len() as u64;
                 } else if r.operation == wire::CANCEL {
                     // An unfinished save ends first, and the choice with it.
-                    self.staged.take_if(|s| s.token == r.token);
-                    self.scopes.remove(known);
+                    self.revoke(r.token);
                 }
                 Ok(())
             }
@@ -349,10 +371,7 @@ impl State {
             wire::REPLACE => self.save(r, bytes.to_vec()),
             wire::BEGIN_REPLACE => {
                 self.staged = None;
-                let scope = self.scope(r, p::SELECTED_FILE_WRITE)?.clone();
-                if !scope.creates {
-                    self.content(&scope)?;
-                }
+                self.writable(r)?;
                 self.staged = Some(Staged {
                     token: r.token,
                     total: (r.offset != 0).then_some(r.offset),
@@ -541,6 +560,57 @@ mod tests {
             ask(&computer, with(token, wire::STATUS, 0, &[])).0,
             status::STALE
         );
+    }
+    #[test]
+    fn handing_over_a_file_needs_read_permission_and_a_free_scope() {
+        let denied = opened("permissions = 2");
+        denied.put_file("a", b"text");
+        assert!(denied.hand_over("a").is_none());
+
+        let c = opened("permissions = 1");
+        c.put_file("a", b"text");
+        for _ in 0..SCOPES {
+            let grant = c.hand_over("a").unwrap();
+            c.revoke(grant.token);
+            assert_eq!(
+                ask(&c, with(grant.token, wire::STATUS, 0, &[])).0,
+                status::STALE
+            );
+        }
+        for _ in 0..SCOPES {
+            assert!(c.hand_over("a").is_some());
+        }
+        assert!(c.hand_over("a").is_none());
+    }
+    #[test]
+    fn creating_a_file_cannot_overwrite_a_later_arrival() {
+        for staged in [false, true] {
+            let c = opened("permissions = 3");
+            let (_, token, _) = ask(&c, |r| {
+                (r.operation, r.rights, r.length) = (wire::CREATE, p::SELECTED_FILE_WRITE, 1);
+                r.bytes[0] = b'a';
+            });
+            c.save_as("a");
+            if staged {
+                assert_eq!(
+                    ask(&c, with(token, wire::BEGIN_REPLACE, 0, &[])).0,
+                    status::OK
+                );
+                assert_eq!(ask(&c, with(token, wire::WRITE, 0, b"ours")).0, status::OK);
+            }
+            c.put_file("a", b"other");
+            let result = if staged {
+                ask(&c, with(token, wire::END, 4, &[]))
+            } else {
+                ask(&c, with(token, wire::REPLACE, 0, b"ours"))
+            };
+            assert_eq!(result.0, status::STALE);
+            assert_eq!(
+                ask(&c, with(token, wire::BEGIN_REPLACE, 0, &[])).0,
+                status::STALE
+            );
+            assert_eq!(c.file("a").unwrap(), b"other");
+        }
     }
     #[test]
     fn a_save_is_whole_or_does_not_happen() {

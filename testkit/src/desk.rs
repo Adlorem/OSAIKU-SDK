@@ -398,12 +398,20 @@ impl<A: WindowApplication> Desk<A> {
     /// Open a file in Files with this application. False when it does not take
     /// the file.
     pub fn hand_over(&mut self, name: &str) -> bool {
-        let scope = self.computer.hand_over(name);
+        let Some(scope) = self.computer.hand_over(name) else {
+            return false;
+        };
         let sender = ProcessEndpoint::new(ProcessId(1), 1);
         let mut reply = [0; 256];
         let length = self.app().host_message(sender, &scope.encode(), &mut reply);
+        let accepted = length
+            .and_then(|n| reply.get(..n))
+            .is_some_and(|bytes| scope.accepted(bytes));
+        if !accepted {
+            self.computer.revoke(scope.token);
+        }
         self.settle();
-        length.is_some_and(|n| scope.accepted(&reply[..n]))
+        accepted
     }
 
     // The desktop
@@ -447,12 +455,13 @@ impl<A: WindowApplication> Desk<A> {
 
     /// The window as it is painted, with its layout.
     pub fn scene(&self) -> Scene<'_> {
-        let images = self.app.as_ref().expect("the window is open").images();
+        let app = self.app.as_ref().expect("the window is open");
         Scene::from_document(&self.view, self.size.0, self.size.1)
             .expect("the last frame has a layout")
             .with_theme(self.theme.0)
             .with_accent(self.theme.1)
-            .with_images(images)
+            .with_images(app.images())
+            .with_pictures(app.pictures())
     }
     pub fn picture(&self) -> Picture {
         Picture::of(&self.scene(), self.size.0, self.size.1)

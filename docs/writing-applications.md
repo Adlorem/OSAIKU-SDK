@@ -102,7 +102,8 @@ thread, the window thread, and draws what you return:
 | `event` | the person did something | change the state; `true` when the view is another one now |
 | `poll` | every time before the window goes to sleep: after events, frames and the end of a task, and when the time of `poll_interval_us` is over | take results; `true` when the view is another one now |
 | `render_for_viewport` | a frame is wanted | put the view together for this width and height |
-| `images` | right after that | the pictures that the view names |
+| `images` | right after that | the built-in images that the view names |
+| `pictures` | while the window draws a frame | lend it the pictures that can change |
 | `submitted` | the frame was accepted | remember the window's identity: files are asked for in its name |
 | `host_message` | Files opens a file with this program | see [files](#7-files) |
 | `prepare_shutdown` | only services are asked today | `true` when nothing would be lost |
@@ -334,8 +335,8 @@ too, but does the parts one after the other.
 
 ## 6. Pictures
 
-A picture in a view is `<ui-icon src="NAME">`, and `images()` gives the pixels for
-each name: an `ImageSet` with the same picture at one or more sizes, straight ARGB,
+A picture in a view is `<ui-icon src="NAME">`. For built-in pictures, `images()`
+gives an `ImageSet` with the same picture at one or more sizes, straight ARGB,
 alpha in the top byte. Nothing is scaled when it is drawn. The largest size that
 fits into the element is shown in its middle, and when none fits, a plain square. A
 picture that is to fill its element therefore has to be made for it: ask
@@ -351,11 +352,21 @@ Names that start with `tint-` are drawn in the element's `color` and so follow t
 palette. The tool needs `pip install pillow` and `cargo install resvg`. The entries
 of menus have a set of their own, `menu::icons::after(&ICONS)` joins both.
 
-**Pictures that change** are the same thing with pixels of your own. The list that
-`images` returns has to stay as it is until the next call of the application, and
-after that you may change it. [pictures.rs](../examples/paint/src/pictures.rs) does
-that; copy it. In short: `show(index, size, pixels)` when a worker brings a new
-frame, and `crop` when the window has become smaller than the last one.
+A PNG can stand in for an SVG, or the other way round. For example, alongside
+`save.png` you can put `save@20.svg` for the 20-pixel version.
+
+**Pictures that change** belong to the window. Keep `images()` for the static
+icons and use `pictures()` for your own buffers. Copy
+[pictures.rs](../examples/paint/src/pictures.rs). Call `show(index, size, pixels)`
+when a worker brings a frame, and `crop` when the window gets smaller. The
+window lends the pixels to the scene for one frame. It can reuse the previous
+buffer when `show` gives it back.
+
+```rust
+fn pictures(&self) -> Option<&dyn osaiku_ui::image::PictureSource> {
+    Some(&self.window.pictures)
+}
+```
 
 - A name that starts with `picture-` is for an opaque picture, such as a photo or a
   canvas. Its clear pixels become black. Give a picture with clear parts another name.
@@ -395,6 +406,9 @@ match self.files.poll(now_ms) {
 
 What it takes care of, and what you must know to change it:
 
+- Pick a file size limit that leaves room for the old document and decoding.
+  Paint reads up to 64 MiB per file within a 256 MiB budget. It also checks
+  whether the allocation succeeds before it reads the first block.
 - Nothing wakes the window after a choice, so it asks ten times a second.
 - A scope belongs to a window. Pass every `submitted` on.
 - The scope of a file that was opened or saved is yours to place. `adopt` makes it the
@@ -428,7 +442,9 @@ The numbers in `Reply::status` are those of `packages::status`:
 
 To be offered in Files for a kind of file, list the endings under `[opens]` in the
 package and answer `host_message`; `Files::host_message` does it. Refuse while there
-are changes that would be lost: the system then opens nothing here.
+are changes that would be lost, including work queued or still running. In paint,
+New and Open wait for the worker's latest revision before asking about changes.
+Only show a successful save while the file contains the current revision.
 
 ## 8. Data of your own
 
@@ -453,7 +469,9 @@ An editor keeps a **safety copy**: two seconds after a change, also while the pe
 goes on, and not only when they pause. After a normal save it is emptied. At the
 start the program looks for one, opens it and says so.
 [safety.rs](../examples/paint/src/safety.rs) keeps a value of up to 32 MiB in several
-files so that a power cut between two of them does no harm. `Window::protect` in
+files so that a power cut between two of them does no harm. Before writing,
+read the header to find the free slot. Only a missing or deliberately cleared
+header lets you start from scratch. Stop on other errors and keep both slots. `Window::protect` in
 [app.rs](../examples/paint/src/app.rs) decides when.
 
 ## 9. Languages
@@ -507,7 +525,8 @@ fn the_drawing_can_be_saved() {
 - `press`, `move_to` and `release` are for what happens in the middle of a drag, and
   `lose_pointer` takes the pointer away there.
 - `choose_file`, `choose_usb_file`, `save_as` and `cancel_file` answer the Files
-  window; `hand_over` opens a file from there.
+  window. `hand_over` offers a file from there. It returns false when read
+  permission is missing, no scope is free, or the window refuses the file.
 - `fill_disk`, a missing permission in the package, `put_file` over a file in use and
   `crash` are the bad days. `crash` returns the computer: open another `Desk` on it
   and see what comes back.
@@ -579,6 +598,7 @@ ship is a resource named `locale.<tag>`.
 Building and signing, from the SDK's folder. `new-key` is for the first time only: the
 [seed](application-packages.md#tools) signs every later version of your program, so
 keep it in a safe place outside of every repository, and never give it away.
+Choose two different files. The `.osakey` extension is reserved for the public key.
 
 ```text
 pip install -r tools/requirements-package.txt
