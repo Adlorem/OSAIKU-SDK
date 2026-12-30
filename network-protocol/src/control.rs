@@ -40,6 +40,9 @@ pub const ACTIVE_REMEMBERED: u64 = 7;
 /// Transient row while a protected OSAIFS transaction commits.
 pub const SAVING_PERMISSION: u64 = 8;
 pub const SAVE_FAILED: u64 = 9;
+/// A system-managed file transfer. The panel may revoke this permission,
+/// but it cannot turn it into lasting access for the requesting application.
+pub const ACTIVE_DOWNLOAD: u64 = 10;
 
 /// Where a request leads. The broker decides it from the address and from the
 /// subnet of this computer and overwrites what the application wrote here. A
