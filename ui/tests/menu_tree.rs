@@ -78,6 +78,8 @@ impl Tree for App {
                     .icon("redo"),
             );
             each(Entry::new("Zawijaj wiersze", symbol("wrap")).on(true));
+            each(Entry::new("Usuń", symbol("delete-selection")).keys("Del"));
+            each(Entry::new("Zaznacz wszystko", symbol("select-all")).keys("Ctrl+A"));
         } else if menu == symbol("new") {
             each(Entry::new("Dokument", symbol("new-document")).keys("Ctrl+N"));
             each(Entry::new("Obraz", symbol("new-image")).icon("image"));
@@ -502,6 +504,16 @@ fn accelerators_reach_every_level_only_while_the_menus_are_closed() {
     // One that is off, and one that no menu has.
     assert!(key("find").is_none());
     assert!(key("print").is_none());
+    let keys = [
+        (edit::DELETE, "delete-selection"),
+        (edit::SELECT_ALL, "select-all"),
+    ];
+    for (value, name) in keys {
+        let Some(Outcome::Command(choice)) = w.key(Key::Edit(value)) else {
+            panic!("{name}")
+        };
+        assert_eq!((choice.menu, choice.action), (0, symbol(name)));
+    }
     w.press("menu-edit");
     assert!(w.key(Key::Shortcut(symbol("save"))).is_none());
     assert!(matches!(

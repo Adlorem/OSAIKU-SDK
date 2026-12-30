@@ -851,9 +851,10 @@ fn write(view: &mut Document, index: u16, e: &Entry<'_>) -> Result<(), Error> {
     view.set_text(usize::from(index), text.as_str())
 }
 
-/// The commands that the keyboard sends without knowing who takes them.
-const ACCELERATORS: [u32; input::COMMANDS.len() + 3] = {
-    let mut all = [0; input::COMMANDS.len() + 3];
+/// The commands that the keyboard sends without knowing who takes them. The last
+/// two are Ctrl+A and Delete while no text is being written.
+const ACCELERATORS: [u32; input::COMMANDS.len() + 5] = {
+    let mut all = [0; input::COMMANDS.len() + 5];
     let mut i = 0;
     while i < input::COMMANDS.len() {
         all[i] = symbol(input::COMMANDS[i]);
@@ -862,6 +863,8 @@ const ACCELERATORS: [u32; input::COMMANDS.len() + 3] = {
     all[i] = symbol("open");
     all[i + 1] = symbol("save");
     all[i + 2] = symbol("save-as");
+    all[i + 3] = symbol("select-all");
+    all[i + 4] = symbol("delete-selection");
     all
 };
 /// While the menus are closed, a hidden one holds the entries that the keyboard
