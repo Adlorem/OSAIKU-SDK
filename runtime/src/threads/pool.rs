@@ -76,12 +76,16 @@ impl<const N: usize> TaskPool<N> {
         } else {
             64 << 10
         };
-        let started = std::thread::Builder::new()
-            .stack_size(stack)
-            .spawn(move || {
-                let _held = held;
-                run(data);
-            });
+        let budget = crate::host::memory::current();
+        let started = crate::host::memory::unmetered(|| {
+            std::thread::Builder::new()
+                .stack_size(stack)
+                .spawn(move || {
+                    let _held = held;
+                    let _scope = budget.as_ref().map(|m| m.enter());
+                    run(data);
+                })
+        });
         started.map(|_| ()).map_err(|_| SYSCALL_ERR_LIMIT_EXCEEDED)
     }
 

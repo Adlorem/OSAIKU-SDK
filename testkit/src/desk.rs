@@ -49,6 +49,7 @@ const LOOK_MS: u64 = 200;
 /// cannot be pressed: the test ends with its name.
 pub struct Desk<A: WindowApplication> {
     app: Option<Box<A>>,
+    memory: crate::Memory,
     computer: Computer,
     attention: Box<Attention>,
     paste: Box<[u8; PASTE_BYTES]>,
@@ -105,7 +106,8 @@ impl<A: WindowApplication> Desk<A> {
         let package = b"com.example.testkit";
         context.package[..package.len()].copy_from_slice(package);
         let mut desk = Self {
-            app: Some(Box::new(A::launched(&context))),
+            app: Some(Box::new(computer.memory().run(|| A::launched(&context)))),
+            memory: computer.memory(),
             computer: computer.clone(),
             attention: Box::new(Attention::EMPTY),
             paste: Box::new([0; PASTE_BYTES]),
@@ -138,6 +140,7 @@ impl<A: WindowApplication> Desk<A> {
     /// Lay out and hand over a frame, as after every change of the window.
     fn draw(&mut self) {
         let (width, height) = self.size;
+        let _scope = self.memory.enter();
         let app = self.app.as_mut().expect("the window is open");
         if self.language != language::current() {
             self.language = language::current();
@@ -161,6 +164,7 @@ impl<A: WindowApplication> Desk<A> {
     /// One turn of the window: what is new, and a frame if anything is.
     fn turn(&mut self) -> bool {
         let now = Some(self.computer.now_ms());
+        let _scope = self.memory.enter();
         let app = self.app.as_mut().expect("the window is open");
         let changed = app.poll() | self.attention.tick(&mut **app, self.identity, now);
         if changed {
@@ -189,7 +193,10 @@ impl<A: WindowApplication> Desk<A> {
         self.rest();
         let mut passed = 0;
         for _ in 0..TURNS {
-            let step = self.app().poll_interval_us().map(|us| us.div_ceil(1000));
+            let step = {
+                let _scope = self.memory.enter();
+                self.app().poll_interval_us().map(|us| us.div_ceil(1000))
+            };
             let Some(step) = step.filter(|ms| *ms <= WAITS_MS && passed < PATIENCE_MS) else {
                 return;
             };
@@ -208,7 +215,10 @@ impl<A: WindowApplication> Desk<A> {
             if left == 0 {
                 break;
             }
-            let step = self.app().poll_interval_us().map(|us| us.div_ceil(1000));
+            let step = {
+                let _scope = self.memory.enter();
+                self.app().poll_interval_us().map(|us| us.div_ceil(1000))
+            };
             let step = step.unwrap_or(LOOK_MS).clamp(1, LOOK_MS);
             self.computer.advance(left.min(step));
         }
@@ -221,6 +231,7 @@ impl<A: WindowApplication> Desk<A> {
             .validate(self.identity, &self.view)
             .unwrap_or_else(|error| panic!("the system refuses {event:?}: {error:?}"));
         let now = Some(self.computer.now_ms());
+        let _scope = self.memory.enter();
         let app = self.app.as_mut().expect("the window is open");
         let changed = self
             .attention
@@ -403,7 +414,10 @@ impl<A: WindowApplication> Desk<A> {
         };
         let sender = ProcessEndpoint::new(ProcessId(1), 1);
         let mut reply = [0; 256];
-        let length = self.app().host_message(sender, &scope.encode(), &mut reply);
+        let length = {
+            let _scope = self.memory.enter();
+            self.app().host_message(sender, &scope.encode(), &mut reply)
+        };
         let accepted = length
             .and_then(|n| reply.get(..n))
             .is_some_and(|bytes| scope.accepted(bytes));
@@ -437,6 +451,7 @@ impl<A: WindowApplication> Desk<A> {
     /// The person closes the window. In the system the process ends here, and
     /// the application may not get a turn at all: see `crash`.
     pub fn close(mut self) -> Computer {
+        let _scope = self.memory.enter();
         self.app().closing();
         self.crash()
     }
@@ -448,6 +463,7 @@ impl<A: WindowApplication> Desk<A> {
     /// The computer is about to be switched off. In the system only services are
     /// asked. True when the application has nothing against it.
     pub fn may_shut_down(&mut self) -> bool {
+        let _scope = self.memory.enter();
         self.app().prepare_shutdown()
     }
 

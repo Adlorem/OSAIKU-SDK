@@ -1,5 +1,5 @@
 [workspace]
-members = ["ui", "build", "image", "heap", "testkit", "runtime", "package", "driver-protocol", "driver-runtime", "gpu-protocol", "gpu-runtime", "network-protocol", "https", "firmware", "wifi-protocol", "examples/hello", "examples/native-hello", "examples/paint", "examples/window-hello", "examples/report-window", "examples/https-download"]
+members = ["ui", "build", "image", "heap", "testkit", "runtime", "package", "driver-protocol", "driver-runtime", "gpu-protocol", "gpu-runtime", "network-protocol", "https", "firmware", "wifi-protocol", "examples/hello", "examples/native-hello", "examples/paint", "examples/orbit", "examples/window-hello", "examples/report-window", "examples/https-download"]
 resolver = "2"
 
 [workspace.package]

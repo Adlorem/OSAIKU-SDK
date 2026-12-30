@@ -11,10 +11,13 @@ MIT licensed. Its interfaces are young and can still change.
 empty folder to a signed package, along two examples: a
 [counter](examples/window-hello), the smallest window, and a
 [small paint program](examples/paint) with workers, menus, a list, files, undo and a safety
-copy. Coding agents begin with [AGENTS.md](AGENTS.md), which points to the same page.
+copy. [Orbit Studio](examples/orbit) adds two independent documents, cancellation,
+and session recovery. Learn how to [simulate low memory and network responses](docs/testkit-services.md)
+and [try a package in a disposable guest](docs/qemu-lab.md).
+Coding agents begin with [AGENTS.md](AGENTS.md), which points to the same page.
 
 ```text
-cargo test -p osaiku-paint
+cargo test -p osaiku-paint -p osaiku-orbit
 cargo test --features osaiku-ui/compiler
 ```
 

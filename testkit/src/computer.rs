@@ -1,5 +1,9 @@
 //! The computer around the window: its files, the person's choices in Files, the
 //! private data of the application, the clock and the log.
+use crate::{
+    services::{fault, Services},
+    Exchange, Memory,
+};
 use osaiku_runtime::{
     host::System,
     launch::permission as p,
@@ -49,6 +53,8 @@ struct Staged {
 }
 struct State {
     now: u64,
+    memory: Memory,
+    services: Services,
     /// Version and content.
     files: BTreeMap<String, (u64, Vec<u8>)>,
     versions: u64,
@@ -91,14 +97,50 @@ impl Computer {
                 (name.trim() == key).then(|| value.parse::<u64>().expect(key))
             })
         };
-        Self::with(
+        let computer = Self::with(
             number("permissions").unwrap_or(0),
             number("private_data_bytes").map_or(USUAL_PRIVATE_BYTES, |n| n as usize),
-        )
+        );
+        if let Some(bytes) = number("memory_bytes") {
+            computer.set_memory_limit(usize::try_from(bytes).unwrap_or(usize::MAX));
+        }
+        computer
+    }
+    /// Change the budget before opening a window or while it is running.
+    /// Existing buffers survive a drop in the limit.
+    pub fn set_memory_limit(&self, bytes: usize) {
+        self.state().memory.set_limit(bytes);
+    }
+    pub fn memory(&self) -> Memory {
+        self.state().memory.clone()
+    }
+    /// Program the next network operation. Requests must match exactly.
+    pub fn expect_network(&self, step: Exchange) {
+        self.state().services.network.push_back(step);
+    }
+    /// Reject tests which missed a scripted operation or made extra requests.
+    pub fn check_services(&self) {
+        let s = self.state();
+        assert_eq!(s.services.unexpected, 0, "unexpected network requests");
+        assert!(s.services.network.is_empty(), "unused network responses");
+        assert!(
+            s.services.private.is_empty() && s.services.picker.is_empty(),
+            "unused storage faults"
+        );
+    }
+    pub fn fail_private(&self, operation: u64, code: u64) {
+        assert_ne!(code, status::OK);
+        self.state().services.private.push_back((operation, code));
+    }
+    pub fn fail_picker(&self, operation: u64, code: u64) {
+        assert_ne!(code, status::OK);
+        self.state().services.picker.push_back((operation, code));
     }
     fn with(permissions: u64, private_limit: usize) -> Self {
         Self(Arc::new(Mutex::new(State {
             now: 1_000,
+            memory: Memory::new(usize::MAX),
+            services: Services::default(),
             files: BTreeMap::new(),
             versions: 0,
             private: BTreeMap::new(),
@@ -234,6 +276,7 @@ impl Computer {
     pub(crate) fn opened(&self, window: Identity) {
         let mut state = self.state();
         state.window = (window.window, window.incarnation);
+        state.memory = Memory::new(state.memory.usage().limit);
         state.pending = None;
         state.scopes.clear();
         state.staged = None;
@@ -461,16 +504,54 @@ impl State {
 }
 
 impl System for Computer {
+    fn network(
+        &self,
+        request: &osaiku_runtime::network::Message,
+        bulk: Option<&mut [u8]>,
+    ) -> Result<osaiku_runtime::network::Message, i64> {
+        use osaiku_runtime::network::{error, op};
+        let mut state = self.state();
+        if state.permissions & p::INTERNET == 0
+            || !matches!(
+                request.operation,
+                op::OPEN
+                    | op::SEND
+                    | op::RECEIVE
+                    | op::CLOSE
+                    | op::RESOLVE
+                    | op::STATUS
+                    | op::CANCEL
+                    | op::POLL
+                    | op::CAPACITY
+                    | op::WAITING
+                    | op::OUTBOUND_REQUEST
+                    | op::OUTBOUND_RESULT
+            )
+        {
+            return Err(error::DENIED);
+        }
+        state.services.network(request, bulk)
+    }
     fn picker(&self, request: &wire::Request, reply: &mut wire::Reply) -> isize {
         (reply.sequence, reply.token) = (request.sequence, request.token);
-        if let Err(status) = self.state().picker(request, reply) {
+        let mut s = self.state();
+        if let Some(code) = fault(&mut s.services.picker, request.operation) {
+            reply.status = code;
+        } else if let Err(status) =
+            osaiku_runtime::host::memory::unmetered(|| s.picker(request, reply))
+        {
             reply.status = status;
         }
         0
     }
     fn private_data(&self, request: &data::Request, reply: &mut data::Reply) -> isize {
         reply.sequence = request.sequence;
-        reply.status = match self.state().private(request, reply) {
+        let mut s = self.state();
+        if let Some(code) = fault(&mut s.services.private, request.operation) {
+            reply.status = code;
+            return 0;
+        }
+        reply.status = match osaiku_runtime::host::memory::unmetered(|| s.private(request, reply)) {
             Ok(()) => status::OK,
             Err(status) => status,
         };
@@ -480,7 +561,7 @@ impl System for Computer {
         Ok(self.state().now)
     }
     fn log(&self, message: &str) -> isize {
-        self.state().log.push(message.into());
+        osaiku_runtime::host::memory::unmetered(|| self.state().log.push(message.into()));
         0
     }
     fn pointer(&self, element: u32, shape: Shape) {
@@ -635,6 +716,11 @@ mod tests {
         assert_eq!(step(wire::WRITE, 0, &part), 0);
         assert_eq!(step(wire::END, 4096, &[]), 0);
         assert_eq!(computer.file("a").unwrap(), part);
+        computer.fail_picker(wire::WRITE, wire::NO_SPACE);
+        assert_eq!(step(wire::BEGIN_REPLACE, 5000, &[]), 0);
+        assert_eq!(step(wire::WRITE, 0, &part), wire::NO_SPACE);
+        assert_eq!(computer.file("a").unwrap(), part);
+        computer.check_services();
         computer.fill_disk(true);
         assert_eq!(step(wire::REPLACE, 0, b"new"), wire::NO_SPACE);
         computer.fill_disk(false);
@@ -670,6 +756,10 @@ mod tests {
         read.name[0] = b'a';
         assert_eq!(send(&read).unwrap().status, status::UNAVAILABLE);
         put("a", &[1; 9000]).unwrap();
+        computer.fail_private(data::PUBLISH, status::FAILED);
+        assert_eq!(put("a", &[2; 9000]), Err(status::FAILED));
+        assert_eq!(computer.private_file("a").unwrap(), [1; 9000]);
+        computer.check_services();
         assert_eq!(send(&read).unwrap().length, 4096);
         assert_eq!(put("b", &[2; 2000]), Err(status::BUSY));
         assert_eq!(put("a", &[3; 10_001]), Err(status::BUSY));

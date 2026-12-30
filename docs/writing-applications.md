@@ -532,8 +532,13 @@ fn the_drawing_can_be_saved() {
   and see what comes back.
 - Time stands still. `advance(ms)` lets it pass.
 
-Run `cargo test --release` as well: only there do workers have their real stack. What
-the kit cannot show is speed, memory limits, `stack_bytes` and drawing by a GPU.
+Run `cargo test --release` as well for the actual worker stack size. Use
+[Metered](testkit-services.md) for a shared budget on heap allocations and
+private mappings, and script service replies and failures. The kit cannot
+show native speed, all process memory charges, `stack_bytes` or GPU drawing.
+[Orbit Studio](../examples/orbit) carries a revision per tab through
+background work, cancels exports and restores both documents after a restart.
+[Run the package in QEMU](qemu-lab.md) for installation and native interaction.
 
 Put the logic that has nothing to do with a window into modules with plain tests, as
 [painting.rs](../examples/paint/src/painting.rs) does.

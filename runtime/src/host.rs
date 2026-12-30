@@ -5,6 +5,7 @@
 //!
 //! Without anybody to answer, every call fails with `SYSCALL_ERR_NOT_SUPPORTED`.
 extern crate std;
+pub mod memory;
 use crate::{abi::*, picker, pointer, private_data};
 use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock},
@@ -13,6 +14,14 @@ use std::{
 
 /// What the system does for an application, call by call.
 pub trait System: Send + Sync {
+    /// A disconnected service by default. A host never contacts the network.
+    fn network(
+        &self,
+        _request: &crate::network::Message,
+        _bulk: Option<&mut [u8]>,
+    ) -> Result<crate::network::Message, i64> {
+        Err(crate::network::error::UNSUPPORTED)
+    }
     fn picker(&self, request: &picker::Request, reply: &mut picker::Reply) -> isize;
     fn private_data(
         &self,

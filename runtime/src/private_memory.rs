@@ -5,8 +5,11 @@
 //! Every page is zeroed and charged to the signed memory budget at once.
 
 /// The ProcessMapping call: `ALLOCATE`, 0, bytes or `UNMAP`, address, bytes.
+#[cfg(any(target_os = "none", target_os = "uefi"))]
 const PROCESS_MAPPING: u64 = 418;
+#[cfg(any(test, target_os = "none", target_os = "uefi"))]
 const ALLOCATE: u64 = 1;
+#[cfg(any(target_os = "none", target_os = "uefi"))]
 const UNMAP: u64 = 3;
 const START: u64 = 1 << 39;
 const END: u64 = 1 << 47;
@@ -19,11 +22,36 @@ pub struct PrivateMemory {
 impl PrivateMemory {
     /// `bytes` is rounded up to whole pages. An error leaves nothing behind:
     /// the budget or the system's memory does not allow the request.
+    #[cfg(any(target_os = "none", target_os = "uefi"))]
     pub fn new(bytes: usize) -> Result<Self, isize> {
         Self::with(bytes, |operation, address, bytes| unsafe {
             crate::raw::syscall(PROCESS_MAPPING, [operation, address, bytes, 0, 0])
         })
     }
+    /// On a development computer this is a real zeroed, page-aligned block,
+    /// charged against the same budget as the simulated process heap.
+    #[cfg(not(any(target_os = "none", target_os = "uefi")))]
+    pub fn new(bytes: usize) -> Result<Self, isize> {
+        use core::alloc::{GlobalAlloc, Layout};
+        let size = bytes
+            .checked_next_multiple_of(4096)
+            .filter(|n| *n > 0 && *n as u64 <= END - START)
+            .ok_or(crate::abi::SYSCALL_ERR_INVALID_BUFFER)?;
+        if crate::host::memory::current().is_none() {
+            return Err(crate::abi::SYSCALL_ERR_NOT_SUPPORTED);
+        }
+        let layout = Layout::from_size_align(size, 4096)
+            .map_err(|_| crate::abi::SYSCALL_ERR_INVALID_BUFFER)?;
+        let p = unsafe { crate::host::memory::Metered.alloc_zeroed(layout) };
+        if p.is_null() {
+            return Err(crate::abi::SYSCALL_ERR_LIMIT_EXCEEDED);
+        }
+        Ok(Self {
+            address: p as u64,
+            bytes: size,
+        })
+    }
+    #[cfg(any(test, target_os = "none", target_os = "uefi"))]
     fn with(bytes: usize, call: impl Fn(u64, u64, u64) -> u64) -> Result<Self, isize> {
         let size = bytes
             .checked_next_multiple_of(4096)
@@ -76,7 +104,16 @@ impl PrivateMemory {
 }
 impl Drop for PrivateMemory {
     fn drop(&mut self) {
+        #[cfg(not(any(target_os = "none", target_os = "uefi")))]
+        {
+            use core::alloc::{GlobalAlloc, Layout};
+            // SAFETY: new used this exact layout and allocator. reclaim requires
+            // that its caller supply the original length and leaked pointer.
+            let layout = Layout::from_size_align(self.bytes, 4096).unwrap();
+            unsafe { crate::host::memory::Metered.dealloc(self.address as *mut u8, layout) }
+        }
         // A refused release keeps its charge until the process ends.
+        #[cfg(any(target_os = "none", target_os = "uefi"))]
         unsafe {
             crate::raw::syscall(
                 PROCESS_MAPPING,

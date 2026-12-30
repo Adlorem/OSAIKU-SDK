@@ -1,0 +1,111 @@
+[locale]
+source = "en"
+domain = "dev.sdk-examples.orbit"
+
+[messages."app.name"]
+text = "Orbit Studio"
+role = "label"
+
+[messages."lagoon"]
+text = "Lagoon"
+role = "button"
+
+[messages."ember"]
+text = "Ember"
+role = "button"
+
+[messages."shape"]
+text = "Shape"
+role = "button"
+
+[messages."color"]
+text = "Palette"
+role = "button"
+
+[messages."zoom"]
+text = "Zoom"
+role = "button"
+
+[messages."undo"]
+text = "Undo"
+role = "button"
+
+[messages."export"]
+text = "Export PNG"
+role = "button"
+
+[messages."cancel"]
+text = "Cancel"
+role = "button"
+
+[messages."retry"]
+text = "Retry"
+role = "button"
+
+[messages."msg.loading"]
+text = "Reading documents…"
+role = "status"
+
+[messages."msg.blocked"]
+text = "Could not read the session. Retry before editing."
+role = "status"
+
+[messages."msg.unsafe"]
+text = "Could not save changes. Retry before closing."
+role = "status"
+
+[messages."msg.saving"]
+text = "Saving session…"
+role = "status"
+
+[messages."msg.safe"]
+text = "Session saved"
+role = "status"
+
+[messages."msg.ready"]
+text = "Two documents · Changes are saved here automatically"
+role = "status"
+
+[messages."msg.restored"]
+text = "Both documents restored"
+role = "status"
+
+[messages."msg.render"]
+text = "Rendering PNG…"
+role = "status"
+
+[messages."msg.writing"]
+text = "Choose a file or wait for the export"
+role = "status"
+
+[messages."msg.stale"]
+text = "Document changed · Earlier render discarded"
+role = "status"
+
+[messages."msg.cancelled"]
+text = "Export cancelled"
+role = "status"
+
+[messages."msg.done"]
+text = "PNG exported"
+role = "status"
+
+[messages."msg.old"]
+text = "Exported the earlier version"
+role = "status"
+
+[messages."msg.failed"]
+text = "Could not write PNG"
+role = "status"
+
+[messages."msg.memory"]
+text = "Not enough memory"
+role = "status"
+
+[messages."msg.full"]
+text = "The disk is full"
+role = "status"
+
+[messages."msg.settings"]
+text = "Shape {0}    /    Palette {1}    /    Zoom {2}"
+role = "status"

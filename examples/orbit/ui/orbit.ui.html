@@ -1,0 +1,23 @@
+<main id="studio">
+  <div class="bar" id="tabs">
+    <button id="lagoon" class="action" action="lagoon" bind:text="l10n.dev.sdk-examples.orbit.lagoon" bind:disabled="locked" bind:selected="first">Lagoon</button>
+    <button id="ember" class="action" action="ember" bind:text="l10n.dev.sdk-examples.orbit.ember" bind:disabled="locked" bind:selected="second">Ember</button>
+    <p class="space" id="gap"></p>
+    <button id="export" class="action action-primary" action="export" bind:text="l10n.dev.sdk-examples.orbit.export" bind:disabled="busy">Export PNG</button>
+    <button id="cancel" class="action" action="cancel" bind:text="l10n.dev.sdk-examples.orbit.cancel" bind:disabled="idle">Cancel</button>
+  </div>
+  <div class="middle" id="middle">
+    <ui-icon id="art" src="picture-orbit"></ui-icon>
+  </div>
+  <p id="settings" bind:text="settings">Julia</p>
+  <div class="bar" id="tools">
+    <button id="shape" class="action tool" action="shape" bind:text="l10n.dev.sdk-examples.orbit.shape" bind:disabled="locked">Shape</button>
+    <button id="color" class="action tool" action="color" bind:text="l10n.dev.sdk-examples.orbit.color" bind:disabled="locked">Palette</button>
+    <button id="zoom" class="action tool" action="zoom" bind:text="l10n.dev.sdk-examples.orbit.zoom" bind:disabled="locked">Zoom</button>
+    <button id="undo" class="action tool" action="undo" bind:text="l10n.dev.sdk-examples.orbit.undo" bind:disabled="no-undo">Undo</button>
+  </div>
+  <div class="bar" id="footer">
+    <p class="space" id="report" bind:text="report">Ready</p>
+    <button id="retry" class="action" action="retry" bind:text="l10n.dev.sdk-examples.orbit.retry" bind:disabled="healthy">Retry</button>
+  </div>
+</main>
