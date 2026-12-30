@@ -145,6 +145,14 @@ impl Part {
     pub fn expect_total(&mut self, total: u64) {
         self.response.expected = Some(total);
     }
+    /// Before receiving the response, allow a server to cap this range. Its
+    /// first byte must still match and its length must be at least `minimum`
+    /// (at least one byte), unless the requested range itself is shorter.
+    /// Continue with a new part at the number of bytes actually delivered.
+    /// Without this call the server must return the entire requested range.
+    pub fn allow_shorter_range(&mut self, minimum: u64) {
+        self.response.minimum = minimum.max(1);
+    }
     /// What must go to the server now, in this order.
     pub fn outgoing(&self) -> &[u8] {
         &self.outgoing[self.sent..]
