@@ -5,13 +5,6 @@ extern crate alloc;
 mod art;
 mod model;
 mod session;
-// Use the very same generic helpers as Paint. When copying the example,
-// copy these two source files into src/ and remove their path attributes.
-#[allow(dead_code)]
-#[path = "../../paint/src/files.rs"]
-mod files;
-#[path = "../../paint/src/worker.rs"]
-mod worker;
 
 #[allow(dead_code)]
 mod m {
@@ -20,8 +13,11 @@ mod m {
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use art::{Export, Failure, Preview, Size, Stop};
-use files::{Done, Files, Trouble};
 use model::{Document, Recipe, Ticket, START};
+use osaiku_program::{
+    files::{Done, Files, Trouble},
+    worker::Worker,
+};
 use osaiku_runtime::{
     hosted::WindowApplication, monotonic_ms, packaged::PackagedView, threads::TaskPool,
 };
@@ -32,9 +28,10 @@ use osaiku_ui::{
     symbol, Bindings, Error, Identity, Value,
 };
 use session::Session;
-use worker::Worker;
 
 static POOL: TaskPool<3> = TaskPool::new();
+/// Nothing is ever opened here, only saved.
+const MOST: u64 = 64 << 20;
 static VIEW: PackagedView = PackagedView::new();
 static TEMPLATE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/orbit.ui.bin"));
 
@@ -171,7 +168,7 @@ impl Studio {
                         m::OLD
                     }
                 }
-                Done::Failed(Trouble::NoSpace) => m::FULL,
+                Done::Failed(Trouble::NoSpace, _) => m::FULL,
                 Done::Cancelled => m::CANCELLED,
                 _ => m::FAILED,
             };
@@ -321,7 +318,7 @@ impl WindowApplication for Orbit {
                 Export::work,
             ),
             rendering: None,
-            files: Files::new(),
+            files: Files::new(MOST, "Orbit.png"),
             writing: None,
             session: Worker::new(Session::Load, Session::work),
             ready: false,

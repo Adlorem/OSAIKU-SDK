@@ -52,7 +52,10 @@ impl<T: Send> Worker<T> {
     }
     /// Start the task. False while all threads of the pool are busy: ask again
     /// a little later. Never do the work here instead.
-    pub fn start<const N: usize>(&mut self, pool: &'static TaskPool<N>) -> bool {
+    pub fn start<const N: usize, const STACK: usize>(
+        &mut self,
+        pool: &'static TaskPool<N, STACK>,
+    ) -> bool {
         assert!(self.is_home(), "the last task is not over");
         self.0.state.store(AWAY, Relaxed);
         let started = pool.try_submit(self.0, run::<T>).is_ok();
@@ -89,5 +92,53 @@ impl<T: Send> Drop for Worker<T> {
             // SAFETY: no task runs, and none can start any more.
             unsafe { *self.0.value.get() = None };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::{sync::Arc, vec::Vec};
+    use std::{thread::yield_now, time::Instant};
+
+    fn until(mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed().as_secs() < 20, "the task never ends");
+            yield_now();
+        }
+    }
+    #[test]
+    fn a_value_goes_away_and_comes_back_once() {
+        static POOL: TaskPool<1> = TaskPool::new();
+        let mut worker = Worker::new(20, |n: &mut i32| *n += 1);
+        assert!(!worker.returned());
+        *worker.value().unwrap() += 1;
+        assert!(worker.start(&POOL));
+        until(|| worker.returned());
+        assert!(!worker.returned());
+        assert_eq!(worker.value(), Some(&mut 22));
+    }
+    #[test]
+    fn a_task_may_need_a_large_stack() {
+        static POOL: TaskPool<1, { 1 << 20 }> = TaskPool::new();
+        let mut worker = Worker::new(0u64, |sum| {
+            let large = core::hint::black_box([1u8; 700 << 10]);
+            *sum = large.iter().map(|b| u64::from(*b)).sum();
+        });
+        assert!(worker.start(&POOL));
+        until(|| worker.returned());
+        assert_eq!(worker.value(), Some(&mut (700 << 10)));
+    }
+    #[test]
+    fn a_window_that_closes_leaves_nothing_behind() {
+        static POOL: TaskPool<1> = TaskPool::new();
+        let kept = Arc::new(());
+        let value = alloc::vec![kept.clone()];
+        let idle = Worker::new(value.clone(), |_: &mut Vec<Arc<()>>| {});
+        let mut busy = Worker::new(value, |_| yield_now());
+        assert!(busy.start(&POOL));
+        drop((idle, busy));
+        until(|| Arc::strong_count(&kept) == 1);
     }
 }

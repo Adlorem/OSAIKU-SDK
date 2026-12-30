@@ -2,16 +2,18 @@
 //! bring back becomes the next frame. Nothing here takes long.
 use crate::{
     engine::{Engine, Facts, Job, Made},
-    files::{Done, Files, Scope, Trouble},
     icons, messages as m,
     painting::{History, WHITE},
-    pictures::Pictures,
-    safety,
-    view::{List, Rows, View},
-    worker::Worker,
 };
 use alloc::{boxed::Box, format, string::String, vec::Vec};
 use osaiku_image::Error as FileError;
+use osaiku_program::{
+    files::{Done, Files, Scope, Trouble},
+    pictures::Pictures,
+    safety::{Care, Keeper, Task},
+    view::{List, Rows, View},
+    worker::Worker,
+};
 use osaiku_runtime::{
     hosted::WindowApplication, log_write, monotonic_ms, process::ProcessEndpoint, threads::TaskPool,
 };
@@ -53,6 +55,9 @@ const LINE: u32 = symbol("line");
 const MAX_BRUSH: u32 = 64;
 /// A change is in the safety copy after this time, also while painting goes on.
 const SAFE_AFTER_MS: u64 = 2_000;
+/// Leave most of the 256 MiB of the package for both drawings, their history, the
+/// buffers of the workers, the safety copy and the window.
+const MAX_FILE: u64 = 64 << 20;
 /// The canvas is the only picture that changes.
 const CANVAS: usize = 0;
 
@@ -117,6 +122,8 @@ struct Window {
     note: Option<(Message, bool)>,
 
     files: Files,
+    /// The file of the drawing, which `save` replaces.
+    home: Option<Scope>,
     filing: Filing,
     save_as: bool,
     /// The file that the engine reads now.
@@ -141,45 +148,14 @@ struct Window {
     size_text: Text,
 }
 
-/// The worker with the safety copy.
-struct Keeper {
-    task: Task,
-    done: Care,
-}
-enum Task {
-    Look,
-    /// The copy and the revision in it.
-    Keep(Vec<u8>, u64),
-    Forget,
-}
-enum Care {
-    Found(Option<Vec<u8>>),
-    Kept(Result<u64, u64>),
-    Forgot(Result<(), u64>),
-    Idle,
-}
-impl Keeper {
-    fn work(&mut self) {
-        self.done = match core::mem::replace(&mut self.task, Task::Look) {
-            Task::Look => Care::Found(safety::kept()),
-            Task::Keep(copy, revision) => Care::Kept(safety::keep(&copy).map(|()| revision)),
-            Task::Forget => Care::Forgot(safety::forget()),
-        };
-    }
-}
-
 impl Window {
     fn new() -> Self {
-        let keeper = Keeper {
-            task: Task::Look,
-            done: Care::Idle,
-        };
         let engine = Engine::new(SIZE.0, SIZE.1);
         let mut window = Self {
             facts: engine.facts,
             engine: Worker::new(engine, Engine::work),
             jobs: Vec::new(),
-            keeper: Worker::new(keeper, Keeper::work),
+            keeper: Worker::new(Keeper::new(), Keeper::work),
             keeper_due: true,
             refused: false,
             // The second one is never shown: it is what the wheel presses.
@@ -197,7 +173,8 @@ impl Window {
             question: None,
             pending: None,
             note: None,
-            files: Files::new(),
+            files: Files::new(MAX_FILE, "drawing.png"),
+            home: None,
             filing: Filing::No,
             save_as: false,
             opening: None,
@@ -342,8 +319,8 @@ impl Window {
             let shrink = self.shrink as i32;
             // A partial block at the right or bottom has its own centre.
             // Coordinates in the margin must stay outside the drawing.
-            let on = |at: u32, room: u32, length: u16, full: u32| {
-                let index = at as i32 - (room as i32 - i32::from(length)) / 2;
+            let on = |at: u32, room: u32, length: u32, full: u32| {
+                let index = at as i32 - (room as i32 - length as i32) / 2;
                 let start = index * shrink;
                 start + (full as i32 - start).clamp(0, shrink) / 2
             };
@@ -447,14 +424,14 @@ impl Window {
             self.shrink = frame.shrink;
             let pixels = core::mem::take(&mut frame.pixels);
             // The old picture is the memory for the next one.
-            let size = (frame.width, frame.height);
+            let size = (frame.width.into(), frame.height.into());
             frame.pixels = self.pictures.show(CANVAS, size, pixels);
         }
         for made in core::mem::take(&mut engine.made) {
             match made {
                 Made::New(revision) => {
                     self.saved = revision;
-                    self.files.leave();
+                    self.belongs_to(None);
                     self.name.clear();
                 }
                 Made::Opened(result) => self.opened(result),
@@ -470,7 +447,7 @@ impl Window {
                     if self.save_as {
                         self.files.save_as(&name, file);
                     } else {
-                        self.files.save(&name, file);
+                        self.files.save(self.home.take(), &name, file);
                     }
                 }
                 Made::Copy(copy, revision) => {
@@ -486,12 +463,12 @@ impl Window {
         let Some(keeper) = self.keeper.value() else {
             return;
         };
-        match core::mem::replace(&mut keeper.done, Care::Idle) {
+        match core::mem::replace(&mut keeper.done, Care::Nothing) {
             Care::Found(copy) => {
                 self.ready = true;
                 self.jobs.extend(copy.map(Job::Restore));
             }
-            Care::Kept(result) => {
+            Care::Kept(result, _) => {
                 self.copying = false;
                 match result {
                     Ok(revision) => {
@@ -522,7 +499,13 @@ impl Window {
                     self.note = Some((m::FORGET_FAILED, true));
                 }
             }
-            Care::Idle => {}
+            Care::Nothing => {}
+        }
+    }
+    /// The drawing is that of this file from now on.
+    fn belongs_to(&mut self, home: Option<Scope>) {
+        if let Some(old) = core::mem::replace(&mut self.home, home) {
+            self.files.release(old);
         }
     }
     fn filed(&mut self, done: Done) {
@@ -534,7 +517,7 @@ impl Window {
                 self.jobs.push(Job::Open(bytes));
             }
             Done::Saved { name, scope } => {
-                self.files.adopt(scope);
+                self.belongs_to(Some(scope));
                 if let Filing::Saving(Some(revision)) = filing {
                     self.saved = revision;
                 }
@@ -542,7 +525,10 @@ impl Window {
                 self.note = (!self.is_unsaved()).then_some((m::SAVED, false));
             }
             Done::Cancelled => {}
-            Done::Failed(trouble) => {
+            Done::Failed(trouble, scope) => {
+                if scope.is_some() {
+                    self.home = scope;
+                }
                 let text = match trouble {
                     Trouble::Denied => m::DENIED,
                     Trouble::Changed => m::CHANGED,
@@ -563,10 +549,10 @@ impl Window {
         match result {
             Ok(revision) => {
                 self.saved = revision;
-                self.files.leave();
+                self.belongs_to(None);
                 // Save writes PNG. It must not end up in a file of another kind.
                 if name.to_ascii_lowercase().ends_with(".png") {
-                    self.files.adopt(scope);
+                    self.home = Some(scope);
                 } else {
                     self.files.release(scope);
                 }
@@ -762,12 +748,15 @@ impl WindowApplication for Paint {
         // The first row is the drawing before the first of these lines.
         let history = w.facts.history;
         let lines = List {
-            id: "lines",
+            id: LINES,
             total: 1 + history.done + history.undone,
             scroll: w.lines.scroll,
+            height: None,
         };
-        view.bind(w, m::DOMAIN, &[lines], (width, height))?;
-        let rows = view.rows("lines")?;
+        view.bind(w, m::DOMAIN)?;
+        view.list(lines)?;
+        view.arrange((width, height))?;
+        let rows = view.rows(LINES)?;
         w.lines.names.clear();
         for row in rows.range.clone() {
             let mut name = String::new();
@@ -782,12 +771,11 @@ impl WindowApplication for Paint {
             w.lines.scroll = rows.scroll;
         }
         (w.lines.rows, w.lines.history) = (rows, history);
-        w.room = view.room("canvas");
+        w.room = view.room(symbol("canvas"));
         // A picture for this place comes from the engine.
-        w.pictures
-            .crop(CANVAS, (w.room.width as u16, w.room.height as u16));
+        w.pictures.crop(CANVAS, (w.room.width, w.room.height));
         w.send();
-        view.encode(&w.menu, w, w.focus, bytes)
+        view.encode(&w.menu, w, w.focus, None, bytes)
     }
     fn submitted(&mut self, window: Identity) {
         self.window.files.window(window);

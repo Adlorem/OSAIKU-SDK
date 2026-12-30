@@ -29,12 +29,14 @@ cargo test --features osaiku-ui/compiler
 | [ui](ui) | `osaiku-ui`: the view format, layout, painting, input, menus, controls | every program |
 | [build](build) | `osaiku-build`: compiles views and languages in `build.rs` | every program |
 | [heap](heap) | `osaiku-heap`: `Box`, `Vec` and `String` | nearly every program |
+| [program](program) | `osaiku-program`: chosen files, workers, changing pictures, lists, fields to write in, the safety copy | editors and larger windows |
 | [testkit](testkit) | `osaiku-testkit`: runs a window on the developer's computer | tests |
 | [image](image) | `osaiku-image`: reads PNG, JPEG and BMP, writes PNG | programs with pictures |
 | [font](font) | `osaiku-font`: reads TrueType and OpenType fonts and draws their letters | programs with fonts of their own |
 | [letters](letters) | `osaiku-letters`: a font of the computer in a `ui-text-area` | text editors |
 | [https](https) | `osaiku-https`: TLS and HTTPS over the network service | programs that use the internet |
 | [package](package), [tools](tools) | the package format, `package.py` to sign and check, `icons.py` for icons | packaging |
+| [std](std) | the standard library of Rust for the system, built by `tools/std_build.py` | ports of ordinary Rust programs |
 | [examples](examples) | complete programs | reading and copying |
 | [driver-protocol](driver-protocol), [driver-runtime](driver-runtime), [gpu-protocol](gpu-protocol), [gpu-runtime](gpu-runtime), [network-protocol](network-protocol), [wifi-protocol](wifi-protocol), [firmware](firmware) | contracts of drivers | driver authors only |
 

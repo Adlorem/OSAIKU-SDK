@@ -46,6 +46,7 @@ native = []
 
 [dependencies]
 osaiku-heap = { path = "../sdk/heap" }
+osaiku-program = { path = "../sdk/program" } # files, workers, lists, fields
 osaiku-runtime = { path = "../sdk/runtime" }
 osaiku-ui = { path = "../sdk/ui", default-features = false }
 
@@ -85,10 +86,34 @@ for the system, as `target/x86_64-osaiku-user/release/my-app`. That file does no
 run on your own computer.
 
 Crates from elsewhere work when they are `no_std` (with `alloc` if they need it)
-and call no operating system. There is no `std`, no libc and no file system. The
-processor counts as a plain x86-64 with SSE2: the system does not keep the registers
-of AVX for a program. Floating point works on every thread, but `core` lacks `sqrt`,
-`floor`, `sin` and the like: take the crate `libm`.
+and call no operating system. There is no libc and no file system. The processor counts
+as a plain x86-64 with SSE2: the system does not keep the registers of AVX for a
+program. Floating point works on every thread, but `core` lacks `sqrt`, `floor`, `sin`
+and the like: take the crate `libm`.
+
+### With the standard library
+
+Many crates want `std`. [`tools/std_build.py`](../tools/std_build.py) builds a program
+together with it, from the source that the toolchain brings
+(`rustup component add rust-src llvm-tools`):
+
+```text
+python ../sdk/tools/std_build.py .         the program, stripped: target/osaiku/my-app
+python ../sdk/tools/std_build.py . check   only compile it
+```
+
+- In `main.rs` the first line of `_start` is `threads::library::begin()`. It gives each
+  thread its `thread_local!` variables, at most 16 KiB of them together.
+- `build.rs` calls `osaiku_build::link()` as always. It knows which build it is.
+- Memory, `Mutex`, `Condvar`, `Instant`, `SystemTime` in UTC, random numbers and
+  `println!` into the log work. Files, the network, processes and `thread::spawn` answer
+  with an error: files come from the person, threads from
+  [`osaiku_runtime::threads`](#5-threads).
+- The library has the allocator, so leave `osaiku-heap` out.
+- The program grows by some hundred KiB, and a crate that asks the processor for AVX is
+  told that there is none.
+- A crate that needs a change of its own is described by a few lines of Python that import
+  the tool: see its class `Port`. It also writes the licenses of all crates into one file.
 
 ## 2. How a window lives
 
@@ -168,9 +193,9 @@ What to know before you draw the first window:
   classes for the rest: `action`, `action-primary`, `action-toggle`, `toolbar`,
   `menu-bar`, `card`, `panel`, `chip`, `status-bar`, `tab-strip`, `search-box`,
   `list-row`. Your own file is then mostly layout.
-- **A button with an icon** is a list item: see `brush` in
-  [paint.ui.html](../examples/paint/ui/paint.ui.html). The word in it is not seen,
-  but whoever cannot see the icon needs it.
+- **A button with an icon** has `src`, and `icon-only` when its word is not to be seen.
+  Whoever cannot see the icon still needs the word:
+  `<button class="action action-square action-quiet" id="undo" action="undo" src="tint-undo" icon-only>Undo</button>`.
 - **Colours** are `theme(name)`, which follows the desktop's palette and accent, or
   hex. Names such as `red` are refused. The usual ones are `text`, `muted`, `soft`,
   `surface`, `content`, `card`, `line`, `selected`, `accent`, `accent-fill` and
@@ -187,8 +212,8 @@ What to know before you draw the first window:
   grows in a row has no `width` at all. There is no `display: none`: hide with
   `bind:hidden`, also when the window is narrow, by the width that
   `render_for_viewport` gives you. `@media (max-width: 560px)` changes sizes.
-- **Text is one line** and is cut where the room ends. For more lines use
-  `ui-text-area`, or several elements.
+- **Text is one line** and is cut where the room ends. With `text-wrap: wrap` and
+  `height: auto` a `<p>` gets as many lines as its width needs.
 - **Limits**: 256 elements, 24 levels, 8 KiB of text in a view and 256 bytes in one
   element. Of a [long list](#long-lists) only the rows that are seen count.
 - **A view beyond a limit is refused as a whole.** The person goes on seeing the last
@@ -200,10 +225,12 @@ What to know before you draw the first window:
 - **The mouse wheel** presses the control with the action `wheel-up` or
   `wheel-down`, wherever in the window the pointer is. Without such a control it does
   nothing, also over a list. The control has to be seen: when there is no button for
-  it, use two pictures of one pixel in the colour behind them, as paint does.
-- **The mouse** has one button for you. The middle one does nothing and the right one
-  only cancels a drag. A step of the wheel comes without a place and without the keys
-  that are held.
+  it, use two pictures of one pixel in the colour behind them, as paint does. With Shift
+  it is `wheel-left` or `wheel-right`, with Ctrl the command `zoom-in` or `zoom-out`. A
+  step comes without a place.
+- **The right button** is an `input::CONTEXT` event of the element with `context-menu`
+  under the pointer, with the place in `event.image_position()`. Open a menu there. Give
+  the same menu a key, such as Shift+F10. The middle button does nothing.
 - **The focus** is yours to remember. An `input::FOCUS` event names the element;
   give it to `encode` as the focus of the next frame. Pressing a control does not move
   it by itself.
@@ -214,8 +241,27 @@ What to know before you draw the first window:
   finds the colour under the pointer. Its comment has the whole code for it.
 
 `PackagedView` is enough for a window without menus and lists. With them, or when you
-must know how large an element has become, copy
-[view.rs](../examples/paint/src/view.rs): it binds, lays out, and then lets you look.
+must know how large an element has become, use
+[`osaiku_program::view::View`](../program/src/view.rs): it binds, lays out, and then
+lets you look.
+
+### Lines that are written in
+
+[`Field`](../program/src/field.rs) is a `ui-text-area` of one line with a caret, a
+selection and the clipboard. Give it the events of its element, and draw it with
+`View::write_field`, which keeps the caret in sight:
+
+```rust
+self.name = Field::new(symbol("name"), &old, 64).chosen(); // the whole text is selected
+
+if event.element == self.name.id && self.name.event(event) {
+    self.rename(self.name.text()); // the text is another one now
+}
+view.write_field(&mut w.name, w.focus == w.name.id)?; // after `arrange`
+```
+
+`.secret()` shows dots and never copies. What Enter, Escape and Tab do is yours: they
+arrive as `input::EDIT` events, and `Field` leaves them alone.
 
 ### Long lists
 
@@ -231,24 +277,27 @@ rows that are seen. In paint it is the list of lines beside the canvas:
 ```
 
 ```rust
-view.bind(w, m::DOMAIN, &[List { id: "lines", total, scroll }], (width, height))?;
-let rows = view.rows("lines")?;     // which ones are seen: get their texts ready
+view.bind(w, m::DOMAIN)?;
+view.list(List { id: symbol("lines"), total, scroll, height: None })?;
+view.arrange((width, height))?;
+let rows = view.rows(symbol("lines"))?; // which ones are seen: get their texts ready
 w.scroll = rows.scroll;             // never beyond the end
-view.encode(&w.menu, w, w.focus, bytes)
+view.encode(&w.menu, w, w.focus, None, bytes)
 
 impl Items for Window {             // for a row what `Bindings` is for the view
     fn get(&self, source: u32, row: u32, name: u32) -> Option<Value<'_>> { ... }
 }
 ```
 
-- **The order is fixed**, and `view.rs` keeps it: values, length and scroll position,
-  layout, rows, focus, layout again, menus.
+- **The order is fixed**: values, length and scroll position, layout, rows, and
+  `encode` does the rest: focus, layout again, menus.
 - **A row is recognized by its name.** The element `line` of row 7 has the id
   `item_id(symbol("lines"), symbol("line"), 7)`. `Window::go_to` in
   [app.rs](../examples/paint/src/app.rs) finds the row that was pressed. What that row
   means is what the *last frame* showed there, which can be older than your data.
 - **Scrolling is yours**: `input::SCROLL` has the new position in pixels, the wheel
-  adds a few rows, and `Rows::reveal` brings a chosen row into sight.
+  adds a few rows, and `Rows::reveal` brings a chosen row into sight. An element with
+  `overflow: auto` that is no list is moved by `View::scroll`.
 - **Count the elements** at the height of a large screen. With rows of 32 pixels,
   2160 pixels show about 65 of them, and every element in a row counts each time.
   One or two in a row are safe; with more, make the rows higher or the list shorter
@@ -271,6 +320,14 @@ and `open`. Delete and Ctrl+A belong to `delete-selection` and `select-all` whil
 text is being written. A package whose view has menus needs the window protocol 1.3, see
 [the package](#11-the-package).
 
+A menu can open at a place instead of a title: `View::encode` takes it as `at`, after an
+`input::CONTEXT` event for example. The icon of an entry has the colour of the text when
+its name starts with `tint-`, and colours of its own otherwise.
+
+An image with `key-input` gets the keys that nothing else wants, as `input::KEY` events:
+see [the reference](ui-v1.md). With `key-input="all"` these include Enter, Page Up, Page
+Down and the function keys together with Shift, Ctrl and Alt.
+
 ## 4. Memory
 
 `osaiku_heap::Heap` as the global allocator gives you `Box`, `Vec` and `String`, on
@@ -282,7 +339,8 @@ is not enough.
 The stack of the window thread has 16 KiB unless the package says `stack_bytes`. A
 bound view and its layout do not fit there by value, so keep them in a `Box` or a
 static, and ask for 262144 when you put views together as paint does. A worker of a
-`TaskPool` always has 64 KiB. Large arrays belong on the heap:
+`TaskPool` has 64 KiB, or what its second number says: `TaskPool<1, MAX_STACK_BYTES>`
+has 1 MiB, the most there is. Large arrays belong on the heap:
 `vec![0; n].into_boxed_slice()`, since `Box::new([0; n])` may build them on the
 stack first.
 
@@ -290,9 +348,8 @@ stack first.
 
 `TaskPool<N>` in a static runs tasks on up to N threads of its own.
 `try_submit(&'static data, function)` starts one and **its end wakes the window**,
-whose `poll` then looks for the result. Nothing else that a thread does wakes the
-window. For progress, end the task and start the next one, or let the window poll
-while the work runs.
+whose `poll` then looks for the result. For progress, call `own::wake_window()`, end the
+task and start the next one, or let the window poll while the work runs.
 
 `try_submit` answers with an error while all threads are busy, and there may be
 fewer than N: on a computer with two processors it is one. The work is then still
@@ -301,7 +358,7 @@ window thread instead. `threads` in the package counts the window thread as well
 
 The hard part is who owns the data. The pattern that needs no locks: the document
 belongs to a worker, the window keeps only what a frame needs, and the value travels
-between them. Copy [worker.rs](../examples/paint/src/worker.rs), 93 lines:
+between them. That is [`osaiku_program::worker::Worker`](../program/src/worker.rs):
 
 ```rust
 engine: Worker<Engine>,                       // Worker::new(engine, Engine::work)
@@ -315,6 +372,13 @@ if self.engine.returned() { ... }             // in poll: once after each task
 
 What the person does meanwhile waits in `jobs` at the window. So events are never
 lost, and a slow computer shows fewer steps in between.
+
+**A thread that stays.** An engine that is ported with its own state, or that needs more
+stack than the window has, can live on an
+[`OwnThread`](../runtime/src/threads/own.rs): `start` it once with the size of its stack,
+`wake` it when there is work, and let it call `own::sleep()` when there is none and
+`own::wake_window()` when the window has something to look at. Between them goes whatever
+queue you like. The window never waits for its lock while the engine computes.
 
 **One large picture on several threads.** Inside a task, `for_each_chunk_mut` divides
 a slice among the free threads of a pool, of the same one too, and its own:
@@ -340,7 +404,7 @@ gives an `ImageSet` with the same picture at one or more sizes, straight ARGB,
 alpha in the top byte. Nothing is scaled when it is drawn. The largest size that
 fits into the element is shown in its middle, and when none fits, a plain square. A
 picture that is to fill its element therefore has to be made for it: ask
-[`View::room`](../examples/paint/src/view.rs) after the layout.
+[`View::room`](../program/src/view.rs) after the layout.
 
 **Icons** are made by `tools/icons.py` from SVG files into a Rust table:
 
@@ -356,11 +420,12 @@ A PNG can stand in for an SVG, or the other way round. For example, alongside
 `save.png` you can put `save@20.svg` for the 20-pixel version.
 
 **Pictures that change** belong to the window. Keep `images()` for the static
-icons and use `pictures()` for your own buffers. Copy
-[pictures.rs](../examples/paint/src/pictures.rs). Call `show(index, size, pixels)`
-when a worker brings a frame, and `crop` when the window gets smaller. The
-window lends the pixels to the scene for one frame. It can reuse the previous
-buffer when `show` gives it back.
+icons and use `pictures()` for your own buffers, which
+[`osaiku_program::pictures::Pictures`](../program/src/pictures.rs) keeps by their names.
+Call `show(index, size, pixels)` when a worker brings a frame, and `crop` or `fit` when
+the window has another size and the new frame is not there yet. The window lends the
+pixels to the scene for one frame. It can reuse the previous buffer when `show` gives it
+back.
 
 ```rust
 fn pictures(&self) -> Option<&dyn osaiku_ui::image::PictureSource> {
@@ -426,18 +491,20 @@ adds one, and `remove_font` takes it away. A test without a window keeps
 
 There are no paths. The program asks, the system opens Files, the person chooses,
 and the program gets a **scope**: a number that means the right to that one file as
-long as the window is open. Copy [files.rs](../examples/paint/src/files.rs), which
+long as the window is open. [`osaiku_program::files::Files`](../program/src/files.rs)
 does all of the following without blocking; the protocol under it is
 [the file picker](application-packages.md#protected-file-picker-a5).
 
 ```rust
-self.files.open();                       // or save(name, bytes), save_as(name, bytes)
+files: Files::new(64 << 20, "Drawing.png"),  // the largest file, a name without one
+
+self.files.open();                       // or save(scope, name, bytes), save_as(name, bytes)
 // in poll:
 match self.files.poll(now_ms) {
     Some(Done::Opened { name, bytes, scope }) => ...
     Some(Done::Saved { name, scope }) => ...
     Some(Done::Cancelled) => ...
-    Some(Done::Failed(trouble)) => ...
+    Some(Done::Failed(trouble, scope)) => ...
     None => {}                           // also use files.interval_us()
 }
 ```
@@ -448,9 +515,10 @@ What it takes care of, and what you must know to change it:
   Paint reads up to 64 MiB per file within a 256 MiB budget. It also checks
   whether the allocation succeeds before it reads the first block.
 - Nothing wakes the window after a choice, so it asks ten times a second.
-- A scope belongs to a window. Pass every `submitted` on.
-- The scope of a file that was opened or saved is yours to place. `adopt` makes it the
-  file of the document, which `save` replaces from then on; `release` gives it back.
+- A scope belongs to a window. Pass every `submitted` on to `window`.
+- The scope of a file that was opened or saved is yours to place. Keep it with its
+  document: `save` replaces that file and gives the scope back with its answer, also
+  with an error. `release` gives up one that is not needed any more.
   **Release an export**: if the document adopts the PNG that was exported from it, the
   next Ctrl+S writes the document over that picture.
 - A file on a USB stick can only be read. A scope that was opened for reading and
@@ -506,11 +574,10 @@ private_data::replace_with(1, b"settings", &bytes, private_data::exchange_patien
 An editor keeps a **safety copy**: two seconds after a change, also while the person
 goes on, and not only when they pause. After a normal save it is emptied. At the
 start the program looks for one, opens it and says so.
-[safety.rs](../examples/paint/src/safety.rs) keeps a value of up to 32 MiB in several
-files so that a power cut between two of them does no harm. Before writing,
-read the header to find the free slot. Only a missing or deliberately cleared
-header lets you start from scratch. Stop on other errors and keep both slots. `Window::protect` in
-[app.rs](../examples/paint/src/app.rs) decides when.
+[`osaiku_program::safety`](../program/src/safety.rs) keeps a value of up to 32 MiB in
+several files so that a power cut between two of them does no harm. Its `Keeper` goes
+into a `Worker` and does one of three tasks: look for a copy, keep one, forget it.
+`Window::protect` in [app.rs](../examples/paint/src/app.rs) decides when.
 
 ## 9. Languages
 
@@ -555,8 +622,8 @@ fn the_drawing_can_be_saved() {
 
 - **Look at the picture** after every change of the view. It is what a person would
   see, pixel by pixel.
-- `click`, `drag`, `wheel`, `key`, `command`, `type_text`, `choose` (from a menu),
-  `resize`, `dress` (palette) and `speak` (language) are what a person does. `text`,
+- `click`, `context` (the right button), `drag`, `wheel`, `key`, `command`, `type_text`,
+  `choose` (from a menu), `hold` (Shift, Ctrl, Alt), `resize`, `dress` (palette) and `speak` (language) are what a person does. `text`,
   `state`, `place`, `shown`, `entries` and `picture` are what they see.
 - In a list, `lines[3].line` is the element `line` of the fourth row:
   `desk.click("lines[3].line")`.
@@ -626,7 +693,7 @@ refuses the package instead of running it wrongly:
 | Id | For | Version |
 |---|---|---|
 | 1 | every program | 1.1 with `stack_bytes` |
-| 2 | every window | 1.0; 1.1 with `window_buffer::PrivateBytes`, 1.2 with `ui-ring`, 1.3 with menus, 1.4 with `drag-pointer` on a `ui-text-area` |
+| 2 | every window | 1.0; 1.1 with `window_buffer::PrivateBytes`, 1.2 with `ui-ring`, 1.3 with menus, 1.4 with `drag-pointer` on a `ui-text-area`, 1.5 with `context-menu`, `key-input="all"`, `src` on a button, `text-wrap: wrap` and the wheel sideways |
 | 3 | chosen files | 1.1 with `SIZE`, 1.3 with `END` |
 | 7 | private data | 1.1 with files above 4 KiB |
 | 10 | the internet | 1.0 |
