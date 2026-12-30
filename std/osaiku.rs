@@ -31,12 +31,19 @@ fn call(number: u64, args: [u64; 3]) -> i64 {
 /// Zeroed pages; null when the memory of the package is used up.
 pub fn map(bytes: usize) -> *mut u8 {
     let address = call(PROCESS_MAPPING, [1, 0, bytes.next_multiple_of(4096) as u64]);
-    if address <= 0 { core::ptr::null_mut() } else { address as *mut u8 }
+    if address <= 0 {
+        core::ptr::null_mut()
+    } else {
+        address as *mut u8
+    }
 }
 /// # Safety
 /// The whole of one `map`, which nothing uses any more.
 pub unsafe fn unmap(address: *mut u8, bytes: usize) {
-    call(PROCESS_MAPPING, [3, address as u64, bytes.next_multiple_of(4096) as u64]);
+    call(
+        PROCESS_MAPPING,
+        [3, address as u64, bytes.next_multiple_of(4096) as u64],
+    );
 }
 pub fn sleep_us(micros: u64) {
     sleep_with(micros, |number, arg| call(number, [arg, 0, 0]));
@@ -93,7 +100,8 @@ pub fn clock_ms() -> u64 {
 /// offset of the desktop, see `osaiku_runtime::wall_clock::zone`:
 /// `unsafe extern "C" { safe static osaiku_clock_shift_minutes: AtomicI64; }`
 #[unsafe(no_mangle)]
-static osaiku_clock_shift_minutes: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
+static osaiku_clock_shift_minutes: core::sync::atomic::AtomicI64 =
+    core::sync::atomic::AtomicI64::new(0);
 pub fn wall_micros() -> u64 {
     let shift = osaiku_clock_shift_minutes.load(core::sync::atomic::Ordering::Relaxed);
     (call(UTC_MICROS, [0; 3]).max(0) + shift * 60_000_000).max(0) as u64
@@ -119,7 +127,11 @@ pub(super) fn log_parts(mut bytes: &[u8], mut write: impl FnMut(&str)) {
                 // Retry a split character in the next piece. Skip genuinely
                 // invalid input, including a truncated final character.
                 let skip = error.error_len().unwrap_or_else(|| {
-                    if bytes.len() == piece.len() { piece.len() - good } else { 0 }
+                    if bytes.len() == piece.len() {
+                        piece.len() - good
+                    } else {
+                        0
+                    }
                 });
                 (core::str::from_utf8(&piece[..good]).unwrap(), skip)
             }
