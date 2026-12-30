@@ -578,11 +578,7 @@ impl State {
         Ok(())
     }
     fn admits(&self, new: &Entry) -> Result<(), isize> {
-        let same = |(e, _): &(Entry, Vec<u8>)| {
-            e.family().eq_ignore_ascii_case(new.family())
-                && e.style().eq_ignore_ascii_case(new.style())
-        };
-        if self.fonts.iter().any(same) {
+        if self.fonts.iter().any(|(e, _)| e.same_style(new)) {
             Err(SYSCALL_ERR_INVALID_TARGET)
         } else if self.fonts.len() == fonts::MAX_FONTS {
             Err(SYSCALL_ERR_LIMIT_EXCEEDED)

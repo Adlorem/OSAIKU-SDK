@@ -402,6 +402,10 @@ let file = fonts::load(entry)?;
 let font = osaiku_font::Font::parse(file.bytes()).ok_or(Damaged)?;
 ```
 
+- `refresh` returns true only after a complete new list has been read. If reading
+  fails or the list keeps changing, you can still use the previous list and try again.
+- Family and style lookup ignores case, including Polish letters. Allow
+  `fonts::MAX_TYPEFACE_BYTES` bytes of UTF-8 for a name with its variant.
 - `face` gives the closest file there is. When `entry.bold()` or `entry.italic()` is not
   what you asked for, make the letters thicker or slanted: `Look` in `osaiku-font` does.
 - In a document keep the name, never `entry.id`. A font can be gone the next time: draw
