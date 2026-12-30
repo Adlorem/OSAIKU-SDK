@@ -1,5 +1,7 @@
 //! Kernel-issued identity of the current application. This read-only record is
 //! descriptive: copying it to another process never transfers authority.
+//! [`permission`] has the bits for `permissions` in `package.toml`; a program finds
+//! those it was given in [`Context::permissions`].
 use crate::{abi::*, process::ProcessEndpoint};
 pub use osaiku_package::application::permission;
 pub const SYSCALL: u64 = 394;

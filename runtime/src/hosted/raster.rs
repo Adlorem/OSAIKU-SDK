@@ -15,6 +15,7 @@ struct Scratch {
     layout: Layout,
     layout_workspace: Workspace,
     metadata: Publication,
+    #[cfg_attr(target_os = "none", allow(dead_code))]
     band: [u8; MAX_TRANSFER],
     dirty: DirtyTracker,
     gpu_commands: [crate::gpu_painter::Command; crate::gpu_painter::COMMAND_CAPACITY],
@@ -121,7 +122,9 @@ impl HostedRaster {
         exchange: impl FnMut(&Request, &mut [u8], &mut Receipt) -> isize,
         checkpoint: impl FnMut() -> Result<(), isize>,
     ) -> Result<Handle, RasterError> {
-        self.publish_with_damage(offer, wire, images, None, false, true, exchange, checkpoint)
+        self.publish_with_damage(
+            offer, wire, images, None, None, false, true, exchange, checkpoint,
+        )
     }
 
     pub(super) fn publish_with_damage(
@@ -129,6 +132,7 @@ impl HostedRaster {
         offer: FrameOffer,
         wire: &[u8],
         images: &'static [osaiku_ui::image::ImageSet],
+        pictures: Option<&dyn osaiku_ui::image::PictureSource>,
         _damage: Option<Rect>,
         prefer_shared: bool,
         defer_video: bool,
@@ -170,7 +174,8 @@ impl HostedRaster {
         .map_err(RasterError::View)?
         .with_theme(theme)
         .with_accent(accent)
-        .with_images(images);
+        .with_images(images)
+        .with_pictures(pictures);
         if let Some(handle) = super::gpu::publish(
             &scene,
             offer,

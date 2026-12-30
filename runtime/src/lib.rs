@@ -2,8 +2,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 //! Initial native runtime boundary, with no OS-source or allocator dependency.
-//! Safe native operations exist only on the freestanding x86_64 target. Host
-//! builds expose contracts for tooling/tests; they must not invoke raw traps.
+//! Safe native operations exist only on the freestanding x86_64 target. In a
+//! build for the developer's computer, `host` answers what a window needs.
 pub mod abi;
 pub mod accounts;
 pub mod agent;
@@ -71,6 +71,10 @@ pub mod window;
 pub mod window_buffer;
 pub mod window_status;
 
+#[cfg(not(any(target_os = "none", target_os = "uefi")))]
+pub mod host;
+#[cfg(not(any(target_os = "none", target_os = "uefi")))]
+pub use host::{log_write, monotonic_ms};
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 mod native;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]

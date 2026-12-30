@@ -1,9 +1,11 @@
 # Experimental UI format (wire major 11)
 
-Implemented compiler/runtime foundation; not a released native application
-runtime. `osaiku-ui` 0.1.0 has no OS-source or third-party dependency. Runtime
-is no_std without an allocator. Feature `compiler` enables the alloc-based
-bounded parser for build scripts and future user-space report hosts.
+This is the reference of the view format: elements, properties, states and events.
+To write a program, begin with [Writing an application](writing-applications.md).
+
+`osaiku-ui` 0.1.0 has no OS-source or third-party dependency. The runtime part is
+`no_std` without an allocator. Feature `compiler` adds the parser for build scripts,
+which needs `alloc`.
 
 ## Authoring
 
@@ -73,10 +75,15 @@ overflowing area leaves the pixels untouched.
 - `color_field` shows saturation, brightness and hue. Pass `Hsv` to `render`.
   Keep the `Part` returned by `hit` until release. Use
   `value(size, position, part, hsv)` to preserve hue through grey and black.
+  The gap between its two parts is clear, so its image must not have a name that
+  starts with `picture-`.
 - `curve_editor` shows the application's tone curve, control points and an
   optional histogram. `Colors` sets the palette. `hit(size, position, points)`
   finds the nearest point within reach. `value(size, position)` returns the
   input and output in 0..=255, measured from the bottom left.
+
+Their element needs `text-size-adjust: none`. Otherwise it grows with the person's
+text size while the picture does not, and a press hits another value.
 
 Use [`ui-tooltip`](tooltips.md) for help icons with delayed hover explanations
 and keyboard access. Hosted applications opt in with `tooltips() -> true`.
@@ -249,7 +256,7 @@ and copy `Composed::scroll_x` into `Node::scroll_x` so the horizontal scrollbar
 can track the viewport. Use `horizontal_scroll_event_position` to recognize its
 `VALUE` events. The vertical scrollbar reports positions from 0 to 10000.
 Lay the document out with `Layout::compute_into` in `render_for_viewport` to
-know the text box. Notepad (`apps/notepad`) is the reference application.
+know the text box.
 
 ## Menu bar and command keys
 
@@ -414,15 +421,20 @@ caller-owned document. Paint and publish that document normally. This is lazy
 data retrieval controlled by the application, not an implicit kernel callback.
 An asynchronous provider should retain the previous frame until data arrives.
 
+In a window with menus the menus come last, and the focus after `realize`, because the
+rows have their IDs only then. [view.rs](../examples/paint/src/view.rs) of the paint
+example has the whole order in one place and is made to be copied.
+
 The compiler stores one row prototype; realization expands only visible rows
 and overscan, and hidden lists make no data requests. Scrollbar size reflects
 the entire logical data set. Shared input supports track clicks, thumb dragging
-and PageUp/PageDown. Native wheel routing remains a separate input feature.
+and PageUp/PageDown. The mouse wheel presses `wheel-up` and `wheel-down`, see
+[Menu bar and command keys](#menu-bar-and-command-keys).
 The prototype has one root; `<template>` receives a generated ID. Its other
 elements need explicit IDs. Nested virtual lists and per-item series bindings
 are refused. Text, percentages and boolean state can be bound per item.
 
-At most 16 lists share a document's existing 128-node/8-KiB text budget. The
+At most 16 lists share a document's existing 256-node/8-KiB text budget. The
 configuration table adds 256 bytes rather than enlarging every node. Row height
 is 1–4096 px, overscan 0–8 rows, and total scroll extent at most 1,048,576 px.
 Set every list's total and scroll before querying ranges. Visible rows across
@@ -460,7 +472,7 @@ Implemented properties: `display: block|flex`, `flex-direction: row|column`,
 Dimensions: 0–4096; padding/gap: 0–256; font size: 12, 14, 16, 18, 20, 22, 24,
 28 or 32 px, or a name (see Text sizes below). Dimensions include padding and border (SDK
 border-box default). Zero is not auto. Text is one line, clipped;
-shaping/wrapping is pending.
+use several elements or `ui-text-area` for more.
 
 ### Text
 
@@ -562,7 +574,9 @@ scroll-track presses using the same layout. `input::Pointer` additionally retain
 thumb capture through press/move/release/cancel. It preserves the grab offset,
 clamps motion outside the track, and follows repaint revisions of the same
 window. Changed track geometry or owner/window/incarnation cancels capture.
-Native wheel reports are not implemented. A scroll bar looks the same in every
+A scrolling element does not move by itself. The program takes the new position
+from an `input::SCROLL` event and writes it to `scroll_y` of the bound node before
+the next layout. A scroll bar looks the same in every
 list and text area and in the desktop's start menu: only its handle is drawn,
 four pixels wide and fully rounded in the middle of the track, in the
 translucent `Theme::handle` colour of the active theme. The track itself takes
@@ -684,9 +698,11 @@ same element and action in the same window incarnation. Dragging six pixels, can
 the gesture or leaving the image discards the pending click. An icon without
 an action remains decorative.
 
-Images are never decoded or scaled at runtime. A build tool rasterizes each
-source, preferably SVG (each size drawn from the vector by resvg), else PNG
-(Lanczos on premultiplied alpha), at a fixed set of sizes into
+Painting never decodes or scales an image. For icons, `tools/icons.py` rasterizes
+each source, preferably SVG (each size drawn from the vector by resvg), else PNG
+(Lanczos on premultiplied alpha), at a fixed set of sizes. A program can also put
+pixels of its own there and change them between two frames, see
+[Pictures](writing-applications.md#6-pictures). Both have the form
 `image::ImageSet { name, images }`, each `image::Image` straight ARGB with alpha
 in the top byte. The host passes its sets with `Scene::with_images`; painting
 picks the largest size that fits the icon's content box, centred. An unknown
@@ -696,8 +712,7 @@ ready yet.
 `Painter::image(at, image, clip)` receives exactly the image's size; its
 default emits one `fill_alpha` per run of equal pixels, rows alike together, skipping
 transparent ones, and a recipe planner may keep the image as one primitive and
-compose its pixels later with the same result. OSAIKU's shell icons are
-generated by `tools/icons/generate-icons.py` from `abi/ui/icons`.
+compose its pixels later with the same result.
 
 A text binding can also provide `mask8:` followed by exactly 16 hexadecimal
 digits for a bounded monochrome thumbnail. Bit `y * 8 + x` selects the cell at
@@ -718,7 +733,7 @@ its alpha counts, drawn in the icon's CSS `color` through
 `Painter::tinted_image` (default `image::tinted_runs`, one `fill_alpha` per
 run of equal alpha). One table then follows every theme and accent, and the
 application colours each icon with a rule such as
-`.badge-icon { color: theme(accent); }`. `generate-icons.py` keeps only
+`.badge-icon { color: theme(accent); }`. `tools/icons.py` keeps only
 the coverage of such sources.
 
 A set whose name starts with `picture-` (`image::PICTURE_PREFIX`) is a picture,
@@ -784,12 +799,12 @@ Major 10 appends one u8 flag to each decoration (`outline_none`, a 13-byte
 record); values other than 0 and 1 are refused. Major 11 appends one u8
 background image (`background_image`, a 14-byte record): zero is none, `n` is
 `appearance::BACKGROUNDS[n - 1]`; larger values are refused.
-Zero selects the literal color; IDs 1 through 14 select the bounded SDK palette.
+Zero selects the literal color; the IDs from 1 to `theme::TOKEN_COUNT` select the bounded SDK palette.
 Unknown IDs are rejected before layout/paint.
 No native struct layout, Rust enum ABI,
 padding, process pointer or callback. Unknown versions/kinds/roles, trailing
 bytes, invalid parents, duplicate IDs, bad ranges/styles are refused.
-Limits: wire 64 KiB, nodes 128, text 8 KiB, leaf text 256 bytes, points 120;
+Limits: wire 64 KiB, nodes 256, depth 24, text 8 KiB, leaf text 256 bytes, points 120;
 source markup 32 KiB, styles 16 KiB, rules 96, declarations/rule 16.
 
 `decode`/`bind` are convenience APIs with Document-sized stack temporaries.
@@ -815,9 +830,10 @@ authority token. The host assigns the revision to an exact published recipe,
 not merely to the application's data counter. `wire_hash` hashes the exact
 encoded bytes; validate a private copy before admission.
 
-This crate does not yet implement native syscalls, window lifecycle, snapshot permission,
-or accepted/presented receipts. Semantics expose full text and clipped bounds;
-the future observation adapter must enforce privacy/occlusion before disclosure.
+This crate has no system calls and no window: [`osaiku-runtime`](native-runtime.md)
+has them, and `osaiku-testkit` runs a window on the developer's computer. Semantics
+expose full text and clipped bounds; whoever passes them on has to respect what is
+private or covered.
 
 ## Build and compatibility
 
@@ -829,11 +845,9 @@ cargo run -p osaiku-ui-hello
 cargo run -p osaiku-ui --features compiler --bin osaiku-ui-compile -- view.ui.html view.ui.css view.ui.bin
 ```
 
-In OSAIKU add `--manifest-path sdk/Cargo.toml`. The hello host program requires
-no OS source. It is an early dependency check, **not a bootable external app**;
-public window lifecycle is still pending. The separate
-[native runtime foundation](native-runtime.md) supplies the initial syscall
-subset, target/linker and an independently linked non-windowed ELF example.
+In OSAIKU add `--manifest-path sdk/Cargo.toml`. The hello program runs on the
+developer's computer and only shows that the crate depends on nothing else. A
+program for the system is [window-hello](../examples/window-hello).
 
 OSAIKU pins this repository as a Git submodule. Initialize with
 `git submodule update --init sdk` and use that same checkout for development.
@@ -843,8 +857,10 @@ application integration and record paired OS/SDK revisions.
 
 
 The native event record is `input::Event` (56 bytes): presented identity,
-element, kind, signed value, action. Kinds are ACTIVATE, FOCUS, SCROLL,
-TEXT, ERASE and VALUE; SCROLL carries an absolute clamped vertical offset
+element, kind, signed value, action. The constants of
+[input.rs](../ui/src/input.rs) are all kinds, each with a comment on what it carries:
+ACTIVATE, FOCUS, SCROLL, TEXT, ERASE and VALUE for ordinary controls, others for text
+areas, images, keys and menus. SCROLL carries an absolute clamped vertical offset
 (0..1048576), not wheel units. VALUE carries 0..10000 basis points and the
 slider's action; consecutive SCROLL or VALUE events for one element coalesce. Queue capacity is 16 with explicit overflow refusal. Delivery validates
 the presented identity and ancestor states again. Host adapters authenticate

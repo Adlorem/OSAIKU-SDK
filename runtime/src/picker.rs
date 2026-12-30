@@ -1,13 +1,27 @@
 //! Human-selected file scopes. OPEN asks for a chooser; it grants no file.
 //! Read/replace use only the opaque returned token, never paths or object IDs.
+//!
+//! `files.rs` of the paint example is a client to copy. In short: OPEN or CREATE
+//! with a new sequence answers BUSY and a token. Poll STATUS with it, about ten
+//! times a second, for nothing wakes the window after the choice: BUSY while the
+//! person chooses, STALE after a cancel, OK when the token is a scope. NAME, SIZE
+//! and READ, or REPLACE and the staged operations, then work on that one file until
+//! CANCEL or the end of the window. Any thread may call.
+//!
+//! [`Reply::status`] has the numbers of [`packages::status`](crate::packages::status)
+//! and [`NO_SPACE`]. DENIED means no permission, or a file that can only be read;
+//! STALE that the file is another one now. A request that got BUSY can be sent again
+//! as it is, also a part of a staged replacement.
 pub const SYSCALL: u64 = 398;
 pub const OPEN: u64 = 1;
 pub const STATUS: u64 = 2;
 pub const CANCEL: u64 = 3;
 pub const READ: u64 = 4;
 pub const REPLACE: u64 = 5;
-/// Ask for a new file in a human-selected directory. The payload is one file
-/// name, never a path. Confirmation grants only create-if-absent for that name.
+/// Ask for a place to save. The payload is a proposed file name, never a path;
+/// the person chooses the folder and may choose another name, also that of an
+/// existing file after a question whether to replace it. The scope only writes.
+/// After the first save it is an ordinary scope for writing to that file.
 pub const CREATE: u64 = 6;
 /// Retired model chooser operation; always refused.
 pub const OPEN_MODEL: u64 = 7;
@@ -54,6 +68,7 @@ pub fn picture(name: &[u8]) -> bool {
     let ending = name.rsplit(|b| *b == b'.').next().unwrap_or(&[]);
     ending.len() < name.len() && ENDINGS.iter().any(|e| ending.eq_ignore_ascii_case(e))
 }
+/// The most bytes in one request or reply.
 pub const CAPACITY: usize = 4096;
 /// The parts go straight to the volume, so only its free space matters to the
 /// host. A writer that has to hold its file sets a lower limit of its own.
@@ -306,7 +321,12 @@ pub fn exchange_into(r: &Request, out: &mut Reply) -> Result<(), isize> {
         code
     })
 }
-#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[cfg(not(any(target_os = "none", target_os = "uefi")))]
+pub fn exchange_into(r: &Request, out: &mut Reply) -> Result<(), isize> {
+    let system = crate::host::system()?;
+    exchange_into_with(r, out, |r, out| system.picker(r, out))
+}
+#[cfg(not(target_os = "uefi"))]
 pub fn exchange(r: &Request) -> Result<Reply, isize> {
     let mut out = Reply::EMPTY;
     exchange_into(r, &mut out)?;

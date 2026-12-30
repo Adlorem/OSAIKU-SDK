@@ -1,5 +1,16 @@
 //! Atomic private files. The kernel resolves the caller's live package
 //! lease; no publisher, path, Context or capability supplied here grants access.
+//!
+//! Up to [`MAX_FILES`] files of [`MAX_FILE_BYTES`], together as many bytes as
+//! `private_data_bytes` of the package says. `safety.rs` of the paint example shows
+//! both directions: [`replace_with`] writes a whole file, READ takes it in blocks.
+//!
+//! - READ of a file that is not there answers UNAVAILABLE, and OK with length 0 at
+//!   or behind the end of a file.
+//! - BUSY means that the store is in use, and for good that the limit is reached.
+//! - A file cannot be deleted. An empty one takes no room, only its name.
+//! - Only one call of a program may be under way at a time, from any one thread.
+//!   They wait for the disk, so make them from a worker.
 pub const SYSCALL: u64 = 396;
 pub const VERSION: u64 = 1;
 pub const CAPACITY: usize = 4096;
@@ -213,10 +224,18 @@ pub fn exchange_patiently_with(
 }
 /// `exchange` that waits for its turn. A file of many blocks needs this: the
 /// storage may be busy at any of them. Blocks only the calling thread.
-#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[cfg(not(target_os = "uefi"))]
 pub fn exchange_patiently(request: &Request) -> Result<Reply, isize> {
-    exchange_patiently_with(request, exchange, |us| {
-        crate::desktop::thread_sleep(us);
+    exchange_patiently_with(request, exchange, |_us| {
+        #[cfg(target_os = "none")]
+        crate::desktop::thread_sleep(_us);
+    })
+}
+#[cfg(not(any(target_os = "none", target_os = "uefi")))]
+pub fn exchange(request: &Request) -> Result<Reply, isize> {
+    let system = crate::host::system()?;
+    exchange_with(request, |request, reply| {
+        system.private_data(request, reply)
     })
 }
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]

@@ -11,6 +11,8 @@ use native::*;
 pub struct TaskPool<const N: usize> {
     #[cfg(all(target_os = "none", target_arch = "x86_64"))]
     lanes: [Lane; N],
+    #[cfg(not(any(target_os = "none", target_os = "uefi")))]
+    running: core::sync::atomic::AtomicUsize,
 }
 impl<const N: usize> TaskPool<N> {
     pub const fn new() -> Self {
@@ -18,13 +20,18 @@ impl<const N: usize> TaskPool<N> {
         Self {
             #[cfg(all(target_os = "none", target_arch = "x86_64"))]
             lanes: [const { Lane::NEW }; N],
+            #[cfg(not(any(target_os = "none", target_os = "uefi")))]
+            running: core::sync::atomic::AtomicUsize::new(0),
         }
     }
 
     /// Enqueue an independent operation and wake the window host on completion.
     /// Publish results in application-owned synchronized storage before returning.
     /// BUSY leaves the work with the caller. Never run a rejected task inline
-    /// on the window thread. Workers have a 64 KiB stack and no foreign CRT.
+    /// on the window thread: ask again a little later. Fewer than N tasks run at
+    /// once on a computer with few processors, one with two of them. The end of a
+    /// task is all that wakes the window. Workers have a 64 KiB stack and no
+    /// foreign CRT.
     #[cfg(all(target_os = "none", target_arch = "x86_64"))]
     pub fn try_submit<T: Sync>(&'static self, data: &'static T, run: fn(&T)) -> Result<(), isize> {
         unsafe fn invoke<T>(job: Job) -> bool {
@@ -41,6 +48,45 @@ impl<const N: usize> TaskPool<N> {
             end: 0,
         };
         self.post(job, online().max(2) - 1)
+    }
+    /// The same on the developer's computer: a thread for each task, N at a time.
+    /// An optimized build gives it as much stack as a worker has in the system.
+    #[cfg(not(any(target_os = "none", target_os = "uefi")))]
+    pub fn try_submit<T: Sync>(&'static self, data: &'static T, run: fn(&T)) -> Result<(), isize> {
+        extern crate std;
+        use core::sync::atomic::Ordering::*;
+        let admitted = |n| (n < N).then_some(n + 1);
+        self.running
+            .fetch_update(Acquire, Relaxed, admitted)
+            .map_err(|_| SYSCALL_ERR_BUSY)?;
+        struct Lane(&'static core::sync::atomic::AtomicUsize);
+        impl Drop for Lane {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Release);
+            }
+        }
+        // Dropped in this order: the lane is free before the window hears of it.
+        let held = (Lane(&self.running), crate::host::Task::begin());
+        let stack = if cfg!(debug_assertions) {
+            // Unoptimized code needs many times as much.
+            4 << 20
+        } else if cfg!(windows) {
+            // The standard library keeps 20 KiB back to report an overflow.
+            (64 + 20) << 10
+        } else {
+            64 << 10
+        };
+        let budget = crate::host::memory::current();
+        let started = crate::host::memory::unmetered(|| {
+            std::thread::Builder::new()
+                .stack_size(stack)
+                .spawn(move || {
+                    let _held = held;
+                    let _scope = budget.as_ref().map(|m| m.enter());
+                    run(data);
+                })
+        });
+        started.map(|_| ()).map_err(|_| SYSCALL_ERR_LIMIT_EXCEEDED)
     }
 
     /// Partition a mutable slice by groups of unit elements (e.g. scanlines).
@@ -96,6 +142,11 @@ impl<const N: usize> TaskPool<N> {
         return self.split(count, grain, &f);
         #[cfg(not(all(target_os = "none", target_arch = "x86_64")))]
         {
+            // One part after the other, but refused where the system refuses it.
+            #[cfg(not(any(target_os = "none", target_os = "uefi")))]
+            if crate::host::is_window() {
+                return Err(SYSCALL_ERR_INVALID_STATE);
+            }
             f(0..count);
             Ok(())
         }

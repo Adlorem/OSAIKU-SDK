@@ -43,3 +43,23 @@ pub fn exchange_bulk(request: &Message, buffer: &mut [u8]) -> Result<Message, i6
     }
     Message::decode_with_bulk(&bytes, buffer.len())
 }
+
+#[cfg(not(any(target_os = "none", target_os = "uefi")))]
+pub fn exchange(request: &Message) -> Result<Message, i64> {
+    host_exchange(request, None)
+}
+#[cfg(not(any(target_os = "none", target_os = "uefi")))]
+pub fn exchange_bulk(request: &Message, buffer: &mut [u8]) -> Result<Message, i64> {
+    if buffer.is_empty() || buffer.len() > BULK {
+        return Err(error::INVALID);
+    }
+    host_exchange(request, Some(buffer))
+}
+#[cfg(not(any(target_os = "none", target_os = "uefi")))]
+fn host_exchange(request: &Message, bulk: Option<&mut [u8]>) -> Result<Message, i64> {
+    let capacity = bulk.as_ref().map_or(0, |b| b.len());
+    Message::decode_with_bulk(&request.encode(), capacity)?;
+    let system = crate::host::system().map_err(|_| error::UNSUPPORTED)?;
+    let answer = crate::host::memory::unmetered(|| system.network(request, bulk))?;
+    Message::decode_with_bulk(&answer.encode(), capacity)
+}

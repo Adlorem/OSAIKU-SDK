@@ -10,6 +10,9 @@ native = []
 [dependencies]
 osaiku-runtime = { path = "../../runtime" }
 
+[build-dependencies]
+osaiku-build = { path = "../../build" }
+
 [[bin]]
 name = "osaiku-native-hello"
 path = "src/main.rs"

@@ -13,7 +13,7 @@ osaiku-runtime = { path = "../../runtime" }
 osaiku-ui = { path = "../../ui", default-features = false }
 
 [build-dependencies]
-osaiku-ui = { path = "../../ui", features = ["compiler"] }
+osaiku-build = { path = "../../build" }
 
 [[bin]]
 name = "osaiku-window-hello"

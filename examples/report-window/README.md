@@ -13,19 +13,14 @@ another. Both modes use the same compiled report and contract. Region IDs must
 not collide with report IDs. The source and host scopes remain process-owned;
 the example is not an assistant service and does not impersonate assistantd.
 
-Build from the SDK root with the pinned toolchain and its `rust-lld` linker:
+Build from the SDK root with the pinned toolchain:
 
 ```console
 cargo build --offline --release -p osaiku-report-window --features native --target targets/x86_64-osaiku-user.json -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem -Z json-target-spec
 ```
 
-Set `CARGO_TARGET_X86_64_OSAIKU_USER_LINKER` to the toolchain's `rust-lld` if it
-is not already configured. The only dependencies are public SDK crates.
-The experimental deployment convention matches `window-hello`: the runtime
-reads its identity from the OS-admitted System Update image slot in a separate demo ESP. The example
-does not register a new application or grant update privileges. Do not overwrite
-a production update image to deploy it. A permanent report launcher and the
-assistant's region/window integration are still OS work.
+The only dependencies are public SDK crates. The example has no `package.toml`; write
+one like that of [window-hello](../window-hello/package.toml) to install it.
 
 The report workspace is static process-image memory to avoid placing Documents
 on a native thread stack. Session metadata remains small and goes through the

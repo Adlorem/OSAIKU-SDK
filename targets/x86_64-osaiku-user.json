@@ -5,6 +5,7 @@
   "disable-redzone": true,
   "dynamic-linking": false,
   "executables": true,
+  "linker": "rust-lld",
   "linker-flavor": "ld.lld",
   "llvm-target": "x86_64-unknown-none",
   "max-atomic-width": 64,

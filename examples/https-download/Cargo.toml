@@ -8,14 +8,14 @@ license.workspace = true
 native = []
 
 [dependencies]
+osaiku-heap = { path = "../../heap" }
 osaiku-https = { path = "../../https" }
 osaiku-runtime = { path = "../../runtime" }
 osaiku-ui = { path = "../../ui", default-features = false }
-linked_list_allocator = { version = "=0.10.5", default-features = false }
 sha2 = { version = "=0.10.9", default-features = false }
 
 [build-dependencies]
-osaiku-ui = { path = "../../ui", features = ["compiler"] }
+osaiku-build = { path = "../../build" }
 
 [[bin]]
 name = "osaiku-https-download"

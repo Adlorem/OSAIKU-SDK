@@ -26,6 +26,7 @@ enum Offer<'a> {
     Geometry(GeometryOffer),
     Frame(FrameOffer),
     Delta(&'a DeltaOffer),
+    #[cfg_attr(target_os = "none", allow(dead_code))]
     Stream(FrameOffer, Handle),
 }
 
@@ -191,6 +192,7 @@ impl<'a, 'doc, L: AsRef<Layout>> SurfacePublisher<'a, 'doc, L> {
         Ok(producer)
     }
     /// The native path renders every transfer band once, including Busy retries.
+    #[cfg_attr(target_os = "none", allow(dead_code))]
     pub(crate) fn tracked(
         scene: &'a Scene<'doc, L>,
         frame: FrameOffer,

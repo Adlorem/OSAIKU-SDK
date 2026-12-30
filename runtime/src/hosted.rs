@@ -2,6 +2,7 @@
 //! existing OSAIKU shell. The host authenticates its sender before using these
 //! operations. No shell authority, memory mapping or syscall is granted here.
 use crate::{compat::*, lifecycle::*, window::*};
+pub mod attention;
 mod gpu;
 mod raster;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
@@ -23,10 +24,40 @@ mod native;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub use native::{run, run_with_surfaces};
 
+/// What the runtime keeps for a window, together with the application.
+#[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
+struct State<A> {
+    window: WindowSession,
+    app: A,
+    language: u64,
+    current: osaiku_ui::Identity,
+    previous: osaiku_ui::Identity,
+    dirty: bool,
+    model_changed: bool,
+    visible: bool,
+    next_observation: u64,
+    attention: attention::Attention,
+    tooltip_geometry: u64,
+}
+const PAGE: usize = crate::session::PROCESS_SESSION_MEMORY_PAGE_SIZE as usize;
+/// The largest [`WindowApplication`]: the rest of its page belongs to the runtime.
+/// Keep more than this in a `Box` or in a static.
+pub const STATE_BYTES: usize = PAGE - core::mem::size_of::<State<()>>();
+/// Whether an application is small enough for `run`, which refuses to compile
+/// a larger one.
+pub const fn fits<A>() -> bool {
+    core::mem::size_of::<State<A>>() <= PAGE
+}
+
 /// A single-window application in an image admitted by the OS deployment policy.
-/// State must fit one session page with host metadata. View scratch belongs in
-/// bounded process-image storage, never a Document-sized stack temporary.
+/// Its value may have [`STATE_BYTES`]. View scratch belongs in bounded
+/// process-image storage, never a Document-sized stack temporary.
+///
+/// One process has one window. The runtime calls every method on the thread of
+/// that window, one after another, so none of them may wait for long.
 pub trait WindowApplication: Sized {
+    /// The state of a window that opens. Keep it in this value: a static may have
+    /// been used before.
     fn new() -> Self;
     /// Kernel-issued package/release/process identity, separate from each
     /// window identity delivered by `submitted`. The record grants no rights.
@@ -34,10 +65,14 @@ pub trait WindowApplication: Sized {
         Self::new()
     }
     /// Poll bounded application-owned work, returning whether its view changed.
+    /// Called every time before the window sleeps: after events, frames and the end
+    /// of a [`TaskPool`](crate::threads::TaskPool) task, and when the time of
+    /// `poll_interval_us` is over.
     fn poll(&mut self) -> bool {
         false
     }
-    /// Relative receive interval while work is active; None sleeps until IPC.
+    /// Relative receive interval while work is active; None sleeps until IPC. More
+    /// than 200 ms count as 200 ms.
     fn poll_interval_us(&self) -> Option<u64> {
         None
     }
@@ -54,7 +89,9 @@ pub trait WindowApplication: Sized {
     fn window_state(&mut self, _state: crate::surface::WindowState) -> bool {
         false
     }
-    /// One best-effort cancellation turn before host-authorized retirement.
+    /// One best-effort cancellation turn before host-authorized retirement. It is
+    /// not certain to come: when the person closes the last window, the process
+    /// ends. Keep unsaved work before that, a moment after each change.
     fn closing(&mut self) {}
     /// Optional asynchronous service traffic. The app must authenticate the
     /// kernel-supplied endpoint and correlate the entire response. Returning
@@ -144,13 +181,18 @@ pub trait WindowApplication: Sized {
     ) -> Option<usize> {
         None
     }
-    /// True only when all app-owned work/data permits shutdown preparation.
+    /// True only when all app-owned work/data permits shutdown preparation; false
+    /// calls the shutdown off. At present the system asks its own services and no
+    /// installed application.
     fn prepare_shutdown(&mut self) -> bool;
-    /// Images the view names with `ui-icon src` or `background-image:
-    /// image(N)`, read while the frame that follows `render` is drawn. Their
-    /// pixels must not change until that drawing is finished.
+    /// Built-in images with permanent storage. Use `pictures` for pixels
+    /// that can change between frames.
     fn images(&self) -> &'static [osaiku_ui::image::ImageSet] {
         &[]
+    }
+    /// Pictures for this frame, borrowed from the window while it is drawn.
+    fn pictures(&self) -> Option<&dyn osaiku_ui::image::PictureSource> {
+        None
     }
 }
 
