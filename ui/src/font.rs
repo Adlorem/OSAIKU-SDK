@@ -168,6 +168,60 @@ pub fn ui_font_text_width(text: &str, size: u16) -> u32 {
     (total + 32) >> 6
 }
 
+/// The lines of a text at most `width` wide: broken at spaces and at `\n`, a word
+/// wider than that inside it. Measurement and painting go through the same ones.
+#[derive(Clone)]
+pub struct Lines<'a> {
+    rest: &'a str,
+    size: u16,
+    width: u32,
+}
+impl<'a> Lines<'a> {
+    pub fn new(text: &'a str, size: u16, width: u32) -> Self {
+        Self {
+            rest: text,
+            size,
+            width,
+        }
+    }
+}
+
+impl<'a> Iterator for Lines<'a> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.rest = self.rest.trim_start();
+        if self.rest.is_empty() {
+            return None;
+        }
+        let mut end = self.rest.len();
+        let mut space = 0;
+        let mut advance = 0u32;
+        for (i, c) in self.rest.char_indices() {
+            if c == '\n' {
+                end = i;
+                break;
+            }
+            if c.is_whitespace() {
+                space = i;
+            }
+            advance += ui_text_glyph(c, self.size).map_or(0, |g| g.advance());
+            if (advance + 32) / 64 > self.width {
+                end = if space > 0 {
+                    space
+                } else if i > 0 {
+                    i
+                } else {
+                    c.len_utf8()
+                };
+                break;
+            }
+        }
+        let (line, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        Some(line.trim_end())
+    }
+}
+
 /// Where to end `text` so that it is at most `width` wide, by the measure of
 /// [`ui_font_text_width`]: behind the last character that still fits. Reads
 /// each character once and nothing behind the first one that does not fit.

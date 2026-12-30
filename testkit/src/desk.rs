@@ -335,14 +335,38 @@ impl<A: WindowApplication> Desk<A> {
         let (x, y) = middle(self.scene().layout().nodes[found].clip, words);
         self.click_at(x, y);
     }
-    /// Turn the mouse wheel by one step, away from the person or towards them.
+    /// Press the secondary button there. False when nothing in the window takes it,
+    /// not even an open menu, which it closes.
+    pub fn context_at(&mut self, x: i32, y: i32) -> bool {
+        self.move_to(x, y);
+        let event = input::secondary_event(&self.view, &self.scene(), self.identity, x, y);
+        let taken = event.is_some();
+        if let Some(event) = event {
+            self.deliver(event.with_modifiers(&self.view, self.modifiers));
+        }
+        self.settle();
+        taken
+    }
+    /// Press it in the middle of an element.
+    pub fn context(&mut self, id: &str) -> bool {
+        let (x, y) = self.middle(id);
+        self.context_at(x, y)
+    }
+    /// Turn the mouse wheel by one step, away from the person or towards them, with
+    /// the keys that [`Self::hold`] holds.
     pub fn wheel(&mut self, up: bool) {
         let phase = if up {
             PointerPhase::WheelUp
         } else {
             PointerPhase::WheelDown
         };
-        let event = input::wheel_event(&self.view, &self.scene(), self.identity, phase);
+        let event = input::wheel_event(
+            &self.view,
+            &self.scene(),
+            self.identity,
+            phase,
+            self.modifiers,
+        );
         if let Some(event) = event {
             self.deliver(event);
         }

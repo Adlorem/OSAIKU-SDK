@@ -261,8 +261,10 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
             n.style.overflow = 2;
             n.narrow.overflow = 2;
         }
-        // `ui-icon src` names a host image; the name is the icon's text.
+        // `ui-icon src` names a host image; the name is the icon's text. A button
+        // keeps its words beside it.
         let mut src: Option<String> = None;
+        let mut icon_only = false;
         if kind == Kind::Template {
             if n.parent == NONE || view.nodes[n.parent as usize].kind != Kind::VirtualList {
                 return Err(p.error("template must be a direct child of ui-virtual-list"));
@@ -286,7 +288,13 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
             p.ws();
             let value = if matches!(
                 attr,
-                "hidden" | "disabled" | "track-pointer" | "drag-pointer" | "key-input"
+                "hidden"
+                    | "disabled"
+                    | "track-pointer"
+                    | "drag-pointer"
+                    | "key-input"
+                    | "context-menu"
+                    | "icon-only"
             ) && !p.rest().starts_with('=')
             {
                 String::new()
@@ -300,8 +308,17 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
                 "drag-pointer" if matches!(kind, Kind::Icon | Kind::TextArea) => {
                     n.state |= state::DRAG_POINTER
                 }
-                "key-input" if kind == Kind::Icon => n.state |= state::KEY_INPUT,
-                "src" if kind == Kind::Icon => {
+                "key-input" if kind == Kind::Icon => {
+                    n.state |= state::KEY_INPUT;
+                    match value.as_str() {
+                        "" | "key-input" => {}
+                        "all" => n.wants |= wants::HELD_KEYS,
+                        _ => return Err(p.error("key-input accepts only all")),
+                    }
+                }
+                "context-menu" => n.wants |= wants::CONTEXT,
+                "icon-only" if kind == Kind::Button => icon_only = true,
+                "src" if matches!(kind, Kind::Icon | Kind::Button) => {
                     if value.is_empty()
                         || value.len() > 64
                         || !value
@@ -386,6 +403,17 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
         }
         if n.state & state::KEY_INPUT != 0 && (src.is_none() || n.action == 0) {
             return Err(p.error("key-input requires an image with src and action"));
+        }
+        if n.wants & wants::CONTEXT != 0
+            && (n.action == 0 || matches!(kind, Kind::Popup | Kind::MenuItem | Kind::Tooltip))
+        {
+            return Err(p.error("context-menu requires an action, and never belongs to a menu"));
+        }
+        if icon_only && src.is_none() {
+            return Err(p.error("icon-only requires src"));
+        }
+        if let Some(name) = src.take_if(|_| kind == Kind::Button) {
+            n.set_icon(&name, icon_only);
         }
         if n.id == 0 {
             return Err(p.error("every element requires a stable id"));
@@ -880,14 +908,23 @@ fn property(computed: &mut Computed, name: &str, value: &str) -> Option<usize> {
             d.vertical_align = d.vertical_align & !Decoration::SEMIBOLD | weight;
             20
         }
+        "text-wrap" => {
+            let wraps = match value {
+                "wrap" => Decoration::WRAPS,
+                "nowrap" => 0,
+                _ => return None,
+            };
+            d.vertical_align = d.vertical_align & !Decoration::WRAPS | wraps;
+            23
+        }
         "vertical-align" => {
-            let weight = d.vertical_align & Decoration::SEMIBOLD;
+            let others = d.vertical_align & !3;
             d.vertical_align = match value {
                 "top" => 0,
                 "middle" => 1,
                 "bottom" => 2,
                 _ => return None,
-            } | weight;
+            } | others;
             12
         }
         "border-radius" => {

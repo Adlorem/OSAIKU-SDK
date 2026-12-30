@@ -93,11 +93,10 @@ impl Measurements {
             self.next[i] = self.first[parent];
             self.first[parent] = i as u16;
         }
-        // The current subset has single-line text and viewport-relative style
-        // breakpoints: intrinsic height does not depend on assigned width,
-        // except for a wrapping row's. Widths follow from styles and texts
-        // alone, so its width is known before any height is.
-        // Text wrapping would require width-keyed measurement instead.
+        // Style breakpoints follow the viewport and most text has a single line:
+        // intrinsic height does not depend on assigned width, except for a wrapping
+        // row's and a wrapping text's. Widths follow from styles and texts alone, so
+        // theirs are known before any height is.
         for i in (0..view.len as usize).rev() {
             let n = &view.nodes[i];
             let s = view.resolved_style(i, width);
@@ -117,6 +116,15 @@ impl Measurements {
                     Kind::Switch => 24,
                     // Four lines unless CSS gives the area a height or growth.
                     Kind::TextArea => crate::text_area::line_height(s.font_size) * 4 + top + bottom,
+                    Kind::Text if view.decoration(s).wraps() => {
+                        let [_, right, _, left] = view.insets(s);
+                        let inner = self
+                            .assigned_width(view, i, width, slots)
+                            .saturating_sub(left + right);
+                        let lines = font::Lines::new(view.text_of(i), s.font_size, inner).count();
+                        lines as u32 * crate::text_area::line_height(s.font_size) + top + bottom
+                    }
+                    Kind::Button if n.icon().is_some() => icon_side(s.font_size) + top + bottom,
                     _ => s.font_size as u32 + top + bottom,
                 }
             } else if s.direction == ROW_WRAP {
@@ -167,8 +175,13 @@ impl Measurements {
             }
         } else if matches!(n.kind, Kind::Text | Kind::Button | Kind::Cell) {
             // Semibold text is drawn twice, a pixel apart.
-            font::ui_font_text_width(view.text_of(i), s.font_size)
-                + u32::from(view.decoration(s).semibold())
+            let words = font::ui_font_text_width(view.text_of(i), s.font_size)
+                + u32::from(view.decoration(s).semibold());
+            match n.icon() {
+                Some(_) if n.icon_alone() || words == 0 => icon_side(s.font_size),
+                Some(_) => icon_side(s.font_size) + icon_gap(s.font_size) + words,
+                None => words,
+            }
         } else {
             0
         };
@@ -360,6 +373,13 @@ impl Workspace {
 }
 const _: () = assert!(core::mem::size_of::<Workspace>() <= 3072);
 
+/// The picture of a button beside its words, and the space between them.
+pub(crate) fn icon_side(font: u16) -> u32 {
+    u32::from(font) * 5 / 4
+}
+pub(crate) fn icon_gap(font: u16) -> u32 {
+    u32::from(font) / 2
+}
 /// Hidden nodes and popups take no space in their parent's flow.
 fn out_of_flow(n: &Node) -> bool {
     n.state & state::HIDDEN != 0 || n.kind == Kind::Popup

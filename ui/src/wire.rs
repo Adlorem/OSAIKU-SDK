@@ -12,6 +12,10 @@ const _: () = assert!(
         <= MAX_WIRE
 );
 
+/// Where `Node::wants` begins in the byte of the role.
+const WANTS: u32 = 6;
+const _: () = assert!((Role::LAST as u8) < 1 << WANTS && wants::ALL < 1 << (8 - WANTS));
+
 struct Writer<'a> {
     out: &'a mut [u8],
     pos: usize,
@@ -169,7 +173,8 @@ impl Document {
             w.u32(n.id)?;
             w.u16(n.parent)?;
             w.u8(n.kind as u8)?;
-            w.u8(n.role as u8)?;
+            // The two highest bits are newer: a reader without them refuses the view.
+            w.u8(n.role as u8 | n.wants << WANTS)?;
             w.u8(n.state)?;
             w.u32(n.action)?;
             w.u16(n.text_start)?;
@@ -252,7 +257,9 @@ impl Document {
             n.id = r.u32()?;
             n.parent = r.u16()?;
             n.kind = Kind::from_byte(r.u8()?).ok_or(Error::Structure)?;
-            n.role = Role::from_byte(r.u8()?).ok_or(Error::Structure)?;
+            let role = r.u8()?;
+            n.role = Role::from_byte(role & ((1 << WANTS) - 1)).ok_or(Error::Structure)?;
+            n.wants = role >> WANTS;
             n.state = r.u8()?;
             n.action = r.u32()?;
             n.text_start = r.u16()?;

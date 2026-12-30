@@ -138,7 +138,8 @@ pub fn window_event(
     let (x, y) = (a as i32, b as i32);
     if operation == key::CONTEXT_CLICK {
         pointer.cancel();
-        return Ok(input::context_event(document, scene, target, x, y));
+        return Ok(input::secondary_event(document, scene, target, x, y)
+            .or_else(|| input::context_event(document, scene, target, x, y)));
     }
     if operation == key::CLICK {
         let down = pointer.event(document, scene, target, input::PointerPhase::Press, x, y);
