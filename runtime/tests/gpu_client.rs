@@ -589,6 +589,66 @@ fn painter_clips_large_browser_surfaces_before_upload_and_reuses_unchanged_strip
     );
 }
 #[test]
+fn letters_of_a_program_are_drawn_as_letters_in_as_many_batches_as_they_need() {
+    use osaiku_runtime::gpu_painter::{GpuPainter, COMMAND_CAPACITY};
+    use osaiku_ui::{layout::Rect, paint::Painter, text_area::LetterPicture};
+    let (mut client, state) = client();
+    let bounds = Rect {
+        x: 0,
+        y: 0,
+        width: 640,
+        height: 480,
+    };
+    begin(&mut client, 640, 480);
+    let coverage = [[0x1fu8; 8 * 16 / 2], [0xf1; 8 * 16 / 2], [0x77; 8 * 16 / 2]];
+    let letter = |n: usize| LetterPicture {
+        left: 1,
+        top: 2,
+        width: 8,
+        height: 16,
+        coverage: &coverage[n % 3],
+    };
+    let mut commands = [Command::EMPTY; COMMAND_CAPACITY];
+    // Room for two of them at a time.
+    let mut room = [0; 2 * 64 + 63];
+    let mut painter = GpuPainter::new(bounds, &mut commands, |c| {
+        unsafe { client.dispatch(c) }.map_err(|_| 5u32)
+    })
+    .with_letters(&mut room);
+    for n in 0..5 {
+        painter.letter((n as i32 * 10, 20), &letter(n), 0xff112233, bounds);
+    }
+    // Nothing of these is seen.
+    painter.letter((700, 20), &letter(0), 0xff112233, bounds);
+    painter.letter(
+        (10, 20),
+        &letter(0),
+        0xff112233,
+        Rect { width: 5, ..bounds },
+    );
+    painter.finish().unwrap();
+    {
+        let state = state.borrow();
+        let letters: Vec<_> = state.draws.iter().filter(|d| d.operation == 4).collect();
+        // The first one clears the window.
+        assert_eq!((state.draws.len(), letters.len()), (6, 5));
+        let places: Vec<_> = letters.iter().map(|d| d.rect).collect();
+        assert_eq!(places, [0, 10, 20, 30, 40].map(|x| [x + 1, 22, 8, 16]));
+        // The coverage was still there when its batch went out.
+        let asset = |n: usize| (letters[n].asset, letters[n].offset);
+        assert!(asset(0) == asset(3) && asset(1) == asset(4) && asset(0) != asset(1));
+    }
+
+    // Without room for it a letter is still drawn.
+    let mut painter = GpuPainter::new(bounds, &mut commands, |c| {
+        unsafe { client.dispatch(c) }.map_err(|_| 5u32)
+    });
+    painter.letter((10, 20), &letter(2), 0xff112233, bounds);
+    painter.finish().unwrap();
+    let state = state.borrow();
+    assert!(state.draws.len() > 6 && state.draws[6..].iter().all(|d| d.operation != 4));
+}
+#[test]
 fn a_marked_picture_reaches_the_window_without_blending() {
     use osaiku_runtime::gpu_painter::{GpuPainter, COMMAND_CAPACITY};
     use osaiku_ui::{

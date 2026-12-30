@@ -384,6 +384,44 @@ fn pictures(&self) -> Option<&dyn osaiku_ui::image::PictureSource> {
 the whole file in memory. Each decoder has working memory of some hundred KiB:
 `Box` it. Other formats have to come with your program.
 
+### Fonts
+
+Controls are drawn with the font of the system. For text that belongs to the person's
+work, such as a caption in a picture, there are also the fonts that an administrator
+has added in Settings. No permission is needed for them.
+
+```rust
+let mut fonts = fonts::Catalogue::EMPTY; // osaiku_runtime::fonts
+fonts.refresh(); // again whenever the list opens
+for entry in fonts.typefaces() {
+    list.push(entry.typeface()); // "Lato", "Lato Light"
+}
+// On a worker: this waits for the disk.
+let entry = fonts.face("Lato", bold, italic).ok_or(Missing)?;
+let file = fonts::load(entry)?;
+let font = osaiku_font::Font::parse(file.bytes()).ok_or(Damaged)?;
+```
+
+- `refresh` returns true only after a complete new list has been read. If reading
+  fails or the list keeps changing, you can still use the previous list and try again.
+- Family and style lookup ignores case, including Polish letters. Allow
+  `fonts::MAX_TYPEFACE_BYTES` bytes of UTF-8 for a name with its variant.
+- `face` gives the closest file there is. When `entry.bold()` or `entry.italic()` is not
+  what you asked for, make the letters thicker or slanted: `Look` in `osaiku-font` does.
+- In a document keep the name, never `entry.id`. A font can be gone the next time: draw
+  the text with another one, say so, and keep the name.
+- A loaded font stays usable after an administrator has removed it.
+- A file can have 32 MiB. Load only what is used, and count it into `memory_bytes`.
+  `fonts::read` gives a part, for a program that needs one table of many fonts.
+- Letters do not join, so Arabic and Devanagari are not drawn as they should be.
+- An editor whose whole text is in such a font does not draw it itself. The
+  `osaiku-letters` crate gives the letters to a `ui-text-area`:
+  [Letters of another font](ui-v1.md#letters-of-another-font).
+
+In tests `computer.add_font("Lato", "Bold", &osaiku_testkit::font("Lato", "Bold", 700))`
+adds one, and `remove_font` takes it away. A test without a window keeps
+`let _running = computer.run();`, so that this computer answers the program.
+
 ## 7. Files
 
 There are no paths. The program asks, the system opens Files, the person chooses,
@@ -588,7 +626,7 @@ refuses the package instead of running it wrongly:
 | Id | For | Version |
 |---|---|---|
 | 1 | every program | 1.1 with `stack_bytes` |
-| 2 | every window | 1.0; 1.1 with `window_buffer::PrivateBytes`, 1.2 with `ui-ring`, 1.3 with menus |
+| 2 | every window | 1.0; 1.1 with `window_buffer::PrivateBytes`, 1.2 with `ui-ring`, 1.3 with menus, 1.4 with `drag-pointer` on a `ui-text-area` |
 | 3 | chosen files | 1.1 with `SIZE`, 1.3 with `END` |
 | 7 | private data | 1.1 with files above 4 KiB |
 | 10 | the internet | 1.0 |

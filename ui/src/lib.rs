@@ -259,7 +259,9 @@ pub mod state {
     pub const FOCUSED: u8 = 8;
     /// Opt in to passive pointer tracking on an actionable image.
     pub const TRACK_POINTER: u8 = 16;
-    /// Capture the primary button until release or cancellation.
+    /// Capture the primary button until release or cancellation. On a text area:
+    /// a press gives the place in its text box instead of the offset of a letter,
+    /// see [`crate::text_area::Frame::source_at`].
     pub const DRAG_POINTER: u8 = 32;
     /// Take the keys no other control wants, and pointer modifiers.
     pub const KEY_INPUT: u8 = 64;
@@ -581,6 +583,11 @@ pub trait Bindings {
     fn get(&self, name: u32) -> Option<Value<'_>>;
 }
 
+/// A text area whose program knows its letters, see `state::DRAG_POINTER`.
+fn area_places(n: &Node) -> bool {
+    use state::{DRAG_POINTER, KEY_INPUT, TRACK_POINTER};
+    n.kind == Kind::TextArea && n.state & (TRACK_POINTER | DRAG_POINTER | KEY_INPUT) == DRAG_POINTER
+}
 impl Document {
     pub const EMPTY: Self = Self {
         nodes: [Node::EMPTY; MAX_NODES],
@@ -628,8 +635,11 @@ impl Document {
                 || !n.role.matches(n.kind)
                 || n.state & (state::FOCUSED | state::FOCUS_RING) == state::FOCUS_RING
                 || (n.state & (state::TRACK_POINTER | state::DRAG_POINTER | state::KEY_INPUT) != 0
-                    && (n.kind != Kind::Icon || n.action == 0))
-                || (n.state & state::DRAG_POINTER != 0 && n.text_len == 0)
+                    && (n.kind != Kind::Icon || n.action == 0)
+                    && !area_places(n))
+                || (n.state & state::DRAG_POINTER != 0
+                    && n.text_len == 0
+                    && n.kind != Kind::TextArea)
                 || !style_valid(&n.style)
                 || !style_valid(&n.narrow)
                 || n.breakpoint > 4096

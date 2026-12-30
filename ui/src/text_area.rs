@@ -11,6 +11,10 @@
 //! [`encode_horizontal_scroll`]). Paint, hit testing and the application's own scrolling
 //! share the placement below, so a press lands on the character it is drawn
 //! over.
+//!
+//! An area with `drag-pointer` may show letters of another font, see
+//! [`Letters`]. Only the application can measure them, so a press gives it a place
+//! in the text box, see [`Frame::source_at`].
 use crate::layout::Rect;
 
 const FIELD: u32 = 13;
@@ -229,23 +233,89 @@ impl Geometry {
     }
 }
 
-/// A tab advances the pen to the next multiple of four digit widths (the
-/// UI font is proportional), kept on whole pixels so that text after a tab
-/// is placed exactly as a run starting there.
-fn tab_stop(size: u16) -> u32 {
-    let digit = crate::font::ui_text_glyph('0', size).map_or(64 * 8, |g| g.advance());
-    (digit * 4).div_ceil(64).max(1) * 64
+/// The letters of a font that an application brings, for one of its areas. The crate
+/// `osaiku-letters` has them for a font of the computer.
+pub trait Letters {
+    /// How far a letter moves the pen at `size`, in 1/64 pixel. What is drawn in
+    /// place of a letter that the font lacks has a measure as well.
+    fn advance(&self, letter: char, size: u16) -> u32;
+    /// Hand the picture of a letter to `draw`, or nothing where it has no ink.
+    fn picture(&self, letter: char, size: u16, draw: &mut dyn FnMut(&LetterPicture<'_>));
 }
-fn advance(c: char, size: u16, pen: u32, stop: u32) -> u32 {
-    if c == '\t' {
-        return (pen / stop + 1) * stop;
+/// One letter at one size: its ink and where that is, seen from the pen and the
+/// top of the line box, as `font::UiTextGlyph` has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LetterPicture<'a> {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Sixteen levels row by row, two pixels in a byte, the first one above.
+    pub coverage: &'a [u8],
+}
+impl LetterPicture<'_> {
+    /// The largest side: more does not go to the card in one piece.
+    pub const MAX_SIDE: u32 = 64;
+    /// The bytes of `coverage`.
+    pub const fn bytes(width: u32, height: u32) -> usize {
+        (width as usize * height as usize).div_ceil(2)
     }
-    pen.saturating_add(crate::font::ui_text_glyph(c, size).map_or(0, |g| g.advance()))
+    /// Coverage 0..=255 of one pixel.
+    pub fn alpha(&self, x: u32, y: u32) -> u8 {
+        let pixel = (y * self.width + x) as usize;
+        let byte = self.coverage.get(pixel / 2).copied().unwrap_or(0);
+        (if pixel % 2 == 0 { byte >> 4 } else { byte & 15 }) * 17
+    }
+}
+/// What the text of an area is measured and drawn with: a size, which alone means
+/// the letters of the system's windows.
+#[derive(Clone, Copy)]
+pub struct Type<'a> {
+    pub size: u16,
+    pub letters: Option<&'a dyn Letters>,
+}
+impl From<u16> for Type<'_> {
+    fn from(size: u16) -> Self {
+        Self {
+            size,
+            letters: None,
+        }
+    }
+}
+impl Type<'_> {
+    fn advance(&self, c: char) -> u32 {
+        match self.letters {
+            Some(letters) => letters.advance(c, self.size),
+            None => crate::font::ui_text_glyph(c, self.size).map_or(0, |g| g.advance()),
+        }
+    }
+    fn digit(&self) -> u32 {
+        match self.advance('0') {
+            0 => 64 * 8,
+            digit => digit,
+        }
+    }
+    /// A tab advances the pen to the next multiple of four digit widths (letters
+    /// are not equally wide), kept on whole pixels so that text after a tab is
+    /// placed exactly as a run starting there.
+    fn tab_stop(&self) -> u32 {
+        (self.digit() * 4).div_ceil(64).max(1) * 64
+    }
+    fn after(&self, c: char, pen: u32, stop: u32) -> u32 {
+        if c == '\t' {
+            return (pen / stop + 1) * stop;
+        }
+        pen.saturating_add(self.advance(c))
+    }
 }
 /// Every character boundary of one line with its pen position in whole
 /// pixels, from `(0, 0)` to `(line.len(), width)`.
-pub fn boundaries(line: &str, size: u16) -> impl Iterator<Item = (usize, i32)> + '_ {
-    let stop = tab_stop(size);
+pub fn boundaries<'a>(
+    line: &'a str,
+    letters: impl Into<Type<'a>>,
+) -> impl Iterator<Item = (usize, i32)> + 'a {
+    let letters = letters.into();
+    let stop = letters.tab_stop();
     let mut pen = 0u32;
     let mut chars = line.char_indices();
     let mut done = false;
@@ -256,7 +326,7 @@ pub fn boundaries(line: &str, size: u16) -> impl Iterator<Item = (usize, i32)> +
         let x = ((pen + 32) >> 6) as i32;
         match chars.next() {
             Some((at, c)) => {
-                pen = advance(c, size, pen, stop);
+                pen = letters.after(c, pen, stop);
                 Some((at, x))
             }
             None => {
@@ -267,19 +337,21 @@ pub fn boundaries(line: &str, size: u16) -> impl Iterator<Item = (usize, i32)> +
     })
 }
 /// Pen position of byte `at` (a character boundary) in `line`.
-pub fn x_of(line: &str, at: usize, size: u16) -> i32 {
-    boundaries(line, size)
+pub fn x_of<'a>(line: &'a str, at: usize, letters: impl Into<Type<'a>>) -> i32 {
+    boundaries(line, letters)
         .take_while(|(b, _)| *b <= at)
         .last()
         .map_or(0, |(_, x)| x)
 }
-pub fn width(line: &str, size: u16) -> u32 {
-    boundaries(line, size).last().map_or(0, |(_, x)| x as u32)
+pub fn width<'a>(line: &'a str, letters: impl Into<Type<'a>>) -> u32 {
+    boundaries(line, letters)
+        .last()
+        .map_or(0, |(_, x)| x as u32)
 }
 /// The boundary nearest to `x` in `line`.
-pub fn offset_in_line(line: &str, size: u16, x: i32) -> usize {
+pub fn offset_in_line<'a>(line: &'a str, letters: impl Into<Type<'a>>, x: i32) -> usize {
     let mut best = (0, i32::MAX);
-    for (at, pen) in boundaries(line, size) {
+    for (at, pen) in boundaries(line, letters) {
         let distance = (pen - x).abs();
         if distance < best.1 {
             best = (at, distance);
@@ -306,7 +378,8 @@ pub fn offset_at(text: &str, size: u16, x: i32, y: i32) -> usize {
 /// Runs of one line without tabs, each with its pen position: what a painter
 /// draws, glyph for glyph as `font::ui_text_run` places a run starting there.
 pub fn runs(line: &str, size: u16) -> impl Iterator<Item = (i32, &str)> + '_ {
-    let stop = tab_stop(size);
+    let letters = Type::from(size);
+    let stop = letters.tab_stop();
     let mut rest = line;
     let mut pen = 0u32;
     core::iter::from_fn(move || loop {
@@ -324,7 +397,7 @@ pub fn runs(line: &str, size: u16) -> impl Iterator<Item = (i32, &str)> + '_ {
         // A run starts on a whole pixel only after a tab; the first run starts
         // at zero. Either way the run's own rounding matches `boundaries`.
         for c in run.chars() {
-            pen = advance(c, size, pen, stop);
+            pen = letters.after(c, pen, stop);
         }
         rest = after;
         return Some((x, run));
@@ -365,12 +438,19 @@ fn line_end(text: &str, start: usize) -> usize {
 /// Where the shown part of a text of one line begins in an area of `width`
 /// pixels: at `left` as before, moved no further than the caret needs to stay in
 /// sight. All are bytes of `text`.
-pub fn line_left(text: &str, caret: usize, left: usize, size: u16, width: u32) -> usize {
+pub fn line_left<'a>(
+    text: &'a str,
+    caret: usize,
+    left: usize,
+    letters: impl Into<Type<'a>>,
+    width: u32,
+) -> usize {
+    let letters = letters.into();
     let left = left.min(caret);
     let left = if text.is_char_boundary(left) { left } else { 0 };
     // Room for the caret itself.
-    let from = x_of(text, caret, size) - width.saturating_sub(2) as i32;
-    boundaries(text, size)
+    let from = x_of(text, caret, letters) - width.saturating_sub(2) as i32;
+    boundaries(text, letters)
         .find(|(at, x)| *at >= left && *x >= from)
         .map_or(caret, |(at, _)| at)
 }
@@ -437,6 +517,23 @@ impl Frame {
             return Some(row.source + within - usize::from(row.tail));
         }
         Some(row.source + within)
+    }
+    /// The whole-text offset nearest to a point of the text box, for a CARET or
+    /// SELECT event of an area with `drag-pointer`, see `input::Event::area_place`.
+    /// `text` is the whole text and `letters` what this frame was composed with.
+    pub fn source_at<'a>(
+        &self,
+        text: &'a str,
+        letters: impl Into<Type<'a>>,
+        (x, y): (u32, u32),
+    ) -> Option<usize> {
+        let letters = letters.into();
+        let rows = &self.rows[..self.len];
+        let row = rows.get((y / line_height(letters.size)) as usize);
+        let row = row.or(rows.last())?;
+        // The text may have become another one since.
+        let line = text.get(row.source..row.source + usize::from(row.len))?;
+        self.source(usize::from(row.shown) + offset_in_line(line, letters, x as i32))
     }
     /// The shown rows' line numbers, one per row joined by `'\n'`, blank on
     /// the continuation rows of a wrapped line. Returns the bytes written.
@@ -532,23 +629,34 @@ pub struct Options {
     pub longest: usize,
 }
 /// Columns of digits that fit in `width`: the unit of the horizontal scrollbar.
-fn columns(size: u16, width: u32) -> usize {
-    let digit = crate::font::ui_text_glyph('0', size).map_or(64 * 8, |g| g.advance().max(1));
-    (u64::from(width) * 64 / u64::from(digit)) as usize
+fn columns(letters: Type<'_>, width: u32) -> usize {
+    (u64::from(width) * 64 / u64::from(letters.digit())) as usize
 }
 /// Columns the horizontal scrollbar moves across; zero when the longest line fits.
-fn horizontal_scroll_range(longest: usize, size: u16, width: u32) -> usize {
-    (longest + 4).saturating_sub(columns(size, width))
+fn horizontal_scroll_range(longest: usize, letters: Type<'_>, width: u32) -> usize {
+    (longest + 4).saturating_sub(columns(letters, width))
 }
 /// Whether an unwrapped area of text box `width` needs the horizontal scrollbar.
 /// Decide this before [`geometry_with_scroll`]: the strip takes the bottom rows.
-pub fn needs_horizontal_scrollbar(options: Options, scroll: Scroll, size: u16, width: u32) -> bool {
+pub fn needs_horizontal_scrollbar<'a>(
+    options: Options,
+    scroll: Scroll,
+    letters: impl Into<Type<'a>>,
+    width: u32,
+) -> bool {
     !options.wrap
-        && (horizontal_scroll_range(options.longest, size, width) != 0 || scroll.left != 0)
+        && (horizontal_scroll_range(options.longest, letters.into(), width) != 0
+            || scroll.left != 0)
 }
 /// The first shown column the horizontal scrollbar puts at `position`.
-pub fn left_for(longest: usize, size: u16, width: u32, position: u16) -> usize {
-    horizontal_scroll_range(longest, size, width) * usize::from(position.min(10000)) / 10000
+pub fn left_for<'a>(
+    longest: usize,
+    letters: impl Into<Type<'a>>,
+    width: u32,
+    position: u16,
+) -> usize {
+    horizontal_scroll_range(longest, letters.into(), width) * usize::from(position.min(10000))
+        / 10000
 }
 /// Compose the shown part of `text` for a text box of `width` x `height`
 /// pixels at `size`, into `out` (at most `MAX_AREA_TEXT` bytes are used).
@@ -583,22 +691,23 @@ pub fn compose(
 }
 /// [`compose`], wrapping lines or measuring the horizontal scrollbar by `options`.
 #[allow(clippy::too_many_arguments)]
-pub fn compose_with(
-    text: &str,
+pub fn compose_with<'a>(
+    text: &'a str,
     scroll: &mut Scroll,
     caret: usize,
     anchor: usize,
     follow: bool,
-    size: u16,
+    letters: impl Into<Type<'a>>,
     width: u32,
     height: u32,
     out: &mut [u8],
     frame: &mut Frame,
     options: Options,
 ) -> Composed {
+    let letters = letters.into();
     let out_len = out.len().min(crate::MAX_AREA_TEXT);
     let out = &mut out[..out_len];
-    let (full, drawn) = rows(height, size);
+    let (full, drawn) = rows(height, letters.size);
     let full = full.max(1);
     let drawn = drawn.clamp(1, MAX_ROWS);
     let lines = line_count(text);
@@ -607,11 +716,11 @@ pub fn compose_with(
     frame.lines = lines;
     let (used, complete) = if options.wrap {
         compose_wrapped(
-            text, scroll, caret, follow, size, width, full, drawn, out, frame,
+            text, scroll, caret, follow, letters, width, full, drawn, out, frame,
         )
     } else {
         compose_cut(
-            text, scroll, caret, follow, size, width, full, drawn, out, frame,
+            text, scroll, caret, follow, letters, width, full, drawn, out, frame,
         )
     };
     let shown = core::str::from_utf8(&out[..used]).unwrap_or("");
@@ -623,7 +732,7 @@ pub fn compose_with(
         range = lines.saturating_sub(1).max(1);
     }
     frame.range = range;
-    let side = horizontal_scroll_range(options.longest, size, width);
+    let side = horizontal_scroll_range(options.longest, letters, width);
     let scroll_x = if options.wrap || (side == 0 && scroll.left == 0) {
         0
     } else if side == 0 {
@@ -651,7 +760,7 @@ fn compose_cut(
     scroll: &mut Scroll,
     caret: usize,
     follow: bool,
-    size: u16,
+    letters: Type<'_>,
     width: u32,
     full: usize,
     drawn: usize,
@@ -679,11 +788,11 @@ fn compose_cut(
                 .map_or(line_text.len(), |(i, _)| i);
             let reach = caret - start;
             let x = if reach >= cut {
-                x_of(&line_text[cut..], reach - cut, size)
+                x_of(&line_text[cut..], reach - cut, letters)
             } else {
                 0
             };
-            let margin = (u32::from(size) * 2) as i32;
+            let margin = (u32::from(letters.size) * 2) as i32;
             if x <= width as i32 - margin || reach <= cut {
                 break;
             }
@@ -711,7 +820,7 @@ fn compose_cut(
             .map_or(line.len(), |(i, _)| i);
         // Characters up to just past the right edge, within the budget.
         let mut shown = 0;
-        for (at, x) in boundaries(&line[cut..], size) {
+        for (at, x) in boundaries(&line[cut..], letters) {
             if at > out.len() - used {
                 break;
             }
@@ -741,7 +850,12 @@ fn compose_cut(
 /// Where each row of `line` ends when it wraps at `width` pixels: after the
 /// last space that fits (spaces hang past the edge), or inside a word wider
 /// than a row. The last end is `line.len()`; an empty line is one row.
-pub fn wrap_ends(line: &str, size: u16, width: u32) -> impl Iterator<Item = usize> + '_ {
+pub fn wrap_ends<'a>(
+    line: &'a str,
+    letters: impl Into<Type<'a>>,
+    width: u32,
+) -> impl Iterator<Item = usize> + 'a {
+    let letters = letters.into();
     let mut start = 0;
     let mut done = false;
     core::iter::from_fn(move || {
@@ -752,7 +866,7 @@ pub fn wrap_ends(line: &str, size: u16, width: u32) -> impl Iterator<Item = usiz
         let mut fit = 0;
         let mut space = 0;
         let mut previous = None;
-        for (at, x) in boundaries(rest, size) {
+        for (at, x) in boundaries(rest, letters) {
             if at > 0 && x > width as i32 {
                 break;
             }
@@ -785,9 +899,13 @@ pub fn wrap_ends(line: &str, size: u16, width: u32) -> impl Iterator<Item = usiz
     })
 }
 /// The rows of `line`, as `(start, end)` offsets in it.
-fn wrapped_rows(line: &str, size: u16, width: u32) -> impl Iterator<Item = (usize, usize)> + '_ {
+fn wrapped_rows<'a>(
+    line: &'a str,
+    letters: Type<'a>,
+    width: u32,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
     let mut start = 0;
-    wrap_ends(line, size, width).map(move |end| {
+    wrap_ends(line, letters, width).map(move |end| {
         let row = (start, end);
         start = end;
         row
@@ -795,9 +913,9 @@ fn wrapped_rows(line: &str, size: u16, width: u32) -> impl Iterator<Item = (usiz
 }
 /// The row of `line` holding byte `at` and its bounds: the offset where a
 /// row ends belongs to the next row, the line's end to its last row.
-fn row_at(line: &str, at: usize, size: u16, width: u32) -> (usize, usize, usize) {
+fn row_at(line: &str, at: usize, letters: Type<'_>, width: u32) -> (usize, usize, usize) {
     let mut found = (0, 0, line.len());
-    for (i, (start, end)) in wrapped_rows(line, size, width).enumerate() {
+    for (i, (start, end)) in wrapped_rows(line, letters, width).enumerate() {
         found = (i, start, end);
         if at < end {
             break;
@@ -805,8 +923,8 @@ fn row_at(line: &str, at: usize, size: u16, width: u32) -> (usize, usize, usize)
     }
     found
 }
-fn row_count(line: &str, size: u16, width: u32) -> usize {
-    wrap_ends(line, size, width).count()
+fn row_count(line: &str, letters: Type<'_>, width: u32) -> usize {
+    wrap_ends(line, letters, width).count()
 }
 /// Rows from row `scroll.left` of line `scroll.top`, every line broken to
 /// fit `width`. Returns the bytes used and whether the text's end is shown.
@@ -816,7 +934,7 @@ fn compose_wrapped(
     scroll: &mut Scroll,
     caret: usize,
     follow: bool,
-    size: u16,
+    letters: Type<'_>,
     width: u32,
     full: usize,
     drawn: usize,
@@ -831,10 +949,10 @@ fn compose_wrapped(
     scroll.top = scroll.top.min(lines.saturating_sub(1));
     scroll.left = scroll
         .left
-        .min(row_count(line_at(scroll.top).1, size, width) - 1);
+        .min(row_count(line_at(scroll.top).1, letters, width) - 1);
     if follow {
         let (line, start) = line_of(text, caret);
-        let (row, _, _) = row_at(line_at(line).1, caret - start, size, width);
+        let (row, _, _) = row_at(line_at(line).1, caret - start, letters, width);
         if (line, row) < (scroll.top, scroll.left) {
             scroll.top = line;
             scroll.left = row;
@@ -846,7 +964,7 @@ fn compose_wrapped(
                 let rows = if l == line {
                     row + 1
                 } else {
-                    row_count(line_at(l).1, size, width)
+                    row_count(line_at(l).1, letters, width)
                 };
                 count += rows - if l == scroll.top { scroll.left } else { 0 };
                 l += 1;
@@ -865,7 +983,7 @@ fn compose_wrapped(
                     } else {
                         need -= r + 1;
                         l -= 1;
-                        r = row_count(line_at(l).1, size, width) - 1;
+                        r = row_count(line_at(l).1, letters, width) - 1;
                     }
                 }
                 scroll.top = l;
@@ -880,7 +998,7 @@ fn compose_wrapped(
     let mut complete = false;
     'lines: while frame.len < drawn {
         let (start, text_line) = line_at(line);
-        for (i, (from, to)) in wrapped_rows(text_line, size, width).enumerate() {
+        for (i, (from, to)) in wrapped_rows(text_line, letters, width).enumerate() {
             if i < skip {
                 continue;
             }
@@ -990,23 +1108,25 @@ pub fn word_after(text: &str, at: usize) -> usize {
 /// Where an editing key moves the caret. `column` keeps the pixel column
 /// that Up and Down return to; other keys clear it. `page` is the rows of a
 /// page. Delete, Tab, Enter and select-all are the application's to apply.
-pub fn motion(
-    text: &str,
+pub fn motion<'a>(
+    text: &'a str,
     caret: usize,
     value: i32,
-    size: u16,
+    letters: impl Into<Type<'a>>,
     page: usize,
     column: &mut Option<i32>,
 ) -> usize {
+    let letters = letters.into();
     let control = value & edit::CONTROL != 0;
     let caret = caret.min(text.len());
     let (line, start) = line_of(text, caret);
     let vertical = |lines: isize, column: &mut Option<i32>| {
-        let x = *column
-            .get_or_insert_with(|| x_of(&text[start..line_end(text, start)], caret - start, size));
+        let x = *column.get_or_insert_with(|| {
+            x_of(&text[start..line_end(text, start)], caret - start, letters)
+        });
         let target = (line as isize + lines).clamp(0, line_count(text) as isize - 1) as usize;
         let to = line_start(text, target);
-        to + offset_in_line(&text[to..line_end(text, to)], size, x)
+        to + offset_in_line(&text[to..line_end(text, to)], letters, x)
     };
     let key = edit::key(value);
     if !matches!(key, edit::UP | edit::DOWN | edit::PAGE_UP | edit::PAGE_DOWN) {
@@ -1038,21 +1158,22 @@ pub fn motion(
 /// [`motion`] in an area that wraps lines at `width` pixels: Up, Down and
 /// the page keys move by rows, Home and End to the ends of the caret's row.
 #[allow(clippy::too_many_arguments)]
-pub fn motion_wrapped(
-    text: &str,
+pub fn motion_wrapped<'a>(
+    text: &'a str,
     caret: usize,
     value: i32,
-    size: u16,
+    letters: impl Into<Type<'a>>,
     page: usize,
     column: &mut Option<i32>,
     width: u32,
 ) -> usize {
+    let letters = letters.into();
     let key = edit::key(value);
     let control = value & edit::CONTROL != 0;
     let rowwise = matches!(key, edit::UP | edit::DOWN | edit::PAGE_UP | edit::PAGE_DOWN)
         || (matches!(key, edit::HOME | edit::END) && !control);
     if !rowwise {
-        return motion(text, caret, value, size, page, column);
+        return motion(text, caret, value, letters, page, column);
     }
     let caret = caret.min(text.len());
     let (mut line, start) = line_of(text, caret);
@@ -1063,7 +1184,7 @@ pub fn motion_wrapped(
     let (mut row, from, to) = row_at(
         &text[start..line_end(text, start)],
         caret - start,
-        size,
+        letters,
         width,
     );
     match key {
@@ -1087,8 +1208,13 @@ pub fn motion_wrapped(
         }
         _ => {}
     }
-    let x = *column
-        .get_or_insert_with(|| x_of(&text[start + from..start + to], caret - start - from, size));
+    let x = *column.get_or_insert_with(|| {
+        x_of(
+            &text[start + from..start + to],
+            caret - start - from,
+            letters,
+        )
+    });
     let steps = match key {
         edit::UP | edit::DOWN => 1,
         _ => page.max(1),
@@ -1101,11 +1227,11 @@ pub fn motion_wrapped(
                 row -= 1;
             } else if line > 0 {
                 line -= 1;
-                row = row_count(line_text(line).1, size, width) - 1;
+                row = row_count(line_text(line).1, letters, width) - 1;
             } else {
                 break;
             }
-        } else if row + 1 < row_count(line_text(line).1, size, width) {
+        } else if row + 1 < row_count(line_text(line).1, letters, width) {
             row += 1;
         } else if line + 1 < lines {
             line += 1;
@@ -1115,10 +1241,10 @@ pub fn motion_wrapped(
         }
     }
     let (start, target) = line_text(line);
-    let (from, to) = wrapped_rows(target, size, width)
+    let (from, to) = wrapped_rows(target, letters, width)
         .nth(row)
         .unwrap_or((0, target.len()));
-    let mut at = from + offset_in_line(&target[from..to], size, x);
+    let mut at = from + offset_in_line(&target[from..to], letters, x);
     if at == to && to < target.len() {
         // The row's end is the next row's start: stay on this row.
         at = target[from..to]
@@ -1155,7 +1281,7 @@ mod tests {
         };
         assert_eq!(b[0], (0, 0));
         assert_eq!(b[1].0, 2);
-        let stop = (tab_stop(16) >> 6) as i32;
+        let stop = (Type::from(16).tab_stop() >> 6) as i32;
         assert_eq!(b[1].1, stop);
         assert!(b[2].1 > stop);
         // A run after the tab is drawn where the boundary puts it.
@@ -1164,6 +1290,72 @@ mod tests {
             [it.next().unwrap(), it.next().unwrap()]
         };
         assert_eq!(runs, [(0, "a"), (stop, "b")]);
+    }
+    /// Every letter is ten pixels wide, "w" twenty.
+    struct Wide;
+    impl Letters for Wide {
+        fn advance(&self, letter: char, _: u16) -> u32 {
+            if letter == 'w' {
+                1280
+            } else {
+                640
+            }
+        }
+        fn picture(&self, _: char, _: u16, _: &mut dyn FnMut(&LetterPicture<'_>)) {}
+    }
+    #[test]
+    fn an_area_measures_the_letters_of_its_program() {
+        let own = Type {
+            size: 16,
+            letters: Some(&Wide),
+        };
+        assert_eq!((width("awa", own), x_of("awa", 2, own)), (40, 30));
+        assert_eq!(offset_in_line("awa", own, 21), 2);
+        // Four digits to a tab stop.
+        assert_eq!(width("a\tb", own), 50);
+        let text = "aa ww aa\nbb";
+        let mut scroll = Scroll::default();
+        let mut out = [0; 64];
+        let mut frame = Frame::EMPTY;
+        let wrap = Options {
+            wrap: true,
+            longest: 0,
+        };
+        let c = compose_with(
+            text,
+            &mut scroll,
+            0,
+            0,
+            false,
+            own,
+            50,
+            100,
+            &mut out,
+            &mut frame,
+            wrap,
+        );
+        assert_eq!(&out[..c.len], b"aa \nww \naa\nbb");
+        // A place in the box is an offset of the whole text.
+        let h = line_height(16);
+        assert_eq!(frame.source_at(text, own, (0, 0)), Some(0));
+        assert_eq!(frame.source_at(text, own, (22, h)), Some(4));
+        assert_eq!(frame.source_at(text, own, (400, 2 * h)), Some(8));
+        assert_eq!(frame.source_at(text, own, (11, 90)), Some(10));
+        // The end of a wrapped row stays on it.
+        assert_eq!(frame.source_at(text, own, (400, 0)), Some(2));
+        assert_eq!(frame.source_at("aa", own, (0, 0)), None);
+        let mut column = None;
+        let down = motion_wrapped(text, 1, edit::DOWN, own, 5, &mut column, 50);
+        assert_eq!((down, column), (3, Some(10)));
+        let end = LetterPicture {
+            left: 0,
+            top: 0,
+            width: 3,
+            height: 1,
+            coverage: &[0x1f, 0x80],
+        };
+        assert_eq!([0, 1, 2, 3].map(|x| end.alpha(x, 0)), [17, 255, 136, 0]);
+        assert_eq!(LetterPicture::bytes(3, 1), 2);
     }
     #[test]
     fn hit_testing_finds_the_nearest_boundary_on_the_row() {
@@ -1478,7 +1670,7 @@ mod tests {
         assert_eq!(g.horizontal_position(1000), Some(10000));
         assert_eq!(
             left_for(300, 16, 200, 10000),
-            horizontal_scroll_range(300, 16, 200)
+            horizontal_scroll_range(300, 16.into(), 200)
         );
         assert_eq!(encode_horizontal_scroll(None), 0);
         assert_eq!(

@@ -297,7 +297,9 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
             };
             match attr {
                 "track-pointer" if kind == Kind::Icon => n.state |= state::TRACK_POINTER,
-                "drag-pointer" if kind == Kind::Icon => n.state |= state::DRAG_POINTER,
+                "drag-pointer" if matches!(kind, Kind::Icon | Kind::TextArea) => {
+                    n.state |= state::DRAG_POINTER
+                }
                 "key-input" if kind == Kind::Icon => n.state |= state::KEY_INPUT,
                 "src" if kind == Kind::Icon => {
                     if value.is_empty()
@@ -376,7 +378,10 @@ fn compile_view(markup: &str, css: &str, defaults: &str) -> Result<Document> {
         if n.state & state::TRACK_POINTER != 0 && (src.is_none() || n.action == 0) {
             return Err(p.error("track-pointer requires an image with src and action"));
         }
-        if n.state & state::DRAG_POINTER != 0 && (src.is_none() || n.action == 0) {
+        if n.state & state::DRAG_POINTER != 0
+            && kind != Kind::TextArea
+            && (src.is_none() || n.action == 0)
+        {
             return Err(p.error("drag-pointer requires an image with src and action"));
         }
         if n.state & state::KEY_INPUT != 0 && (src.is_none() || n.action == 0) {

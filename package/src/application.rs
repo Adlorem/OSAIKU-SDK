@@ -96,6 +96,9 @@ pub mod permission {
     /// Local users can inspect layouts. Changes require an administrator and
     /// system confirmation. The system disk itself stays as it is.
     pub const DISKS_WRITE: u64 = 262144;
+    /// Add and remove the fonts of the computer, see `fonts` in the runtime. It
+    /// works only in the session of an administrator. Using them needs no right.
+    pub const FONTS_WRITE: u64 = 524288;
     pub const KNOWN: u64 = SELECTED_FILE_READ
         | SELECTED_FILE_WRITE
         | DESKTOP_APPEARANCE_WRITE
@@ -114,7 +117,8 @@ pub mod permission {
         | LONG_CONNECTIONS
         | NOTIFICATIONS
         | NOTIFICATIONS_READ
-        | DISKS_WRITE;
+        | DISKS_WRITE
+        | FONTS_WRITE;
 }
 
 #[derive(Clone, Copy, Debug)]

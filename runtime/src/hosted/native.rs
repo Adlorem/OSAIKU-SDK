@@ -271,6 +271,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                             offer?,
                             &wire[..len],
                             state.app.images(),
+                            state.app.letters(),
                             state.app.pictures(),
                             state.app.image_damage(),
                             state.app.prefer_shared_surface(),

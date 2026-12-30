@@ -64,6 +64,7 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
     defer_video: bool,
     metadata: &mut Publication,
     commands: &mut [Command; gpu::COMMAND_CAPACITY],
+    letters: &mut [u8],
     exchange: &mut impl FnMut(&Request, &mut [u8], &mut Receipt) -> isize,
     checkpoint: &mut impl FnMut() -> Result<(), isize>,
 ) -> Result<Option<Handle>, RasterError> {
@@ -183,7 +184,7 @@ pub(super) fn publish<L: AsRef<osaiku_ui::layout::Layout>>(
     VIDEO_PAGE.store(0, Ordering::Release);
     let mut render = |reuse: bool| {
         gpu::call(&mut begin)?;
-        let mut painter = GpuPainter::new(viewport, commands, gpu::call);
+        let mut painter = GpuPainter::new(viewport, commands, gpu::call).with_letters(letters);
         if let Some(v) = page {
             painter.page_with_video(v.page);
         }

@@ -23,6 +23,7 @@ pub mod file_broker;
 pub mod file_browser;
 pub mod file_manager;
 pub mod files;
+pub mod fonts;
 pub mod gpu_3d;
 pub mod gpu_cards;
 pub mod gpu_client;

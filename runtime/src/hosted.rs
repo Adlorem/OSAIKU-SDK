@@ -190,6 +190,11 @@ pub trait WindowApplication: Sized {
     fn images(&self) -> &'static [osaiku_ui::image::ImageSet] {
         &[]
     }
+    /// The letters of one `ui-text-area` with `drag-pointer`, by its element id,
+    /// asked for as the images are. Without them it has those of the window.
+    fn letters(&self) -> Option<(u32, &dyn osaiku_ui::text_area::Letters)> {
+        None
+    }
     /// Pictures for this frame, borrowed from the window while it is drawn.
     fn pictures(&self) -> Option<&dyn osaiku_ui::image::PictureSource> {
         None

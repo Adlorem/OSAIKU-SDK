@@ -5,6 +5,7 @@ use osaiku_ui::{
     font::ui_text_run,
     layout::Rect,
     paint::{Painter, RoundedShape},
+    text_area::LetterPicture,
 };
 
 #[repr(C)]
@@ -267,7 +268,12 @@ pub struct GpuPainter<'a, F: FnMut(&mut Command) -> Result<(), u32>> {
     error: Option<u32>,
     commands: &'a mut [Command; COMMAND_CAPACITY],
     count: usize,
+    /// The coverage of an application's own letters until their commands have gone.
+    letters: &'a mut [u8],
+    lettered: usize,
 }
+/// Room for the letters of a full batch at the usual sizes.
+pub const LETTER_ROOM: usize = 4096;
 impl<'a, F: FnMut(&mut Command) -> Result<(), u32>> GpuPainter<'a, F> {
     /// Borrow process-owned scratch. Keeping this array in the painter creates
     /// multiple 4352-byte stack copies during construction, retry and finish.
@@ -279,7 +285,15 @@ impl<'a, F: FnMut(&mut Command) -> Result<(), u32>> GpuPainter<'a, F> {
             error: None,
             commands,
             count: 0,
+            letters: &mut [],
+            lettered: 0,
         }
+    }
+    /// Draw the letters that an application brings (`text_area::Letters`) as
+    /// letters. Without this room every letter becomes many small rectangles.
+    pub fn with_letters(mut self, room: &'a mut [u8]) -> Self {
+        self.letters = room;
+        self
     }
     pub(crate) fn page_with_video(&mut self, pixels: usize) {
         self.video_page = pixels;
@@ -313,6 +327,7 @@ impl<'a, F: FnMut(&mut Command) -> Result<(), u32>> GpuPainter<'a, F> {
             self.error = Some(e);
         }
         self.count = 0;
+        self.lettered = 0;
     }
     fn emit(&mut self, mut c: Command, clip: Rect) {
         let clip = clip.intersect(self.viewport);
@@ -328,6 +343,15 @@ impl<'a, F: FnMut(&mut Command) -> Result<(), u32>> GpuPainter<'a, F> {
             self.count += 1;
         }
     }
+}
+/// Whatever has no command of its own, in rectangles.
+struct Rectangles<'a, P>(&'a mut P);
+impl<P: Painter> Painter for Rectangles<'_, P> {
+    fn fill_alpha(&mut self, rect: Rect, color: u32, alpha: u8, clip: Rect) {
+        self.0.fill_alpha(rect, color, alpha, clip);
+    }
+    fn text(&mut self, _: Rect, _: &str, _: u16, _: u32, _: Rect) {}
+    fn line(&mut self, _: (i32, i32), _: (i32, i32), _: u32, _: Rect) {}
 }
 impl<F: FnMut(&mut Command) -> Result<(), u32>> Painter for GpuPainter<'_, F> {
     fn visible(&self, bounds: Rect) -> bool {
@@ -376,6 +400,46 @@ impl<F: FnMut(&mut Command) -> Result<(), u32>> Painter for GpuPainter<'_, F> {
                 clip,
             );
         }
+    }
+    fn letter(&mut self, at: (i32, i32), picture: &LetterPicture<'_>, color: u32, clip: Rect) {
+        let ink = Rect {
+            x: at.0 + picture.left,
+            y: at.1 + picture.top,
+            width: picture.width,
+            height: picture.height,
+        };
+        let seen = ink.intersect(clip);
+        if seen.width == 0 || seen.height == 0 || !self.visible(seen) {
+            return;
+        }
+        let len = LetterPicture::bytes(ink.width, ink.height);
+        let Some(coverage) = picture.coverage.get(..len) else {
+            return;
+        };
+        if ink.width.max(ink.height) > LetterPicture::MAX_SIDE || len > self.letters.len() {
+            // Its size is for a card that takes no such letter: as rectangles.
+            return Rectangles(self).letter(at, picture, color, clip);
+        }
+        if self.count == COMMAND_CAPACITY || self.letters.len() - self.lettered < len {
+            self.flush();
+        }
+        let room = &mut self.letters[self.lettered..self.lettered + len];
+        room.copy_from_slice(coverage);
+        let data = room.as_ptr();
+        self.lettered += len;
+        self.emit(
+            Command {
+                op: 4,
+                color,
+                rect: rect(ink),
+                data,
+                len,
+                // One pixel of coverage to one of the window; the size is a mark only.
+                params: [255, ink.height, 1, 0, 0, 0, 0, 0],
+                ..Command::EMPTY
+            },
+            clip,
+        );
     }
     fn line(&mut self, from: (i32, i32), to: (i32, i32), color: u32, clip: Rect) {
         // Geometry, not CPU rasterization: emit Bresenham's exact pixel quads.

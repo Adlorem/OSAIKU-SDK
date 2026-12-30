@@ -242,6 +242,26 @@ while no menu is open, and `edit::AWAY` for a press where nothing takes it. A
 press on a control gives only the event of that control. An editor that stays
 open ignores both.
 
+### Letters of another font
+
+The lines are drawn in the font of the system. To write in a font of the computer,
+give the element `drag-pointer`, load the font on a worker with
+`osaiku_letters::Letters::load`, and use it in three places:
+
+1. Measure with `text_area::Type { size, letters }`. Every function above that took a
+   text size takes this too, and a plain `u16` still means the font of the system.
+2. Return `(id, letters)` from `WindowApplication::letters`. The runtime then draws the
+   lines of that area with them.
+3. With `drag-pointer` a `CARET` or `SELECT` carries the place in the text box, because
+   the system does not know the letters. `Event::area_place` reads it, and
+   `Frame::source_at(text, type, place)` gives the offset in the whole text. This works
+   for the font of the system as well, so one path is enough.
+
+The height of a line stays `text_area::line_height(size)`, and a character that the font
+lacks looks as in the rest of the window. Without `drag-pointer` nothing changes.
+Installable applications that use it on a `ui-text-area` require WINDOW protocol 1.4.
+Only one area of a window can have letters of its own.
+
 For a text of one line, such as a name or an address, keep the bytes and a
 `Selection`, and pass each event to `osaiku_runtime::text_line::edit`. It types,
 erases, moves, selects and uses the clipboard, and answers `None` for what the
