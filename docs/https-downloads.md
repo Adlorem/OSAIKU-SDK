@@ -20,8 +20,9 @@ let mut part = client.part("https://packages.example/hello.osapp", from, bytes)?
   There is no list of public authorities. Without a known time there is no
   connection.
 - Nothing about the wanted file is sent before the certificate is accepted.
-- `body` gets exactly the asked range. A redirect, a compressed or chunked
-  answer, another range and a connection that ends early are errors.
+- By default `body` gets exactly the requested range up to the end of the file.
+  A redirect, a compressed or chunked answer, a different start offset and a
+  connection that ends early are errors.
 
 TLS says who the server is and that nobody on the way read or changed the
 bytes. It never says that a package may be installed: the signature and the
@@ -38,6 +39,16 @@ A file comes in parts because one network permission carries at most 8 MiB and
 60 seconds. Pass the first `part.total()` to `part.expect_total(size)` before receiving
 any subsequent part. The client rejects a different length before delivering
 any of that part. Check the digest of the whole file at the end.
+
+Some servers limit the number of bytes in one response. To accept a shorter
+range, call `part.allow_shorter_range(minimum_bytes)` before receiving it.
+The response must still start at the requested offset, fit in the requested
+range and have matching `Content-Length` and `Content-Range`. Choose a minimum
+to bound the number of requests. The final range can be smaller if it reaches
+the end of the file. Count the bytes delivered to `body` and use the next
+offset for the following request. With this option, `part.is_done()` means
+the response is complete. Compare the next offset with `part.total()` to
+find out whether the file is complete.
 
 ## What the program needs
 

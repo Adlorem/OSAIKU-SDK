@@ -9,6 +9,8 @@ pub(crate) struct Response {
     head: Vec<u8>,
     from: u64,
     asked: u64,
+    /// A caller may opt in to a server cap. Strict by default.
+    pub(crate) minimum: u64,
     /// Size reported in an earlier range of this download.
     pub(crate) expected: Option<u64>,
     /// Known once the head is complete.
@@ -21,6 +23,7 @@ impl Response {
             head: Vec::new(),
             from,
             asked,
+            minimum: asked,
             expected: None,
             total: None,
             left: 0,
@@ -49,7 +52,10 @@ impl Response {
                     self.head.extend_from_slice(prefix);
                     return Ok(());
                 };
-                (end, head(&prefix[..end - 2], self.from, self.asked)?)
+                (
+                    end,
+                    head(&prefix[..end - 2], self.from, self.asked, self.minimum)?,
+                )
             } else {
                 // Check the previous three bytes too when the separator splits.
                 let before = self.head.len();
@@ -66,7 +72,7 @@ impl Response {
                 let end = search + end;
                 (
                     end - before,
-                    head(&self.head[..end - 2], self.from, self.asked)?,
+                    head(&self.head[..end - 2], self.from, self.asked, self.minimum)?,
                 )
             };
             if self.expected.is_some_and(|expected| expected != total) {
@@ -97,7 +103,7 @@ fn end_of_head(bytes: &[u8]) -> Option<usize> {
 }
 
 /// The whole length of the file and the length of this part.
-fn head(head: &[u8], from: u64, asked: u64) -> Result<(u64, u64), Error> {
+fn head(head: &[u8], from: u64, asked: u64, minimum: u64) -> Result<(u64, u64), Error> {
     let head = core::str::from_utf8(head).map_err(|_| Error::Answer)?;
     let mut lines = head.split_terminator("\r\n");
     let clean = |line: &str| !line.bytes().any(|b| (b < 32 && b != b'\t') || b == 127);
@@ -151,13 +157,16 @@ fn head(head: &[u8], from: u64, asked: u64) -> Result<(u64, u64), Error> {
     else {
         return Err(Error::Answer);
     };
-    // Exactly the asked part, shorter only at the end of the file.
+    // A cap can shorten the range, never move it or change its declared size.
     let expected = total
         .checked_sub(from)
         .map(|left| left.min(asked))
         .filter(|expected| *expected != 0)
         .ok_or(Error::Answer)?;
-    if first != from || length != expected || last != from + expected - 1 {
+    if first != from
+        || !(minimum.min(expected)..=expected).contains(&length)
+        || last != from + length - 1
+    {
         return Err(Error::Answer);
     }
     Ok((total, length))
@@ -198,6 +207,48 @@ mod tests {
         }
         let (_, short) = read(&text.as_bytes()[..text.len() - 1], 7).unwrap();
         assert!(!short.is_done());
+    }
+    #[test]
+    fn a_server_cap_is_opt_in_and_must_match_both_length_fields() {
+        let text = answer("Content-Length: 2\r\nContent-Range: bytes 10-11/99") + "ab";
+        assert!(read(text.as_bytes(), 1).is_err());
+        for step in 1..=text.len() {
+            let mut r = Response::new(10, 3);
+            r.minimum = 2;
+            r.expected = Some(99);
+            let mut body = vec![];
+            for bytes in text.as_bytes().chunks(step) {
+                r.push(bytes, &mut |b| body.extend_from_slice(b)).unwrap();
+            }
+            assert!(r.is_done());
+            assert_eq!(body, b"ab");
+            assert_eq!(r.total(), Some(99));
+        }
+        for (length, span) in [
+            (0, "10-10/99"),
+            (1, "10-10/99"),
+            (2, "11-12/99"),
+            (2, "10-12/99"),
+            (2, "10-11/100"),
+            (4, "10-13/99"),
+        ] {
+            let mut r = Response::new(10, 3);
+            r.minimum = 2;
+            r.expected = Some(99);
+            let text = answer(&format!(
+                "Content-Length: {length}\r\nContent-Range: bytes {span}"
+            ));
+            assert_eq!(
+                r.push(text.as_bytes(), &mut |_| panic!()),
+                Err(Error::Answer)
+            );
+        }
+        let mut tail = Response::new(98, 3);
+        tail.minimum = 2;
+        let last = answer("Content-Length: 1\r\nContent-Range: bytes 98-98/99") + "z";
+        tail.push(last.as_bytes(), &mut |b| assert_eq!(b, b"z"))
+            .unwrap();
+        assert!(tail.is_done());
     }
     #[test]
     fn a_changed_file_length_stops_the_part_before_delivering_bytes() {
