@@ -5,7 +5,7 @@
 //!
 //! Without anybody to answer, every call fails with `SYSCALL_ERR_NOT_SUPPORTED`.
 extern crate std;
-use crate::{abi::*, picker, pointer, private_data};
+use crate::{abi::*, fonts, picker, pointer, private_data};
 use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock},
     thread::{current, ThreadId},
@@ -22,6 +22,9 @@ pub trait System: Send + Sync {
     fn monotonic_ms(&self) -> Result<u64, isize>;
     fn log(&self, message: &str) -> isize;
     fn pointer(&self, element: u32, shape: pointer::Shape);
+    fn fonts(&self, _request: fonts::Request<'_>) -> Result<u64, isize> {
+        Err(SYSCALL_ERR_NOT_SUPPORTED)
+    }
 }
 
 /// With the window thread.

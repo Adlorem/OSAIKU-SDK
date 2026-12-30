@@ -1,6 +1,8 @@
 //! The computer around the window: its files, the person's choices in Files, the
 //! private data of the application, the clock and the log.
 use osaiku_runtime::{
+    abi::*,
+    fonts::{self, Entry, Kind},
     host::System,
     launch::permission as p,
     packages::status,
@@ -64,6 +66,10 @@ struct State {
     full: bool,
     log: Vec<String>,
     pointer: (u32, Shape),
+    fonts: Vec<(Entry, Vec<u8>)>,
+    font_changes: u64,
+    font_part: Option<(Entry, Vec<u8>)>,
+    administrator: bool,
 }
 
 /// Copies of this value are the same computer. It outlives a window: open the
@@ -113,6 +119,10 @@ impl Computer {
             full: false,
             log: Vec::new(),
             pointer: (0, Shape::Arrow),
+            fonts: Vec::new(),
+            font_changes: 0,
+            font_part: None,
+            administrator: true,
         })))
     }
     fn state(&self) -> MutexGuard<'_, State> {
@@ -137,6 +147,31 @@ impl Computer {
     /// data `FAILED`.
     pub fn fill_disk(&self, full: bool) {
         self.state().full = full;
+    }
+    /// Whether the person at the computer is an administrator, as they are at
+    /// the beginning.
+    pub fn administrator(&self, yes: bool) {
+        self.state().administrator = yes;
+    }
+    /// A font for every program, as if an administrator had added it. The first
+    /// bytes of the file have to be those of a font.
+    pub fn add_font(&self, family: &str, style: &str, file: &[u8]) {
+        let kind = Kind::of(file).expect("the file of a font");
+        let entry = Entry::new(family, style, kind, file.len()).expect("a font with a name");
+        self.state().add_font(entry, file.to_vec()).expect("room");
+    }
+    pub fn remove_font(&self, family: &str, style: &str) {
+        let mut state = self.state();
+        let same = |e: &Entry| (e.family(), e.style()) == (family, style);
+        let place = state.fonts.iter().position(|(e, _)| same(e));
+        state.fonts.remove(place.expect("a font of that name"));
+        state.font_changes += 1;
+    }
+    /// The family and the style of every font, in the order in which they came.
+    pub fn font_names(&self) -> Vec<(String, String)> {
+        let state = self.state();
+        let name = |(e, _): &(Entry, Vec<u8>)| (e.family().into(), e.style().into());
+        state.fonts.iter().map(name).collect()
     }
     /// The lines that the application wrote to the log.
     pub fn log(&self) -> Vec<String> {
@@ -229,6 +264,7 @@ impl Computer {
         state.scopes.clear();
         state.staged = None;
         state.private_part = None;
+        state.font_part = None;
         state.pointer = (0, Shape::Arrow);
     }
     pub(crate) fn permissions(&self) -> u64 {
@@ -441,6 +477,100 @@ impl State {
     }
 }
 
+impl State {
+    fn add_font(&mut self, mut entry: Entry, file: Vec<u8>) -> Result<(), isize> {
+        self.admits(&entry)?;
+        if self.full {
+            return Err(SYSCALL_ERR_LIMIT_EXCEEDED);
+        }
+        self.font_changes += 1;
+        entry.id = self.font_changes;
+        self.fonts.push((entry, file));
+        Ok(())
+    }
+    fn admits(&self, new: &Entry) -> Result<(), isize> {
+        let same = |(e, _): &(Entry, Vec<u8>)| {
+            e.family().eq_ignore_ascii_case(new.family())
+                && e.style().eq_ignore_ascii_case(new.style())
+        };
+        if self.fonts.iter().any(same) {
+            Err(SYSCALL_ERR_INVALID_TARGET)
+        } else if self.fonts.len() == fonts::MAX_FONTS {
+            Err(SYSCALL_ERR_LIMIT_EXCEEDED)
+        } else {
+            Ok(())
+        }
+    }
+    fn font(&self, id: u64) -> Result<usize, isize> {
+        let place = self.fonts.iter().position(|(e, _)| e.id == id);
+        place.ok_or(SYSCALL_ERR_NOT_FOUND)
+    }
+    fn fonts(&mut self, request: fonts::Request<'_>) -> Result<u64, isize> {
+        use fonts::Request as R;
+        let manages = self.administrator && self.permissions & p::FONTS_WRITE != 0;
+        if !manages && matches!(request, R::Begin(_) | R::Write(..) | R::Remove(_)) {
+            return Err(SYSCALL_ERR_PERMISSION_DENIED);
+        }
+        match request {
+            R::State => Ok((self.font_changes + 1) | if manages { fonts::MANAGES } else { 0 }),
+            R::List(place, out) => {
+                let Some((entry, _)) = self.fonts.get(place as usize) else {
+                    return Ok(0);
+                };
+                *out = *entry;
+                Ok(1)
+            }
+            R::Read(id, at, out) => {
+                let (_, file) = &self.fonts[self.font(id)?];
+                if !(1..=fonts::PIECE).contains(&out.len()) {
+                    return Err(SYSCALL_ERR_INVALID_BUFFER);
+                }
+                let rest = file.get(at as usize..).unwrap_or(&[]);
+                let part = rest.len().min(out.len());
+                out[..part].copy_from_slice(&rest[..part]);
+                Ok(part as u64)
+            }
+            R::Begin(entry) => {
+                self.font_part = None;
+                if !entry.valid() {
+                    return Err(SYSCALL_ERR_INVALID_BUFFER);
+                }
+                self.admits(entry)?;
+                self.font_part = Some((*entry, Vec::new()));
+                Ok(0)
+            }
+            R::Write(at, bytes) => {
+                // Anything out of order ends the addition.
+                let part = self.font_part.take();
+                let (entry, mut file) = part.ok_or(SYSCALL_ERR_INVALID_STATE)?;
+                let rest = entry.length - file.len() as u64;
+                if at != file.len() as u64 || bytes.len() as u64 != rest.min(fonts::PIECE as u64) {
+                    return Err(SYSCALL_ERR_INVALID_STATE);
+                }
+                if at == 0 && Kind::of(bytes) != entry.kind() {
+                    return Err(SYSCALL_ERR_INVALID_BUFFER);
+                }
+                file.extend_from_slice(bytes);
+                if file.len() as u64 == entry.length {
+                    return self.add_font(entry, file).map(|()| 0);
+                }
+                self.font_part = Some((entry, file));
+                Ok(0)
+            }
+            R::Remove(id) => {
+                let place = self.font(id)?;
+                self.fonts.remove(place);
+                self.font_changes += 1;
+                Ok(0)
+            }
+            R::Cancel => {
+                self.font_part = None;
+                Ok(0)
+            }
+        }
+    }
+}
+
 impl System for Computer {
     fn picker(&self, request: &wire::Request, reply: &mut wire::Reply) -> isize {
         (reply.sequence, reply.token) = (request.sequence, request.token);
@@ -466,6 +596,9 @@ impl System for Computer {
     }
     fn pointer(&self, element: u32, shape: Shape) {
         self.state().pointer = (element, shape);
+    }
+    fn fonts(&self, request: fonts::Request<'_>) -> Result<u64, isize> {
+        self.state().fonts(request)
     }
 }
 
@@ -583,6 +716,47 @@ mod tests {
         let token = ask(&computer, open).1;
         computer.choose("a", true);
         assert_eq!(ask(&computer, with(token, wire::REPLACE, 0, b"x")).0, 3);
+    }
+    #[test]
+    fn everybody_uses_the_fonts_and_an_administrator_with_a_permission_adds_them() {
+        use fonts::Request as R;
+        let file = crate::font("Ala", "Bold", 700);
+        let entry = Entry::new("Ala", "Bold", Kind::TrueType, file.len()).unwrap();
+        fn ask(computer: &Computer, request: R<'_>) -> Result<u64, isize> {
+            System::fonts(computer, request)
+        }
+        let computer = opened("permissions = 0");
+        computer.add_font("Ala", "Regular", &file);
+        let mut first = Entry::EMPTY;
+        assert_eq!(ask(&computer, R::State).unwrap() & fonts::MANAGES, 0);
+        assert_eq!(ask(&computer, R::List(0, &mut first)), Ok(1));
+        assert_eq!(ask(&computer, R::List(1, &mut Entry::EMPTY)), Ok(0));
+        let mut part = [0; 10];
+        assert_eq!(ask(&computer, R::Read(first.id, 4, &mut part)), Ok(10));
+        assert_eq!(part, file[4..14]);
+        let denied = Err(SYSCALL_ERR_PERMISSION_DENIED);
+        assert_eq!(ask(&computer, R::Remove(first.id)), denied);
+        let computer = opened("permissions = 524288");
+        computer.administrator(false);
+        assert_eq!(ask(&computer, R::Begin(&entry)), denied);
+        computer.administrator(true);
+        assert_ne!(ask(&computer, R::State).unwrap() & fonts::MANAGES, 0);
+        assert_eq!(ask(&computer, R::Begin(&entry)), Ok(0));
+        assert!(
+            ask(&computer, R::Write(0, &file[1..])).is_err(),
+            "one byte less"
+        );
+        assert!(
+            ask(&computer, R::Write(0, &file)).is_err(),
+            "the addition has ended"
+        );
+        for expected in [Ok(0), Err(SYSCALL_ERR_INVALID_TARGET)] {
+            assert_eq!(ask(&computer, R::Begin(&entry)), expected);
+            let _ = ask(&computer, R::Write(0, &file));
+            assert_eq!(computer.font_names(), [("Ala".into(), "Bold".into())]);
+        }
+        computer.remove_font("Ala", "Bold");
+        assert!(computer.font_names().is_empty());
     }
     #[test]
     fn private_data_has_a_limit_and_no_file_is_an_answer_of_its_own() {

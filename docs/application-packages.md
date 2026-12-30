@@ -287,6 +287,7 @@ The permission bits are
 | 16 | 65536 | `NOTIFICATIONS` | telling the person something |
 | 17 | 131072 | `NOTIFICATIONS_READ` | reading the notifications of every program |
 | 18 | 262144 | `DISKS_WRITE` | formatting and dividing disks |
+| 19 | 524288 | `FONTS_WRITE` | adding and removing fonts for everybody |
 
 The host refuses unknown bits. None gives a program the bytes of a disk, control
 over other processes or a role in the system.
@@ -633,6 +634,30 @@ use; that needs no permission. `KEYBOARD_LAYOUT_WRITE` (bit 10) lets a package
 administrator `install` a layout file for everybody or `remove` an installed one.
 The system checks the file and saves it; ask for the `outcome`. The format is in
 `sdk/runtime/src/keyboard.rs`.
+
+## Fonts
+
+The windows are drawn with the font of the system. For a document a program can use
+the other fonts of the computer, which an administrator adds in the settings of the
+system; it needs no permission. Keep an `osaiku_runtime::fonts::Catalogue`, call its
+`refresh` when a list of fonts opens, and show `entries`: a family, a style, a weight.
+`fonts::load` reads the file of an entry into memory of the program, on a worker,
+because it waits for the disk. A file has at most 32 MiB, and it counts towards
+`memory_bytes`. The crate `osaiku-font` reads it and draws its letters:
+
+```rust
+let file = fonts::load(entry)?;
+let font = osaiku_font::Font::parse(file.bytes()).ok_or(NotAFont)?;
+```
+
+Save the family and the style in a document, never the `id`. A computer may not have
+the font, or its administrator may remove it: draw the document with another one and
+keep the name. A program that has read a font keeps it until it ends.
+
+`FONTS_WRITE` (bit 19) lets a package `add` and `remove` fonts for everybody, in the
+session of an administrator only. The system checks who asks, the size and the first
+bytes. Whether the rest can be read is for the package to find out with `osaiku-font`
+before it adds the file.
 
 ## Mouse pointer
 
