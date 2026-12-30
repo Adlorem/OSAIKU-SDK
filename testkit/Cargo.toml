@@ -1,0 +1,13 @@
+[package]
+name = "osaiku-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+osaiku-image = { path = "../image" }
+osaiku-runtime = { path = "../runtime" }
+osaiku-ui = { path = "../ui", default-features = false }
+
+[dev-dependencies]
+osaiku-ui = { path = "../ui", features = ["compiler"] }

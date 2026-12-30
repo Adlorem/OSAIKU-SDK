@@ -213,10 +213,18 @@ pub fn exchange_patiently_with(
 }
 /// `exchange` that waits for its turn. A file of many blocks needs this: the
 /// storage may be busy at any of them. Blocks only the calling thread.
-#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[cfg(not(target_os = "uefi"))]
 pub fn exchange_patiently(request: &Request) -> Result<Reply, isize> {
-    exchange_patiently_with(request, exchange, |us| {
-        crate::desktop::thread_sleep(us);
+    exchange_patiently_with(request, exchange, |_us| {
+        #[cfg(target_os = "none")]
+        crate::desktop::thread_sleep(_us);
+    })
+}
+#[cfg(not(any(target_os = "none", target_os = "uefi")))]
+pub fn exchange(request: &Request) -> Result<Reply, isize> {
+    let system = crate::host::system()?;
+    exchange_with(request, |request, reply| {
+        system.private_data(request, reply)
     })
 }
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]

@@ -2,7 +2,6 @@
 #![no_main]
 extern crate alloc;
 mod download;
-mod heap;
 pub mod messages {
     include!(concat!(env!("OUT_DIR"), "/messages.rs"));
 }
@@ -14,6 +13,10 @@ use osaiku_runtime::{
     hosted::WindowApplication, log_write, monotonic_ms, packaged::PackagedView, process_exit,
 };
 use osaiku_ui::{input, symbol, text_model::Text, Bindings, Error, Value};
+
+// The TLS library allocates.
+#[global_allocator]
+static HEAP: osaiku_heap::Heap = osaiku_heap::Heap::new();
 
 const URL: &str = env!("OSAIKU_HTTPS_URL");
 const ROOT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/root.der"));
@@ -157,9 +160,6 @@ impl Bindings for App {
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    if heap::start().is_none() {
-        process_exit(31)
-    }
     osaiku_runtime::hosted::run::<App>()
 }
 #[panic_handler]

@@ -15,6 +15,7 @@ struct Scratch {
     layout: Layout,
     layout_workspace: Workspace,
     metadata: Publication,
+    #[cfg_attr(target_os = "none", allow(dead_code))]
     band: [u8; MAX_TRANSFER],
     dirty: DirtyTracker,
     gpu_commands: [crate::gpu_painter::Command; crate::gpu_painter::COMMAND_CAPACITY],

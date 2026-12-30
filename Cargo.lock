@@ -297,12 +297,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
-name = "linked_list_allocator"
-version = "0.10.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9afa463f5405ee81cdb9cc2baf37e08ec7e4c8209442b5d72c04cfb2cd6e6286"
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -313,6 +307,13 @@ name = "opaque-debug"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
+
+[[package]]
+name = "osaiku-build"
+version = "0.1.0"
+dependencies = [
+ "osaiku-ui",
+]
 
 [[package]]
 name = "osaiku-driver-protocol"
@@ -350,6 +351,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "osaiku-heap"
+version = "0.1.0"
+dependencies = [
+ "osaiku-runtime",
+]
+
+[[package]]
 name = "osaiku-https"
 version = "0.1.0"
 dependencies = [
@@ -367,7 +375,8 @@ dependencies = [
 name = "osaiku-https-download"
 version = "0.1.0"
 dependencies = [
- "linked_list_allocator",
+ "osaiku-build",
+ "osaiku-heap",
  "osaiku-https",
  "osaiku-runtime",
  "osaiku-ui",
@@ -375,9 +384,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "osaiku-image"
+version = "0.1.0"
+
+[[package]]
 name = "osaiku-native-hello"
 version = "0.1.0"
 dependencies = [
+ "osaiku-build",
  "osaiku-runtime",
 ]
 
@@ -398,6 +412,7 @@ dependencies = [
 name = "osaiku-report-window"
 version = "0.1.0"
 dependencies = [
+ "osaiku-build",
  "osaiku-runtime",
  "osaiku-ui",
 ]
@@ -415,6 +430,15 @@ dependencies = [
  "osaiku-wifi-protocol",
  "sha2",
  "zeroize",
+]
+
+[[package]]
+name = "osaiku-testkit"
+version = "0.1.0"
+dependencies = [
+ "osaiku-image",
+ "osaiku-runtime",
+ "osaiku-ui",
 ]
 
 [[package]]
@@ -442,6 +466,7 @@ dependencies = [
 name = "osaiku-window-hello"
 version = "0.1.0"
 dependencies = [
+ "osaiku-build",
  "osaiku-runtime",
  "osaiku-ui",
 ]

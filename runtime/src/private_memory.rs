@@ -55,6 +55,24 @@ impl PrivateMemory {
         // SAFETY: as above, and the exclusive borrow excludes other views.
         unsafe { core::slice::from_raw_parts_mut(self.address as *mut u8, self.bytes) }
     }
+    /// Keep the memory until `reclaim`, or as long as the process lives.
+    pub fn leak(mut self) -> &'static mut [u8] {
+        let (address, bytes) = (self.bytes_mut().as_mut_ptr(), self.bytes);
+        core::mem::forget(self);
+        // SAFETY: nothing releases the mapping now, and nobody else refers to it.
+        unsafe { core::slice::from_raw_parts_mut(address, bytes) }
+    }
+    /// Own a leaked mapping again.
+    ///
+    /// # Safety
+    /// `address` comes from `leak` of a mapping made for so many `bytes`, and
+    /// nothing uses that memory any more.
+    pub unsafe fn reclaim(address: *mut u8, bytes: usize) -> Self {
+        Self {
+            address: address as u64,
+            bytes: bytes.next_multiple_of(4096),
+        }
+    }
 }
 impl Drop for PrivateMemory {
     fn drop(&mut self) {

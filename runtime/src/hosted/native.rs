@@ -1,5 +1,6 @@
 use super::*;
 use crate::{abi::*, application::*, ipc::ReceiveMode, process::*, session::*, *};
+use attention::Attention;
 use core::{
     cell::UnsafeCell,
     sync::atomic::{AtomicBool, Ordering},
@@ -22,26 +23,11 @@ static INQUIRY: Inquiry = Inquiry(UnsafeCell::new((
     questions::Answer::EMPTY,
 )));
 /// What is pasted into a field of one line, which holds less than this.
-struct Paste(UnsafeCell<[u8; 4096]>);
+struct Paste(UnsafeCell<[u8; attention::PASTE_BYTES]>);
 // As for WIRE: only the process's unique run() invocation accesses it.
 unsafe impl Sync for Paste {}
-static PASTE: Paste = Paste(UnsafeCell::new([0; 4096]));
+static PASTE: Paste = Paste(UnsafeCell::new([0; attention::PASTE_BYTES]));
 const INITD: ProcessId = ProcessId(1);
-
-struct State<A> {
-    window: WindowSession,
-    app: A,
-    language: u64,
-    current: Identity,
-    previous: Identity,
-    dirty: bool,
-    model_changed: bool,
-    visible: bool,
-    next_observation: u64,
-    tooltip: osaiku_ui::tooltip::State,
-    tooltip_geometry: u64,
-    menu_rest: osaiku_ui::menu::Rest,
-}
 
 /// Run the window-host protocol using the kernel-issued launch context.
 /// The image must already be admitted; this cannot grant authority.
@@ -58,9 +44,8 @@ pub fn run_with_surfaces<A: WindowApplication>() -> ! {
 }
 
 fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
-    if RUNNING.swap(true, Ordering::AcqRel)
-        || core::mem::size_of::<State<A>>() > PROCESS_SESSION_MEMORY_PAGE_SIZE as usize
-    {
+    const { assert!(fits::<A>(), "the state is larger than hosted::STATE_BYTES") };
+    if RUNNING.swap(true, Ordering::AcqRel) {
         process_exit(40);
     }
     let owner = process_self().unwrap_or_else(|_| process_exit(41));
@@ -106,7 +91,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                                 != state.tooltip_geometry
                                 || !state.visible
                             {
-                                state.tooltip.cancel()
+                                state.attention.tooltip.cancel()
                             } else {
                                 false
                             };
@@ -122,28 +107,11 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                 state.model_changed |= changed;
                 state.dirty |= changed;
             }
-            let changed = state.app.poll()
-                | if state.app.tooltips() && state.tooltip.active() {
-                    match monotonic_ms() {
-                        Ok(now) => state.tooltip.tick(now),
-                        Err(_) => state.tooltip.cancel(),
-                    }
-                } else {
-                    false
-                };
-            // The pointer stays on an entry of an open menu.
-            let rested = monotonic_ms()
-                .ok()
-                .and_then(|now| state.menu_rest.due(now))
-                .is_some_and(|event| {
-                    // The view may have been drawn again since the pointer came.
-                    let target = state.current;
-                    state
-                        .app
-                        .event(&osaiku_ui::input::Event { target, ..event })
-                });
-            state.model_changed |= changed | rested;
-            state.dirty |= changed | rested;
+            let polled = state.app.poll();
+            let now = monotonic_ms().ok();
+            let changed = polled | state.attention.tick(&mut state.app, state.current, now);
+            state.model_changed |= changed;
+            state.dirty |= changed;
             let retry_us = if retry.pending() {
                 retry.poll(
                     monotonic_ms().unwrap_or(u64::MAX),
@@ -161,22 +129,14 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
             } else {
                 notice.clear();
             }
-            let tooltip_interval = if state.tooltip.active() {
-                monotonic_ms()
-                    .ok()
-                    .and_then(|now| state.tooltip.interval_us(now))
-            } else {
-                None
-            };
-            let menu_interval = monotonic_ms()
+            let attention = monotonic_ms()
                 .ok()
-                .and_then(|now| state.menu_rest.interval_us(now));
+                .and_then(|now| state.attention.interval_us(now));
             if let Some(interval) = state
                 .app
                 .poll_interval_us()
                 .into_iter()
-                .chain(menu_interval)
-                .chain(tooltip_interval)
+                .chain(attention)
                 .chain((state.visible && state.dirty).then_some(retry_us.unwrap_or(50_000)))
                 .min()
             {
@@ -287,7 +247,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                     valid
                 });
                 let len = len.and_then(|len| {
-                    if state.app.tooltips() && state.tooltip.active() {
+                    if state.app.tooltips() && state.attention.tooltip.active() {
                         if let Some(offer) = offer.as_ref() {
                             decline_code.set(4000);
                             return RASTER
@@ -296,7 +256,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                                     len,
                                     offer.geometry.content.width,
                                     offer.geometry.content.height,
-                                    &mut state.tooltip,
+                                    &mut state.attention.tooltip,
                                 )
                                 .map_err(|e| log_present_failure(app_id, "tooltip", &e))
                                 .ok();
@@ -570,35 +530,12 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                                     && (event.target == state.current
                                         || event.target == state.previous)
                                 {
-                                    if state.app.tooltips() {
-                                        changed |= match monotonic_ms() {
-                                            Ok(now) => state.tooltip.event(&event, now),
-                                            Err(_) => state.tooltip.cancel(),
-                                        };
-                                    }
-                                    match monotonic_ms() {
-                                        Ok(now) => state.menu_rest.event(&event, now),
-                                        Err(_) => state.menu_rest.cancel(),
-                                    }
-                                    if event.kind != osaiku_ui::input::HOVER {
-                                        // Help activation belongs to the SDK. Preserve keyboard
-                                        // focus in the app without dispatching a business action.
-                                        let event = if event.kind == osaiku_ui::input::ACTIVATE
-                                            && event.action == osaiku_ui::tooltip::ACTION
-                                        {
-                                            osaiku_ui::input::Event {
-                                                kind: osaiku_ui::input::FOCUS,
-                                                ..event
-                                            }
-                                        } else {
-                                            event
-                                        };
-                                        changed |= if event.kind == osaiku_ui::input::FIELD {
-                                            field(&mut state.app, &event)
-                                        } else {
-                                            state.app.event(&event)
-                                        };
-                                    }
+                                    // SAFETY: run's process-wide guard uniquely
+                                    // owns PASTE forever.
+                                    let paste = unsafe { &mut *PASTE.0.get() };
+                                    let now = monotonic_ms().ok();
+                                    let app = &mut state.app;
+                                    changed |= state.attention.event(app, event, now, paste);
                                 }
                             }
                             let response = state.window.query(&command, changed);
@@ -704,19 +641,6 @@ fn answer(app: &mut impl WindowApplication, current: Identity) -> bool {
     false
 }
 
-/// Paste, copy or cut in a field of one line. True when the application changed.
-#[inline(never)]
-fn field(app: &mut impl WindowApplication, event: &osaiku_ui::input::Event) -> bool {
-    // SAFETY: run's process-wide guard uniquely owns PASTE forever.
-    let room = unsafe { &mut *PASTE.0.get() };
-    let done = crate::clipboard::field(event.value, app.field(event.element), room);
-    let changed = done
-        .keys(*event)
-        .fold(false, |changed, key| changed | app.event(&key));
-    clear(room);
-    changed
-}
-
 fn send(target: ProcessEndpoint, bytes: &[u8], handoff: bool, kind: u64, id: u64) {
     let report = crate::ipc::send_with_backpressure_report(
         || unsafe { crate::reply_slot::send_application_with_metadata(target, bytes, kind, id) },
@@ -789,9 +713,8 @@ unsafe fn open_state<A: WindowApplication>(
         model_changed: false,
         visible: true,
         next_observation: 0,
-        tooltip: osaiku_ui::tooltip::State::EMPTY,
+        attention: Attention::EMPTY,
         tooltip_geometry: 0,
-        menu_rest: osaiku_ui::menu::Rest::EMPTY,
     };
     // SAFETY: the caller's.
     unsafe { SessionPage::adopt(request, mapping, status, owner_pid, value) }

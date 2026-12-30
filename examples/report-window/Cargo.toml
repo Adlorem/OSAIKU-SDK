@@ -12,6 +12,7 @@ osaiku-runtime = { path = "../../runtime" }
 osaiku-ui = { path = "../../ui", default-features = false }
 
 [build-dependencies]
+osaiku-build = { path = "../../build" }
 osaiku-ui = { path = "../../ui", features = ["compiler"] }
 
 [[bin]]

@@ -1,7 +1,7 @@
 # Native window hello
 
 A complete `no_std` counter application using only `osaiku-runtime` and
-`osaiku-ui`. `build.rs` compiles `hello.ui.html` and `hello.ui.css`; Rust binds
+`osaiku-ui`. `build.rs` compiles `ui/hello.ui.html` and `ui/hello.ui.css`; Rust binds
 literal text, handles stable button IDs and supplies explicit shutdown readiness.
 Reset is disabled at zero; pointer and keyboard activation use the same controls.
 

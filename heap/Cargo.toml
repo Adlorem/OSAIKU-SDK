@@ -1,0 +1,8 @@
+[package]
+name = "osaiku-heap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+osaiku-runtime = { path = "../runtime" }

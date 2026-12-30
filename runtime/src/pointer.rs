@@ -180,6 +180,12 @@ pub fn show(element: u32, shape: Shape) {
     // SAFETY: this operation exchanges scalar values only.
     unsafe { crate::raw::syscall(SYSCALL, [SHOW, shape.index().into(), element.into(), 0, 0]) };
 }
+#[cfg(not(any(target_os = "none", target_os = "uefi")))]
+pub fn show(element: u32, shape: Shape) {
+    if let Ok(system) = crate::host::system() {
+        system.pointer(element, shape);
+    }
+}
 
 #[cfg(test)]
 mod tests {

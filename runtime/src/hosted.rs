@@ -2,6 +2,7 @@
 //! existing OSAIKU shell. The host authenticates its sender before using these
 //! operations. No shell authority, memory mapping or syscall is granted here.
 use crate::{compat::*, lifecycle::*, window::*};
+pub mod attention;
 mod gpu;
 mod raster;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
@@ -23,9 +24,37 @@ mod native;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub use native::{run, run_with_surfaces};
 
+/// What the runtime keeps for a window, together with the application.
+#[cfg_attr(not(all(target_arch = "x86_64", target_os = "none")), allow(dead_code))]
+struct State<A> {
+    window: WindowSession,
+    app: A,
+    language: u64,
+    current: osaiku_ui::Identity,
+    previous: osaiku_ui::Identity,
+    dirty: bool,
+    model_changed: bool,
+    visible: bool,
+    next_observation: u64,
+    attention: attention::Attention,
+    tooltip_geometry: u64,
+}
+const PAGE: usize = crate::session::PROCESS_SESSION_MEMORY_PAGE_SIZE as usize;
+/// The largest [`WindowApplication`]: the rest of its page belongs to the runtime.
+/// Keep more than this in a `Box` or in a static.
+pub const STATE_BYTES: usize = PAGE - core::mem::size_of::<State<()>>();
+/// Whether an application is small enough for [`run`], which refuses to compile
+/// a larger one.
+pub const fn fits<A>() -> bool {
+    core::mem::size_of::<State<A>>() <= PAGE
+}
+
 /// A single-window application in an image admitted by the OS deployment policy.
-/// State must fit one session page with host metadata. View scratch belongs in
-/// bounded process-image storage, never a Document-sized stack temporary.
+/// Its value may have [`STATE_BYTES`]. View scratch belongs in bounded
+/// process-image storage, never a Document-sized stack temporary.
+///
+/// One process has one window. The runtime calls every method on the thread of
+/// that window, one after another, so none of them may wait for long.
 pub trait WindowApplication: Sized {
     fn new() -> Self;
     /// Kernel-issued package/release/process identity, separate from each

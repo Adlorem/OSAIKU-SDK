@@ -20,10 +20,5 @@ fn main() {
         let len = document.encode(&mut wire).unwrap();
         std::fs::write(output.join(format!("{name}.ui.bin")), &wire[..len]).unwrap();
     }
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
-        let script = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())
-            .join("../../runtime/linker.ld");
-        println!("cargo:rerun-if-changed={}", script.display());
-        println!("cargo:rustc-link-arg=-T{}", script.display());
-    }
+    osaiku_build::link();
 }

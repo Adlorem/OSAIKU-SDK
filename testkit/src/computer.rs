@@ -1,0 +1,611 @@
+//! The computer around the window: its files, the person's choices in Files, the
+//! private data of the application, the clock and the log.
+use osaiku_runtime::{
+    host::System,
+    launch::permission as p,
+    packages::status,
+    picker::{self as wire, OpenScope},
+    pointer::Shape,
+    private_data as data,
+};
+use osaiku_ui::{symbol, Identity};
+use std::{
+    collections::BTreeMap,
+    string::String,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    vec::Vec,
+};
+
+/// How many file choices an application may hold at once.
+const SCOPES: usize = 64;
+/// Private data of a package that declares no `private_data_bytes`.
+const USUAL_PRIVATE_BYTES: usize = 4 << 20;
+
+/// What the application asks the person for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// Choose a file. With `write` the application can also save to it.
+    Open { write: bool },
+    /// Choose a folder for a new file, which would be called `name`.
+    Save { name: String },
+}
+
+#[derive(Clone)]
+struct Scope {
+    sequence: u64,
+    window: (u64, u64),
+    token: u64,
+    rights: u64,
+    /// The file, or the name that a new one is going to have.
+    name: String,
+    creates: bool,
+    version: u64,
+}
+struct Staged {
+    token: u64,
+    /// None while the length is not known.
+    total: Option<u64>,
+    bytes: Vec<u8>,
+}
+struct State {
+    now: u64,
+    /// Version and content.
+    files: BTreeMap<String, (u64, Vec<u8>)>,
+    versions: u64,
+    private: BTreeMap<String, Vec<u8>>,
+    private_limit: usize,
+    private_part: Option<(u64, String, Vec<u8>)>,
+    permissions: u64,
+    window: (u64, u64),
+    tokens: u64,
+    pending: Option<Scope>,
+    scopes: Vec<Scope>,
+    staged: Option<Staged>,
+    full: bool,
+    log: Vec<String>,
+    pointer: (u32, Shape),
+}
+
+/// Copies of this value are the same computer. It outlives a window: open the
+/// next one with [`crate::Desk::on`] to see what the application finds there.
+#[derive(Clone)]
+pub struct Computer(Arc<Mutex<State>>);
+impl Default for Computer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Computer {
+    /// An empty computer where the application may do everything.
+    pub fn new() -> Self {
+        Self::with(p::KNOWN, USUAL_PRIVATE_BYTES)
+    }
+    /// One that grants what this `package.toml` asks for and no more: pass
+    /// `include_str!("../package.toml")`. A permission that is missing there is
+    /// then missing here too.
+    pub fn for_package(manifest: &str) -> Self {
+        let number = |key: &str| {
+            manifest.lines().find_map(|line| {
+                let (name, value) = line.split_once('=')?;
+                let value = value.split('#').next()?.trim().replace('_', "");
+                (name.trim() == key).then(|| value.parse::<u64>().expect(key))
+            })
+        };
+        Self::with(
+            number("permissions").unwrap_or(0),
+            number("private_data_bytes").map_or(USUAL_PRIVATE_BYTES, |n| n as usize),
+        )
+    }
+    fn with(permissions: u64, private_limit: usize) -> Self {
+        Self(Arc::new(Mutex::new(State {
+            now: 1_000,
+            files: BTreeMap::new(),
+            versions: 0,
+            private: BTreeMap::new(),
+            private_limit,
+            private_part: None,
+            permissions,
+            window: (0, 0),
+            tokens: 0,
+            pending: None,
+            scopes: Vec::new(),
+            staged: None,
+            full: false,
+            log: Vec::new(),
+            pointer: (0, Shape::Arrow),
+        })))
+    }
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Put a file where the person can choose it.
+    pub fn put_file(&self, name: &str, bytes: &[u8]) {
+        self.state().store(name, bytes.to_vec());
+    }
+    pub fn file(&self, name: &str) -> Option<Vec<u8>> {
+        self.state().files.get(name).map(|(_, bytes)| bytes.clone())
+    }
+    /// A file in the private data of the application.
+    pub fn private_file(&self, name: &str) -> Option<Vec<u8>> {
+        self.state().private.get(name).cloned()
+    }
+    pub fn put_private_file(&self, name: &str, bytes: &[u8]) {
+        self.state().private.insert(name.into(), bytes.to_vec());
+    }
+    /// With `true` nothing more can be saved: files answer `NO_SPACE`, private
+    /// data `FAILED`.
+    pub fn fill_disk(&self, full: bool) {
+        self.state().full = full;
+    }
+    /// The lines that the application wrote to the log.
+    pub fn log(&self) -> Vec<String> {
+        self.state().log.clone()
+    }
+    /// The pointer over the picture with this `id`.
+    pub fn pointer(&self, element: &str) -> Shape {
+        let (id, shape) = self.state().pointer;
+        if id == symbol(element) {
+            shape
+        } else {
+            Shape::Arrow
+        }
+    }
+    pub fn now_ms(&self) -> u64 {
+        self.state().now
+    }
+
+    /// What the application waits for in the Files window, if it does.
+    pub fn asked(&self) -> Option<Asked> {
+        let state = self.state();
+        state.pending.as_ref().map(|ask| {
+            if ask.creates {
+                Asked::Save {
+                    name: ask.name.clone(),
+                }
+            } else {
+                Asked::Open {
+                    write: ask.rights & p::SELECTED_FILE_WRITE != 0,
+                }
+            }
+        })
+    }
+    pub(crate) fn choose(&self, name: &str, usb: bool) {
+        let mut state = self.state();
+        let mut scope = state.pending.take().expect("nobody asks for a file");
+        assert!(!scope.creates, "the application asks where to save");
+        let file = state.files.get(name);
+        scope.version = file.unwrap_or_else(|| panic!("no file {name}")).0;
+        scope.name = name.into();
+        if usb {
+            // Files on a USB stick are only read.
+            scope.rights &= !p::SELECTED_FILE_WRITE;
+        }
+        state.scopes.push(scope);
+    }
+    pub(crate) fn save_as(&self, name: &str) {
+        let mut state = self.state();
+        let mut scope = state.pending.take().expect("nobody asks where to save");
+        assert!(scope.creates, "the application asks which file to open");
+        // The person confirms that an existing file is replaced.
+        if let Some((version, _)) = state.files.get(name) {
+            scope.creates = false;
+            scope.version = *version;
+        }
+        scope.name = name.into();
+        state.scopes.push(scope);
+    }
+    pub(crate) fn cancel(&self) {
+        self.state().pending.take().expect("nobody asks for a file");
+    }
+    /// The scope of a file that Files opens with this application.
+    pub(crate) fn hand_over(&self, name: &str) -> OpenScope {
+        let mut state = self.state();
+        let version = state.files.get(name).expect("a file of that name").0;
+        state.tokens += 1;
+        let (window, token) = (state.window, state.tokens);
+        let rights = p::SELECTED_FILE_READ | (state.permissions & p::SELECTED_FILE_WRITE);
+        state.scopes.push(Scope {
+            sequence: 0,
+            window,
+            token,
+            rights,
+            name: name.into(),
+            creates: false,
+            version,
+        });
+        OpenScope {
+            sequence: token,
+            window: window.0,
+            incarnation: window.1,
+            token,
+        }
+    }
+    /// A new window. The choices of the last one end with it.
+    pub(crate) fn opened(&self, window: Identity) {
+        let mut state = self.state();
+        state.window = (window.window, window.incarnation);
+        state.pending = None;
+        state.scopes.clear();
+        state.staged = None;
+        state.private_part = None;
+        state.pointer = (0, Shape::Arrow);
+    }
+    pub(crate) fn permissions(&self) -> u64 {
+        self.state().permissions
+    }
+    pub(crate) fn advance(&self, ms: u64) {
+        self.state().now += ms;
+    }
+}
+
+impl State {
+    fn store(&mut self, name: &str, bytes: Vec<u8>) -> u64 {
+        self.versions += 1;
+        self.files.insert(name.into(), (self.versions, bytes));
+        self.versions
+    }
+    fn scope(&mut self, r: &wire::Request, right: u64) -> Result<&mut Scope, u64> {
+        let window = (r.window, r.incarnation);
+        self.scopes
+            .iter_mut()
+            .find(|s| s.token == r.token && s.window == window && s.rights & right != 0)
+            .ok_or(status::DENIED)
+    }
+    /// The chosen file, unless somebody else has replaced it since.
+    fn content(&self, scope: &Scope) -> Result<&[u8], u64> {
+        self.files
+            .get(&scope.name)
+            .filter(|(version, _)| *version == scope.version && !scope.creates)
+            .map(|(_, bytes)| bytes.as_slice())
+            .ok_or(status::STALE)
+    }
+    fn save(&mut self, r: &wire::Request, bytes: Vec<u8>) -> Result<(), u64> {
+        let scope = self.scope(r, p::SELECTED_FILE_WRITE)?.clone();
+        if !scope.creates {
+            self.content(&scope)?;
+        }
+        if self.full {
+            return Err(wire::NO_SPACE);
+        }
+        let version = self.store(&scope.name, bytes);
+        let scope = self.scope(r, p::SELECTED_FILE_WRITE)?;
+        (scope.version, scope.creates) = (version, false);
+        Ok(())
+    }
+    fn picker(&mut self, r: &wire::Request, reply: &mut wire::Reply) -> Result<(), u64> {
+        if (r.window, r.incarnation) != self.window || !r.canonical() {
+            return Err(status::DENIED);
+        }
+        let bytes = &r.bytes[..r.length as usize];
+        match r.operation {
+            wire::OPEN | wire::CREATE => {
+                let name = String::from_utf8_lossy(bytes).into_owned();
+                let ask = Scope {
+                    sequence: r.sequence,
+                    window: self.window,
+                    token: self.tokens + 1,
+                    rights: r.rights,
+                    name,
+                    creates: r.operation == wire::CREATE,
+                    version: 0,
+                };
+                // The same request again is the same question.
+                let same = |s: &&Scope| (s.sequence, s.rights) == (ask.sequence, ask.rights);
+                if let Some(known) = self.scopes.iter().find(same) {
+                    reply.token = known.token;
+                    return Ok(());
+                }
+                if let Some(known) = self.pending.as_ref().filter(same) {
+                    reply.token = known.token;
+                    return Err(status::BUSY);
+                }
+                if self.pending.is_some() || self.scopes.len() == SCOPES {
+                    return Err(status::BUSY);
+                }
+                if self.permissions & r.rights != r.rights {
+                    return Err(status::DENIED);
+                }
+                self.tokens += 1;
+                reply.token = self.tokens;
+                self.pending = Some(ask);
+                Err(status::BUSY)
+            }
+            wire::STATUS | wire::NAME | wire::CANCEL => {
+                if self.pending.as_ref().is_some_and(|s| s.token == r.token) {
+                    if r.operation == wire::CANCEL {
+                        self.pending = None;
+                        return Ok(());
+                    }
+                    return Err(status::BUSY);
+                }
+                let known = self.scopes.iter().position(|s| s.token == r.token);
+                let known = known.ok_or(status::STALE)?;
+                if r.operation == wire::NAME {
+                    let name = self.scopes[known].name.as_bytes();
+                    reply.bytes[..name.len()].copy_from_slice(name);
+                    reply.length = name.len() as u64;
+                } else if r.operation == wire::CANCEL {
+                    // An unfinished save ends first, and the choice with it.
+                    self.staged.take_if(|s| s.token == r.token);
+                    self.scopes.remove(known);
+                }
+                Ok(())
+            }
+            wire::READ | wire::SIZE => {
+                let scope = self.scope(r, p::SELECTED_FILE_READ)?.clone();
+                let file = self.content(&scope)?;
+                if r.operation == wire::SIZE {
+                    reply.bytes[..8].copy_from_slice(&(file.len() as u64).to_le_bytes());
+                    reply.length = 8;
+                    return Ok(());
+                }
+                let rest = file.get(r.offset as usize..).ok_or(status::STALE)?;
+                let part = rest.len().min(r.length as usize);
+                reply.bytes[..part].copy_from_slice(&rest[..part]);
+                reply.length = part as u64;
+                Ok(())
+            }
+            wire::REPLACE => self.save(r, bytes.to_vec()),
+            wire::BEGIN_REPLACE => {
+                self.staged = None;
+                let scope = self.scope(r, p::SELECTED_FILE_WRITE)?.clone();
+                if !scope.creates {
+                    self.content(&scope)?;
+                }
+                self.staged = Some(Staged {
+                    token: r.token,
+                    total: (r.offset != 0).then_some(r.offset),
+                    bytes: Vec::new(),
+                });
+                Ok(())
+            }
+            wire::WRITE | wire::END => {
+                // Anything out of order abandons the save.
+                let mut part = self.staged.take().ok_or(status::STALE)?;
+                self.scope(r, p::SELECTED_FILE_WRITE)?;
+                let end = r.offset + r.length;
+                let ends = r.operation == wire::END;
+                if part.token != r.token
+                    || part.bytes.len() as u64 != r.offset
+                    || part.total.is_some_and(|total| end > total || ends)
+                {
+                    return Err(status::STALE);
+                }
+                if self.full {
+                    return Err(wire::NO_SPACE);
+                }
+                part.bytes.extend_from_slice(bytes);
+                if ends || part.total == Some(end) {
+                    return self.save(r, part.bytes);
+                }
+                self.staged = Some(part);
+                Ok(())
+            }
+            // Pictures beside the chosen one are not part of this computer.
+            _ => Err(status::DENIED),
+        }
+    }
+    fn private(&mut self, r: &data::Request, reply: &mut data::Reply) -> Result<(), u64> {
+        let name = String::from_utf8_lossy(r.name()).into_owned();
+        let bytes = &r.bytes[..r.length as usize];
+        match r.operation {
+            data::READ => {
+                let file = self.private.get(&name).ok_or(status::UNAVAILABLE)?;
+                let rest = file.get(r.offset as usize..).unwrap_or(&[]);
+                let part = rest.len().min(r.length as usize);
+                reply.bytes[..part].copy_from_slice(&rest[..part]);
+                reply.length = part as u64;
+                Ok(())
+            }
+            data::REPLACE => self.keep(name, bytes.to_vec()),
+            data::STAGE | data::PUBLISH => {
+                let part = self.private_part.take();
+                let mut part = match part.filter(|p| (p.0, &p.1) == (r.sequence, &name)) {
+                    Some(part) if part.2.len() as u64 == r.offset => part,
+                    None if r.offset == 0 => (r.sequence, name, Vec::new()),
+                    _ => return Err(status::STALE),
+                };
+                part.2.extend_from_slice(bytes);
+                if part.2.len() > self.private_limit {
+                    return Err(status::BUSY);
+                }
+                if r.operation == data::PUBLISH {
+                    return self.keep(part.1, part.2);
+                }
+                self.private_part = Some(part);
+                Ok(())
+            }
+            data::DISCARD => {
+                self.private_part = None;
+                Ok(())
+            }
+            _ => Err(status::DENIED),
+        }
+    }
+    fn keep(&mut self, name: String, bytes: Vec<u8>) -> Result<(), u64> {
+        let old = self.private.get(&name).map(Vec::len);
+        let used: usize = self.private.values().map(Vec::len).sum();
+        let grows = bytes.len() >= old.unwrap_or(0);
+        if (old.is_none() && self.private.len() == data::MAX_FILES)
+            || (grows && used - old.unwrap_or(0) + bytes.len() > self.private_limit)
+        {
+            // The system answers the same as for a store that is in use.
+            return Err(status::BUSY);
+        }
+        if self.full && !bytes.is_empty() {
+            return Err(status::FAILED);
+        }
+        self.private.insert(name, bytes);
+        Ok(())
+    }
+}
+
+impl System for Computer {
+    fn picker(&self, request: &wire::Request, reply: &mut wire::Reply) -> isize {
+        (reply.sequence, reply.token) = (request.sequence, request.token);
+        if let Err(status) = self.state().picker(request, reply) {
+            reply.status = status;
+        }
+        0
+    }
+    fn private_data(&self, request: &data::Request, reply: &mut data::Reply) -> isize {
+        reply.sequence = request.sequence;
+        reply.status = match self.state().private(request, reply) {
+            Ok(()) => status::OK,
+            Err(status) => status,
+        };
+        0
+    }
+    fn monotonic_ms(&self) -> Result<u64, isize> {
+        Ok(self.state().now)
+    }
+    fn log(&self, message: &str) -> isize {
+        self.state().log.push(message.into());
+        0
+    }
+    fn pointer(&self, element: u32, shape: Shape) {
+        self.state().pointer = (element, shape);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{boxed::Box, vec};
+
+    const WINDOW: Identity = Identity {
+        owner: 7,
+        window: 3,
+        incarnation: 1,
+        epoch: 1,
+        revision: 0,
+    };
+    fn ask(computer: &Computer, change: impl FnOnce(&mut wire::Request)) -> (u64, u64, Vec<u8>) {
+        let mut request = Box::new(wire::Request::EMPTY);
+        (request.window, request.incarnation) = (WINDOW.window, WINDOW.incarnation);
+        change(&mut request);
+        let system = computer.clone();
+        let reply = wire::exchange_with(&request, |r, out| System::picker(&system, r, out));
+        let reply = reply.expect("a reply that the SDK accepts");
+        let bytes = reply.bytes[..reply.length as usize].to_vec();
+        (reply.status, reply.token, bytes)
+    }
+    fn opened(manifest: &str) -> Computer {
+        let computer = Computer::for_package(manifest);
+        computer.opened(WINDOW);
+        computer
+    }
+    fn open(r: &mut wire::Request) {
+        r.rights = p::SELECTED_FILE_READ | p::SELECTED_FILE_WRITE;
+    }
+    fn with(
+        token: u64,
+        operation: u64,
+        offset: u64,
+        bytes: &[u8],
+    ) -> impl FnOnce(&mut wire::Request) + '_ {
+        move |r| {
+            (r.token, r.operation, r.offset) = (token, operation, offset);
+            r.length = bytes.len() as u64;
+            r.bytes[..bytes.len()].copy_from_slice(bytes);
+        }
+    }
+
+    #[test]
+    fn a_choice_waits_for_the_person_and_ends_with_the_window() {
+        let computer = opened("permissions = 3 # files");
+        computer.put_file("cat.txt", b"meow");
+        let (status, token, _) = ask(&computer, open);
+        assert_eq!(status, status::BUSY);
+        assert_eq!(computer.asked(), Some(Asked::Open { write: true }));
+        assert_eq!(ask(&computer, open), (status::BUSY, token, vec![]));
+        computer.choose("cat.txt", false);
+        assert_eq!(ask(&computer, with(token, wire::STATUS, 0, &[])).0, 0);
+        assert_eq!(
+            ask(&computer, with(token, wire::NAME, 0, &[])).2,
+            b"cat.txt"
+        );
+        let read = |offset| {
+            ask(&computer, |r| {
+                (r.token, r.operation, r.offset, r.length) = (token, wire::READ, offset, 3);
+            })
+        };
+        assert_eq!(read(0).2, b"meo");
+        assert_eq!(read(3).2, b"w");
+        assert_eq!(read(4), (status::OK, token, vec![]));
+        assert_eq!(read(5).0, status::STALE);
+        computer.opened(WINDOW);
+        assert_eq!(read(0).0, status::DENIED);
+        assert_eq!(
+            ask(&computer, with(token, wire::STATUS, 0, &[])).0,
+            status::STALE
+        );
+    }
+    #[test]
+    fn a_save_is_whole_or_does_not_happen() {
+        let computer = opened("permissions = 3");
+        computer.put_file("a", b"old");
+        let (_, token, _) = ask(&computer, |r| {
+            (r.operation, r.rights, r.length) = (wire::CREATE, p::SELECTED_FILE_WRITE, 1);
+            r.bytes[0] = b'n';
+        });
+        assert_eq!(computer.asked(), Some(Asked::Save { name: "n".into() }));
+        computer.save_as("a");
+        let step = |operation, offset, bytes: &[u8]| {
+            ask(&computer, with(token, operation, offset, bytes)).0
+        };
+        let part = [7; 4096];
+        assert_eq!(step(wire::BEGIN_REPLACE, 5000, &[]), 0);
+        assert_eq!(step(wire::WRITE, 0, &part), 0);
+        assert_eq!(computer.file("a").unwrap(), b"old");
+        assert_eq!(step(wire::WRITE, 0, &part), status::STALE, "out of order");
+        assert_eq!(step(wire::WRITE, 4096, &part[..904]), status::STALE);
+        assert_eq!(step(wire::BEGIN_REPLACE, 0, &[]), 0);
+        assert_eq!(step(wire::WRITE, 0, &part), 0);
+        assert_eq!(step(wire::END, 4096, &[]), 0);
+        assert_eq!(computer.file("a").unwrap(), part);
+        computer.fill_disk(true);
+        assert_eq!(step(wire::REPLACE, 0, b"new"), wire::NO_SPACE);
+        computer.fill_disk(false);
+        assert_eq!(step(wire::REPLACE, 0, b"new"), 0);
+        // Another program saves the same file.
+        computer.put_file("a", b"other");
+        assert_eq!(step(wire::REPLACE, 0, b"mine"), status::STALE);
+        assert_eq!(computer.file("a").unwrap(), b"other");
+    }
+    #[test]
+    fn a_missing_permission_and_a_usb_stick_refuse() {
+        let computer = opened("permissions = 1");
+        assert_eq!(ask(&computer, open).0, status::DENIED);
+        let computer = opened("permissions = 3");
+        computer.put_file("a", b"old");
+        let token = ask(&computer, open).1;
+        computer.choose("a", true);
+        assert_eq!(ask(&computer, with(token, wire::REPLACE, 0, b"x")).0, 3);
+    }
+    #[test]
+    fn private_data_has_a_limit_and_no_file_is_an_answer_of_its_own() {
+        let computer = opened("private_data_bytes = 10_000");
+        let send = |r: &data::Request| {
+            data::exchange_with(r, |r, out| System::private_data(&computer, r, out))
+        };
+        let put = |name: &str, bytes: &[u8]| data::replace_with(9, name.as_bytes(), bytes, send);
+        let mut read = data::Request {
+            sequence: 1,
+            operation: data::READ,
+            length: 4096,
+            ..data::Request::EMPTY
+        };
+        read.name[0] = b'a';
+        assert_eq!(send(&read).unwrap().status, status::UNAVAILABLE);
+        put("a", &[1; 9000]).unwrap();
+        assert_eq!(send(&read).unwrap().length, 4096);
+        assert_eq!(put("b", &[2; 2000]), Err(status::BUSY));
+        assert_eq!(put("a", &[3; 10_001]), Err(status::BUSY));
+        assert_eq!(computer.private_file("a").unwrap(), [1; 9000]);
+        put("a", &[]).unwrap();
+        put("b", &[2; 10_000]).unwrap();
+        assert_eq!(computer.private_file("a").unwrap(), b"");
+    }
+}

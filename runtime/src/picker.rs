@@ -306,7 +306,12 @@ pub fn exchange_into(r: &Request, out: &mut Reply) -> Result<(), isize> {
         code
     })
 }
-#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+#[cfg(not(any(target_os = "none", target_os = "uefi")))]
+pub fn exchange_into(r: &Request, out: &mut Reply) -> Result<(), isize> {
+    let system = crate::host::system()?;
+    exchange_into_with(r, out, |r, out| system.picker(r, out))
+}
+#[cfg(not(target_os = "uefi"))]
 pub fn exchange(r: &Request) -> Result<Reply, isize> {
     let mut out = Reply::EMPTY;
     exchange_into(r, &mut out)?;
