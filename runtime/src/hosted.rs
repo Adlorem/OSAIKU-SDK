@@ -195,6 +195,12 @@ pub trait WindowApplication: Sized {
     fn images(&self) -> &'static [osaiku_ui::image::ImageSet] {
         &[]
     }
+    /// What one `ui-text-input` shows in the picture alone, by its element id: a
+    /// password while its eye is on (`osaiku_ui::password`). The view keeps the
+    /// dots, so nobody who reads the window finds the characters.
+    fn private_text(&self) -> Option<(u32, &str)> {
+        None
+    }
     /// The letters of one `ui-text-area` with `drag-pointer`, by its element id,
     /// asked for as the images are. Without them it has those of the window.
     fn letters(&self) -> Option<(u32, &dyn osaiku_ui::text_area::Letters)> {

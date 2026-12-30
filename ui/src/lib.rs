@@ -26,6 +26,7 @@ pub mod menu;
 pub mod notice;
 pub mod package_icon;
 pub mod paint;
+pub mod password;
 mod pixel_control;
 pub mod raster;
 pub mod report;

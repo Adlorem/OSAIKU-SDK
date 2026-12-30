@@ -107,7 +107,10 @@ impl Measurements {
             } else if s.height != u16::MAX {
                 s.height as u32
             } else if n.kind == Kind::VirtualList {
-                u32::from(view.lists[n.value as usize].item_height) + top + bottom
+                let list = view.lists[n.value as usize];
+                // One that takes what is left needs a row, any other one all.
+                let rows = if s.grow { 1 } else { list.total };
+                rows * u32::from(list.item_height) + top + bottom
             } else if !n.kind.container() {
                 match n.kind {
                     Kind::Chart => 120,

@@ -490,8 +490,12 @@ impl<A: WindowApplication> Desk<A> {
             .with_accent(self.theme.1)
             .with_images(app.images())
             .with_pictures(app.pictures());
-        match app.letters() {
+        let scene = match app.letters() {
             Some((element, letters)) => scene.with_letters(element, letters),
+            None => scene,
+        };
+        match app.private_text() {
+            Some((element, text)) => scene.with_private_text(element, text),
             None => scene,
         }
     }

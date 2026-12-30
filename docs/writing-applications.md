@@ -167,7 +167,8 @@ What to know before you draw the first window:
   view. It has the look of the system for buttons, fields, sliders and switches, and
   classes for the rest: `action`, `action-primary`, `action-toggle`, `toolbar`,
   `menu-bar`, `card`, `panel`, `chip`, `status-bar`, `tab-strip`, `search-box`,
-  `list-row`. Your own file is then mostly layout.
+  `list-row`. Your own file is then mostly layout. A password has
+  [a field of its own](ui-v1.md#password-field) with an eye that shows it.
 - **A button with an icon** is a list item: see `brush` in
   [paint.ui.html](../examples/paint/ui/paint.ui.html). The word in it is not seen,
   but whoever cannot see the icon needs it.

@@ -201,10 +201,39 @@ edit; a text longer than the field then shows its end. While nothing is typed an
 application may show a hint in the field and bind `selected` to say so: the
 caret stands before the hint. A field with something to act on is a
 `.text-field`, 36 px tall with 18 px text. A search is a `.search-box` that holds
-a `ui-icon.search-icon` and a `ui-text-input.search-input`.
+a `ui-icon.search-icon` and a `ui-text-input.search-input`. A password is a
+`.password-box`, see [below](#password-field).
 The text-only `text_model` binder formats bounded labels without a
 Document-sized stack temporary. Its `matches` verifier checks a submitted
 recipe against a trusted template/model while allowing focus and scroll state.
+
+## Password field
+
+`osaiku_ui::password` has a field for passwords with an eye in it. A press on the
+eye shows what has been typed, the next one hides it:
+
+```html
+<div class="password-box" id="password-box" bind:selected="password-focused">
+  <ui-text-input class="password-input" id="password" action="password" bind:text="password-mask"></ui-text-input>
+  <ui-list-item class="password-eye" id="password-eye" action="password-eye">
+    <ui-icon class="password-icon" id="password-icon" bind:text="password-icon"></ui-icon>
+    <span class="action-name" id="password-eye-name" bind:text="password-eye-name"></span>
+  </ui-list-item>
+</div>
+```
+
+The application keeps a `Password<N>` of at most `N` bytes. `push` and `pop` take
+what is typed, `toggle` belongs to the eye, `clear` erases it, as dropping it does.
+`mask` writes one dot for each character and `icon` names the picture of the eye.
+Its two pictures are `password::ICONS`; `image::join` puts them behind the
+application's own. The word for the eye is the application's. After a press on the
+eye with the pointer put the focus back into the field, so that the typing goes on.
+
+The view never gets the password, also not a shown one: whoever reads the window,
+such as the assistant, gets the dots. Return `Password::revealed` with the id of the
+field from `WindowApplication::private_text`. Then the picture of that one field has
+the characters. A screenshot shows what is on the screen, so hide the password
+again when the field closes; `clear` does it.
 
 ## Multi-line text: `ui-text-area`
 
@@ -430,6 +459,12 @@ Resizing recomputes the viewport and requested rows; no screen coordinates or
 manual repositioning of each item are required. Rows have a fixed height.
 When scrolling is needed, rows reserve the scrollbar's eight-pixel gutter;
 the last column's text and actions cannot fall underneath its track.
+
+A list with `flex-grow: 0` and no height is as tall as all its rows. Use it in a
+part of the window that scrolls (`overflow: auto`) and holds other elements too,
+for example something that unfolds between two rows: a list before it and a list
+after it. Only the rows in view of the scrolling part are bound. Set the totals
+before the first `Layout`, because the height follows from them.
 
 Compile once, bind ordinary application state with `Document::bind_into`, and
 set `prepared.lists[prepared.nodes[list_index].value as usize].total` and the
@@ -801,6 +836,10 @@ beneath open popups, so a second secondary click on another item can move the
 menu there; `input::popup_dismiss` builds the closing activation. A popup
 without an action is a non-modal overlay. Hosts verify the anchor like any
 other recipe field.
+
+A part of the window that can be left without a popup gives its button for that,
+such as Cancel, the action `escape`. While it is visible and enabled, Escape
+presses it. An open popup comes first.
 
 Text models (`text_model::Model`) may also bind `ui-value-bar` values through
 `Model::value` (0..10000 basis points, `Some(None)` for unavailable); a model
