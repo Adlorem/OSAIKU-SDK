@@ -515,7 +515,10 @@ impl<A: WindowApplication> Desk<A> {
     ///
     /// [`translation`]: crate::translation
     pub fn speak(&mut self, language: u64) {
-        assert!(language::select(language), "no such language here");
+        assert!(
+            language::current() == language || language::select(language),
+            "no such language here"
+        );
         self.draw();
         self.settle();
     }

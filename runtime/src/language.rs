@@ -59,10 +59,19 @@ pub enum Choice {
 impl Choice {
     pub fn from_word(word: u64) -> Self {
         match word {
+            0 => Self::Ready,
             1 => Self::Saving,
-            2 => Self::Failed,
-            _ => Self::Ready,
+            _ => Self::Failed,
         }
+    }
+}
+
+#[test]
+fn an_unknown_reply_does_not_confirm_a_language_change() {
+    assert_eq!(Choice::from_word(0), Choice::Ready);
+    assert_eq!(Choice::from_word(1), Choice::Saving);
+    for reply in [2, 3, u64::MAX] {
+        assert_eq!(Choice::from_word(reply), Choice::Failed);
     }
 }
 

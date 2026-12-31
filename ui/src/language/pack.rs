@@ -1,5 +1,6 @@
 //! Immutable catalogs of one language each. Offsets and strings are checked before publication.
 use super::format;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use spin::Once;
 
 pub const MAX_PACKS: usize = 16;
@@ -295,11 +296,21 @@ impl<'a> Builder<'a> {
 static RESIDENT: [Once<Pack<'static>>; MAX_RESIDENT_REVISIONS] =
     [const { Once::new() }; MAX_RESIDENT_REVISIONS];
 pub fn installed(handle: u64) -> Option<Pack<'static>> {
-    RESIDENT
-        .iter()
-        .filter_map(Once::get)
-        .find(|p| p.handle == handle)
-        .copied()
+    // Consecutive labels normally share one pack. This index is just a hint:
+    // Once publishes the immutable contents, and we always check the handle.
+    static RECENT: AtomicUsize = AtomicUsize::new(0);
+    if let Some(pack) = RESIDENT[RECENT.load(Ordering::Relaxed)].get() {
+        if pack.handle == handle {
+            return Some(*pack);
+        }
+    }
+    for (index, slot) in RESIDENT.iter().enumerate() {
+        if let Some(pack) = slot.get().filter(|p| p.handle == handle) {
+            RECENT.store(index, Ordering::Relaxed);
+            return Some(*pack);
+        }
+    }
+    None
 }
 /// The storage owner serializes publication, so it can reserve memory and check
 /// snapshot capacity before committing the new file.

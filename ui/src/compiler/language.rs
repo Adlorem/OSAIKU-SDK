@@ -61,14 +61,20 @@ fn entries<'a>(
             section = if line == "[locale]" && !locale {
                 locale = true;
                 Section::Locale
-            } else if line == "[translations]" && !english && !translations {
+            } else if line == "[translations]" && !english && !translations && saw_domain && saw_tag
+            {
                 translations = true;
                 Section::Translations
             } else if let Some(key) = line
                 .strip_prefix("[messages.\"")
                 .and_then(|s| s.strip_suffix("\"]"))
             {
-                if !english || !identifier(key) || entries.contains_key(key) {
+                if !english
+                    || !saw_domain
+                    || !saw_tag
+                    || !identifier(key)
+                    || entries.contains_key(key)
+                {
                     return Err(invalid());
                 }
                 Section::Message(key)
@@ -257,6 +263,16 @@ mod tests {
         assert!(compile(DOMAIN, &collision).is_err());
         let empty = format!("{EN}[messages.\"missing\"]\nrole=\"label\"");
         assert!(compile(DOMAIN, &empty).is_err());
+    }
+
+    #[test]
+    fn the_locale_header_precedes_the_entries_as_it_must_on_disk() {
+        let (header, entries) = EN.split_at(EN.find("[messages.").unwrap());
+        let late = format!("{entries}{header}");
+        assert!(compile(DOMAIN, &late).is_err());
+        assert!(pack(DOMAIN, &late, "pl", PL).is_err());
+        let (header, entries) = PL.split_at(PL.find("[translations]").unwrap());
+        assert!(pack(DOMAIN, EN, "pl", &format!("{entries}{header}")).is_err());
     }
 
     #[test]
