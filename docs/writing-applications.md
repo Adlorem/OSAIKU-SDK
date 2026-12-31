@@ -592,8 +592,14 @@ What it takes care of, and what you must know to change it:
   with an error. `release` gives up one that is not needed any more.
   **Release an export**: if the document adopts the PNG that was exported from it, the
   next Ctrl+S writes the document over that picture.
-- A file on a USB stick can only be read. A scope that was opened for reading and
-  writing loses the second right there, and the first save has to ask for a place.
+- A file on a USB stick is opened and saved like any other. The last part of a longer
+  one is answered with BUSY until the system has read the whole file back, about as
+  long as it took to write. `Files` sends it again by itself. The stick can be pulled
+  out at any time before that, and the old file is still there.
+- Some files can only be read: those on NTFS and ext volumes, on a disk where the
+  person has not allowed writing, and with the FAT attribute for it. A scope that was
+  opened for reading and writing loses the second right there, and the first save has
+  to ask for a place.
 - The person can choose an existing name for `save_as`. The system asks whether to
   replace it. After the first save the scope is an ordinary one for writing, so the
   next saves need no question.
@@ -717,8 +723,8 @@ fn the_drawing_can_be_saved() {
   `desk.click("lines[3].line")`.
 - `press`, `move_to` and `release` are for what happens in the middle of a drag, and
   `lose_pointer` takes the pointer away there.
-- `choose_file`, `choose_usb_file`, `save_as` and `cancel_file` answer the Files
-  window. `hand_over` offers a file from there. It returns false when read
+- `choose_file`, `choose_usb_file`, `choose_read_only_file`, `save_as`, `save_on_usb`
+  and `cancel_file` answer the Files window. `hand_over` offers a file from there. It returns false when read
   permission is missing, no scope is free, or the window refuses the file.
 - `fill_disk`, a missing permission in the package, `put_file` over a file in use and
   `crash` are the bad days. `crash` returns the computer: open another `Desk` on it

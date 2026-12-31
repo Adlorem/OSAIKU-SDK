@@ -11,3 +11,4 @@ osaiku-ui = { path = "../ui", default-features = false }
 
 [dev-dependencies]
 osaiku-testkit = { path = "../testkit" }
+osaiku-ui = { path = "../ui", features = ["compiler"] }

@@ -1,5 +1,8 @@
 //! One window and the person in front of it.
-use crate::{computer::Running, Computer, Picture};
+use crate::{
+    computer::{Place, Running},
+    Computer, Picture,
+};
 use osaiku_runtime::{
     host,
     hosted::{
@@ -433,17 +436,28 @@ impl<A: WindowApplication> Desk<A> {
 
     /// Choose this file of the computer for the application.
     pub fn choose_file(&mut self, name: &str) {
-        self.computer.choose(name, false);
+        self.computer.choose(name, Place::Disk);
         self.settle();
     }
-    /// The same with a file on a USB stick, which can only be read.
+    /// The same with a file on a USB stick. The last part of a longer file that is
+    /// saved there counts only when it was sent several times.
     pub fn choose_usb_file(&mut self, name: &str) {
-        self.computer.choose(name, true);
+        self.computer.choose(name, Place::Stick);
+        self.settle();
+    }
+    /// The same with a file that can only be read, such as one on a disk with NTFS.
+    pub fn choose_read_only_file(&mut self, name: &str) {
+        self.computer.choose(name, Place::ReadOnly);
         self.settle();
     }
     /// Save under this name, if need be in place of the file that has it.
     pub fn save_as(&mut self, name: &str) {
-        self.computer.save_as(name);
+        self.computer.save_as(name, Place::Disk);
+        self.settle();
+    }
+    /// The same in a folder of a USB stick.
+    pub fn save_on_usb(&mut self, name: &str) {
+        self.computer.save_as(name, Place::Stick);
         self.settle();
     }
     /// Close the Files window without a choice.

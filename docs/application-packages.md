@@ -588,7 +588,9 @@ contain no file data. Their status numbers are those of `packages::status`, with
 NO_SPACE (7) added: BUSY (1) while the person chooses or the store is in use, STALE
 (2) after a cancel or when the file is another one now, DENIED (3) without the
 permission or for writing to a file that can only be read, UNAVAILABLE (4), FAILED (5).
-A request that got BUSY can be repeated as it is, also a WRITE. Ordinary apps never pass raw paths, object IDs or another
+A request that got BUSY can be repeated as it is, also a WRITE. For a file on a stick or
+on another disk the last WRITE, or END, is answered with BUSY until the system has read
+the file back: repeat it until another answer comes. Ordinary apps never pass raw paths, object IDs or another
 process's Context to this protocol.
 
 CREATE (6) uses the same window binding and requires exactly WRITE. Its payload
@@ -838,9 +840,10 @@ comes later than five seconds is shown to the person as unknown.
 ## Files opened from outside
 
 `picker::OpenScope` is a 40-byte authenticated host message for the exact file
-opened in Files or on the desktop. The scope permits reading. For a native file it
-also permits editing when the recipient has selected-file WRITE permission. A file
-on a stick or on another disk can only be read.
+opened in Files or on the desktop. The scope permits reading. It also permits editing
+when the recipient has selected-file WRITE permission and the volume can be written:
+the one of the system, a stick with FAT32, or a FAT32 volume of another disk where the
+person allows it.
 
 The system starts the application like the Start menu does, waits for its window
 and then delivers the scope. An application with one instance that runs already
