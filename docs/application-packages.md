@@ -447,7 +447,7 @@ require `{ id = 7, major = 1, minor = 1 }` under `compatibility.protocols`.
 Instances share the publisher and application ID's private directory, up to 64
 names and 4 MiB per file. The signed limit counts file contents across the
 directory, separately from RAM and I/O budgets. Installation checks the
-reservation against the installed package store's 1 GiB budget. No empty
+reservation against the installed package store's 8 GiB budget. No empty
 disk space is written up front. Each running version keeps its signed write
 limit. Reducing the limit preserves files and allows them to be truncated.
 The highest reservation remains charged until data purge and collection of
