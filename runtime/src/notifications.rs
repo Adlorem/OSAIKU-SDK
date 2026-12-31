@@ -202,9 +202,9 @@ mod tests {
     fn a_long_text_ends_in_dots_after_a_whole_letter() {
         let full = "ż".repeat(TITLE_BYTES / 2);
         assert_eq!(Message::new(&full, "", true).labels(), Some((&*full, "")));
-        // 45 bytes are left before the dots: one of the last letter's two.
+        // An odd number of bytes is left before the dots: one of the last letter's two.
         let message = Message::new(&std::format!("{full}a"), "", true);
-        let dotted = std::format!("{}…", "ż".repeat(22));
+        let dotted = std::format!("{}…", "ż".repeat(TITLE_BYTES / 2 - 2));
         assert_eq!(message.labels(), Some((&*dotted, "")));
         // And not after a space.
         let words = std::format!("{} {}", "a".repeat(DETAIL_BYTES - 4), "b".repeat(9));
