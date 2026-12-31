@@ -498,6 +498,24 @@ let font = osaiku_font::Font::parse(file.bytes()).ok_or(Damaged)?;
   `osaiku-letters` crate gives the letters to a `ui-text-area`:
   [Letters of another font](ui-v1.md#letters-of-another-font).
 
+For a text in a picture that the program draws itself,
+[`osaiku_program::text`](../program/src/text.rs) does all of the above. `Letters` finds a
+font of the computer, makes bold and slanted letters where there are none, and has the
+letters of the windows for a computer without any fonts. `Layout` breaks the text into
+lines, with different letters in it, and knows where its caret and its selection are:
+
+```rust
+let mut letters = Letters::default(); // keep it: it remembers what it has drawn
+letters.refresh();
+let face = letters.face("Lato", 24.0, bold, italic).unwrap_or(Face::system(24));
+let layout = Layout::new(&mut letters, text, &[(0, face)], room, Side::Middle);
+letters.draw(&mut Picture { pixels, width }, (x, y), &layout, |_byte| 0xff20_2020);
+let byte = layout.at(press); // and layout.caret(byte), layout.boxes(chosen)
+```
+
+A program that measures and draws its letters in its own way, like GridCraft, still uses
+`Layout`: it implements `Measure` for them.
+
 In tests `computer.add_font("Lato", "Bold", &osaiku_testkit::font("Lato", "Bold", 700))`
 adds one, and `remove_font` takes it away. A test without a window keeps
 `let _running = computer.run();`, so that this computer answers the program.
