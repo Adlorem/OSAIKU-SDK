@@ -245,6 +245,20 @@ must know how large an element has become, use
 [`osaiku_program::view::View`](../program/src/view.rs): it binds, lays out, and then
 lets you look.
 
+### Copy and paste
+
+Fields and text areas do it with plain text themselves. A program that has formatted text
+or pictures uses [`Clip`](../program/src/clip.rs):
+
+```rust
+// After Ctrl+C or Ctrl+X, or a press on a control with the action `copy` or `cut`
+Clip { text, html, picture: Vec::new() }.copy()?;
+// After Ctrl+V, or a press on a control with the action `paste` or `paste-special`
+let clip = Clip::paste(&[Form::Text, Form::Html])?; // only what the program can use
+```
+
+The system allows it once for each press, see [the reference](ui-v1.md#clipboard).
+
 ### Lines that are written in
 
 [`Field`](../program/src/field.rs) is a `ui-text-area` of one line with a caret, a

@@ -386,11 +386,21 @@ first: a focused `ui-text-area` receives them as `EDIT` (`edit::COPY`, `CUT`,
 `PASTE`) and a focused `ui-text-input` as `FIELD`. Otherwise they press the control
 or menu item with that action, like any command.
 
-The system keeps one text of at most `clipboard::MAX_BYTES` for all programs. A
-program reads or replaces it only as the answer to such an event, or to a press on a
-control with one of these actions (`Event::clipboard`), once for each press and within
+The system keeps one copy for all programs: a text of at most `clipboard::MAX_BYTES`,
+and beside it or instead of it the same with its look (HTML, 4 MiB) and a picture (PNG,
+16 MiB). A program reads or replaces it only as the answer to such an event, or to a press
+on a control with one of these actions (`Event::clipboard`), once for each press and within
 five seconds. Anything else is refused. Nobody reads it on the login page, and it is
 gone after logout.
+
+`osaiku_program::clip::Clip` copies and pastes all forms at once; without that crate they
+are `clipboard::write_forms` and `clipboard::Paste`. Always give the text as well when
+there is one, since most programs take only that. What a program pastes was made by
+another one: read HTML and pictures as carefully as a file from the internet.
+
+For a copy or a paste in another way, such as the text without its look, give the control
+or the menu entry the action `copy-special` or `paste-special`. An image with `key-input`
+gets Ctrl+Shift+C and Ctrl+Shift+V for them (`Press::COPY_SPECIAL`, `PASTE_SPECIAL`).
 
 A program with a hosted window names the text of its field in
 `WindowApplication::field` and handles `TEXT` and `ERASE` as before: the runtime copies,

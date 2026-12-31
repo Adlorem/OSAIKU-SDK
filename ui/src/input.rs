@@ -137,6 +137,10 @@ pub mod keys {
         pub const CUT: Self = Self::named("cut");
         pub const COPY: Self = Self::named("copy");
         pub const PASTE: Self = Self::named("paste");
+        /// Ctrl+Shift+C, for a copy in another way.
+        pub const COPY_SPECIAL: Self = Self::Chord('C');
+        /// Ctrl+Shift+V, for a paste in another way.
+        pub const PASTE_SPECIAL: Self = Self::Chord('V');
         /// The command of `COMMANDS` with this name, which has to be there.
         pub const fn named(name: &str) -> Self {
             let (name, mut index) = (crate::symbol(name), 0);
@@ -145,14 +149,19 @@ pub mod keys {
             }
             Self::Command(index as u8)
         }
-        /// `CUT`, `COPY` or `PASTE` by the action of a control or a menu entry.
+        /// The key for the clipboard by the action of a control or a menu entry.
         pub fn clipboard(action: u32) -> Option<Self> {
-            let mut all = [Self::CUT, Self::COPY, Self::PASTE].into_iter();
+            let special = [Self::COPY_SPECIAL, Self::PASTE_SPECIAL];
+            let mut all = [Self::CUT, Self::COPY, Self::PASTE]
+                .into_iter()
+                .chain(special);
             all.find(|press| press.action() == action)
         }
-        /// The action of a command, 0 for other keys.
+        /// The action of a command or of a key for the clipboard, 0 for other keys.
         pub fn action(self) -> u32 {
             match self {
+                Self::COPY_SPECIAL => crate::symbol("copy-special"),
+                Self::PASTE_SPECIAL => crate::symbol("paste-special"),
                 Self::Command(index) => crate::symbol(super::COMMANDS[usize::from(index)]),
                 _ => 0,
             }
@@ -204,6 +213,11 @@ pub mod keys {
 /// focus, as `EDIT` or [`FIELD`]. The system lets a program use the
 /// clipboard only after one of them, or after a press on a control with that
 /// action ([`Event::clipboard`]).
+///
+/// `copy-special` and `paste-special` do it in another way than Ctrl+C and Ctrl+V: all
+/// layers, or the text without its look. They are no commands here: a control or a menu
+/// entry can have them, and an image with `key-input` gets Ctrl+Shift+C and Ctrl+Shift+V
+/// as [`keys::Press::COPY_SPECIAL`] and [`keys::Press::PASTE_SPECIAL`].
 ///
 /// `rename-selection` is F2. Ctrl+A and Delete belong to the text that has the
 /// focus; where nothing is being written they press the control or the menu
@@ -1414,9 +1428,15 @@ impl Event {
     /// the clipboard once.
     pub fn clipboard(self) -> Option<i32> {
         match self.kind {
-            ACTIVATE | COMMAND => edit::clipboard(self.action),
+            ACTIVATE | COMMAND => match keys::Press::clipboard(self.action)? {
+                keys::Press::COPY_SPECIAL => Some(edit::COPY),
+                keys::Press::PASTE_SPECIAL => Some(edit::PASTE),
+                _ => edit::clipboard(self.action),
+            },
             EDIT | FIELD => Some(self.value).filter(|v| (edit::CUT..=edit::PASTE).contains(v)),
             KEY => match keys::Press::decode(self.value)? {
+                keys::Press::COPY_SPECIAL => Some(edit::COPY),
+                keys::Press::PASTE_SPECIAL => Some(edit::PASTE),
                 keys::Press::Command(index) => {
                     edit::clipboard(crate::symbol(COMMANDS[usize::from(index)]))
                 }
