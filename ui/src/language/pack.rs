@@ -1,4 +1,4 @@
-//! Immutable on-disk catalogs. Offsets and strings are checked before publication.
+//! Immutable catalogs of one language each. Offsets and strings are checked before publication.
 use super::format;
 use spin::Once;
 
@@ -6,8 +6,14 @@ pub const MAX_PACKS: usize = 16;
 // Immutable text can outlive a language change; bound cached old revisions as well.
 const MAX_RESIDENT_REVISIONS: usize = 64;
 pub const MAX_BYTES: usize = 512 * 1024;
+/// How large the texts of one program may be: a file `locales/<tag>.toml`, and how
+/// many texts are in it.
+pub const MAX_SOURCE_BYTES: usize = 128 * 1024;
+pub const MAX_SOURCE_TEXTS: usize = 2048;
+/// The pack of such a file.
+pub const MAX_COMPILED: usize = HEADER + MAX_SOURCE_TEXTS * ROW + MAX_SOURCE_BYTES;
 // A process may overlay one signed application catalog on a full system pack.
-pub const MAX_VIEW_BYTES: usize = MAX_BYTES + 80 * 1024;
+pub const MAX_VIEW_BYTES: usize = MAX_BYTES + MAX_COMPILED;
 const HEADER: usize = 48;
 const ROW: usize = 16;
 const MAGIC: &[u8; 8] = b"OSLANGP1";
@@ -17,14 +23,12 @@ const MAGIC: &[u8; 8] = b"OSLANGP1";
 pub struct Tag([u8; 32]);
 impl Tag {
     pub const EMPTY: Self = Self([0; 32]);
-    pub const EN: Self = Self::builtin(*b"en");
-    pub const PL: Self = Self::builtin(*b"pl");
-    const fn builtin(code: [u8; 2]) -> Self {
+    pub const EN: Self = {
         let mut bytes = [0; 32];
-        bytes[0] = code[0];
-        bytes[1] = code[1];
+        bytes[0] = b'e';
+        bytes[1] = b'n';
         Self(bytes)
-    }
+    };
     pub fn parse(name: &str) -> Option<Self> {
         let mut parts = name.split('-');
         let first = parts.next()?;
@@ -60,8 +64,9 @@ impl Tag {
         }
         code
     }
-    pub fn local(self) -> bool {
-        !matches!(self.as_str(), "" | "en" | "pl")
+    /// Whether a pack can have this language. English is in the programs.
+    pub fn translated(self) -> bool {
+        !matches!(self, Self::EMPTY | Self::EN)
     }
 }
 
@@ -96,7 +101,7 @@ impl<'a> Pack<'a> {
         let name = &bytes[8..40];
         let end = name.iter().position(|b| *b == 0)?;
         let tag = Tag::parse(core::str::from_utf8(&name[..end]).ok()?)?;
-        if tag == Tag::EN || name[end..].iter().any(|b| *b != 0) || bytes[44..48] != [0; 4] {
+        if !tag.translated() || name[end..].iter().any(|b| *b != 0) || bytes[44..48] != [0; 4] {
             return None;
         }
         let count = word(bytes, 40) as usize;
@@ -221,7 +226,7 @@ pub struct Builder<'a> {
 impl<'a> Builder<'a> {
     pub fn new(data: &'a mut [u8], tag: Tag, capacity: usize) -> Option<Self> {
         let start = HEADER.checked_add(capacity.checked_mul(ROW)?)?;
-        if matches!(tag, Tag::EMPTY | Tag::EN) || start > data.len() || data.len() > MAX_BYTES {
+        if !tag.translated() || start > data.len() || data.len() > MAX_BYTES {
             return None;
         }
         data[..HEADER].fill(0);

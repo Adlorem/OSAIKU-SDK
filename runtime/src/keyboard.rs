@@ -11,15 +11,14 @@
 //!
 //! | at  | bytes | |
 //! |-----|-------|-|
-//! | 0   | 8     | `OSKB0001` |
+//! | 0   | 8     | `OSKB0002` |
 //! | 8   | 24    | code: lowercase ASCII letters, digits and `-`, then zeros |
 //! | 32  | 48    | English name, UTF-8, then zeros |
-//! | 80  | 48    | Polish name |
-//! | 128 | 1     | `ALTGR`, `LATIN`, `LATIN_ALTGR` |
-//! | 129 | 1     | dead states |
-//! | 130 | 2     | steps |
-//! | 132 | 4     | zeros |
-//! | 136 | 464   | the page of the layout |
+//! | 80  | 1     | `ALTGR`, `LATIN`, `LATIN_ALTGR` |
+//! | 81  | 1     | dead states |
+//! | 82  | 2     | steps |
+//! | 84  | 4     | zeros |
+//! | 88  | 464   | the page of the layout |
 //! |     | 464   | with `LATIN`: the page that types Latin letters |
 //! |     | 2 each | per dead state: the mark it types by itself |
 //! |     | 6 each | per step, sorted: a dead state, the next symbol, the result |
@@ -91,8 +90,9 @@ pub const LATIN: u8 = 2;
 /// `ALTGR` of the second page.
 pub const LATIN_ALTGR: u8 = 4;
 
-const MAGIC: &[u8; 8] = b"OSKB0001";
-const HEAD: usize = 136;
+const MAGIC: &[u8; 8] = b"OSKB0002";
+const FLAGS: usize = 80;
+const HEAD: usize = FLAGS + 8;
 const COMMANDS: usize = 16;
 const SYMBOLS: usize = COMMANDS + 56;
 const PAGE: usize = SYMBOLS + KEYS * 8;
@@ -171,11 +171,10 @@ impl<'a> Layout<'a> {
         let layout = Self { bytes };
         Code::from_bytes(bytes[8..32].try_into().unwrap())?;
         padded(&bytes[32..80])?;
-        padded(&bytes[80..128])?;
-        let flags = bytes[128];
+        let flags = bytes[FLAGS];
         if flags & !(ALTGR | LATIN | LATIN_ALTGR) != 0
             || flags & LATIN_ALTGR != 0 && flags & LATIN == 0
-            || bytes[132..136] != [0; 4]
+            || bytes[HEAD - 4..HEAD] != [0; 4]
             || bytes.len() != layout.steps_at() + layout.steps() * 6
         {
             return None;
@@ -228,27 +227,24 @@ impl<'a> Layout<'a> {
     pub fn code(&self) -> Code {
         Code(self.bytes[8..32].try_into().unwrap())
     }
-    pub fn name(&self, polish: bool) -> &'a str {
-        let at = if polish { 80 } else { 32 };
-        padded(&self.bytes[at..at + Self::NAME_BYTES]).unwrap_or("")
+    /// The name in English.
+    pub fn name(&self) -> &'a str {
+        padded(&self.bytes[32..32 + Self::NAME_BYTES]).unwrap_or("")
     }
-    /// The name in the language of the system. The file has the English and the
-    /// Polish one; the pack of a language carries the others under the English one.
+    /// The name in the language of the system. The pack of a language has it under
+    /// the English one.
     pub fn label(&self) -> &'a str {
-        use osaiku_ui::language::{current, pack, PL};
-        let (english, tag) = (self.name(false), current());
-        if tag == PL {
-            return self.name(true);
-        }
+        use osaiku_ui::language::{current, pack};
+        let english = self.name();
         let id = osaiku_ui::symbol(english);
-        pack::installed(tag)
+        pack::installed(current())
             .and_then(|p| p.text(id, id))
             .filter(|name| name.len() <= Self::NAME_BYTES)
             .unwrap_or(english)
     }
     /// Whether it has a second page, for Latin letters.
     pub fn has_latin(&self) -> bool {
-        self.bytes[128] & LATIN != 0
+        self.bytes[FLAGS] & LATIN != 0
     }
     /// Whether the right Alt is AltGr on this page.
     pub fn altgr(&self, latin: bool) -> bool {
@@ -257,16 +253,16 @@ impl<'a> Layout<'a> {
         } else {
             ALTGR
         };
-        self.bytes[128] & flag != 0
+        self.bytes[FLAGS] & flag != 0
     }
     fn pages(&self) -> usize {
         1 + usize::from(self.has_latin())
     }
     fn states(&self) -> usize {
-        self.bytes[129].into()
+        self.bytes[FLAGS + 1].into()
     }
     fn steps(&self) -> usize {
-        u16_at(self.bytes, 130).into()
+        u16_at(self.bytes, FLAGS + 2).into()
     }
     fn states_at(&self) -> usize {
         HEAD + self.pages() * PAGE

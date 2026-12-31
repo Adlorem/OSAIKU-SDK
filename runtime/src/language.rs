@@ -1,8 +1,6 @@
 //! System UI language for an application. The hosted loop samples the kernel at
 //! window creation and before rendering. Reading a label uses only local memory.
-pub use osaiku_ui::language::{
-    current, is_polish, pack::Tag, tag, Catalog, Domain, Message, EN, PL,
-};
+pub use osaiku_ui::language::{current, pack::Tag, tag, tag_of, Catalog, Domain, Message, EN};
 
 /// UI language query. Operation zero returns the desktop's committed language.
 pub const QUERY: u64 = 426;
@@ -96,7 +94,7 @@ pub fn choice() -> Choice {
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub fn sync_tag(tag: u64, compositor: bool) -> bool {
     use osaiku_ui::language::pack::{self, Pack};
-    if matches!(tag, EN | PL) || pack::installed(tag).is_some() {
+    if tag == EN || pack::installed(tag).is_some() {
         osaiku_ui::language::select(tag);
         return true;
     }
@@ -144,10 +142,10 @@ pub fn sync_tag(tag: u64, compositor: bool) -> bool {
     true
 }
 
-// Host painters can select a built-in or previously installed in-memory catalog.
+// Host painters can select English or a previously installed in-memory catalog.
 #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
 pub fn sync_tag(tag: u64, _compositor: bool) -> bool {
-    if !matches!(tag, EN | PL) && osaiku_ui::language::pack::installed(tag).is_none() {
+    if tag != EN && osaiku_ui::language::pack::installed(tag).is_none() {
         return false;
     }
     osaiku_ui::language::select(tag);
@@ -160,7 +158,7 @@ pub fn refresh() -> u64 {
     #[cfg(all(target_arch = "x86_64", target_os = "none"))]
     {
         // Operation zero has no pointers, allocates nothing and grants no rights.
-        let tag = unsafe { crate::raw::syscall(QUERY, [0, 1, 0, 0, 0]) };
+        let tag = unsafe { crate::raw::syscall(QUERY, [0; 5]) };
         if tag != current() {
             sync_tag(tag, false);
         }

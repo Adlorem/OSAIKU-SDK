@@ -1,5 +1,6 @@
-//! Process-local UI language and compile-time message catalogs.
-//! The native window runtime synchronizes the selection on presentation.
+//! Process-local UI language and the message catalogs. A program has only its
+//! English text of its own. Every other language is a pack that is loaded when it
+//! is chosen. The native window runtime synchronizes the selection on presentation.
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -7,7 +8,6 @@ pub mod pack;
 pub mod plural;
 
 pub const EN: u64 = u16::from_le_bytes(*b"en") as u64;
-pub const PL: u64 = u16::from_le_bytes(*b"pl") as u64;
 static ACTIVE: AtomicU64 = AtomicU64::new(EN);
 
 pub fn current() -> u64 {
@@ -16,45 +16,32 @@ pub fn current() -> u64 {
 /// Update this process's snapshot. A system preference is committed by the desktop.
 pub fn select(tag: u64) -> bool {
     current() != tag
-        && (matches!(tag, EN | PL) || pack::installed(tag).is_some())
+        && (tag == EN || pack::installed(tag).is_some())
         && ACTIVE.swap(tag, Ordering::AcqRel) != tag
 }
-pub fn is_polish(tag: u64) -> bool {
-    tag == PL || (tag != EN && pack::installed(tag).is_some_and(|p| p.tag == pack::Tag::PL))
-}
-/// A label owned by this application. Runtime data is supplied separately.
+/// A label owned by this application, in English, and where a pack has it in its
+/// own language. Runtime data is supplied separately.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Message(&'static str, &'static str, u32, u32);
+pub struct Message(&'static str, u32, u32);
 impl Message {
-    pub const EMPTY: Self = Self("", "", 0, 0);
-    pub const fn new(english: &'static str, polish: &'static str) -> Self {
-        Self(english, polish, 0, 0)
+    pub const EMPTY: Self = Self::new("");
+    /// A name that is the same in every language.
+    pub const fn new(text: &'static str) -> Self {
+        Self(text, 0, 0)
     }
-    pub const fn keyed(id: u32, english: &'static str, polish: &'static str) -> Self {
-        Self(english, polish, id, crate::symbol(english))
+    pub const fn keyed(id: u32, english: &'static str) -> Self {
+        Self(english, id, crate::symbol(english))
     }
     pub fn text(self) -> &'static str {
         self.for_tag(current())
     }
     pub fn for_tag(self, tag: u64) -> &'static str {
-        if tag == PL {
-            self.1
-        } else if tag != EN {
-            pack::installed(tag).map_or(self.0, |p| {
-                let fallback = if p.tag == pack::Tag::PL {
-                    self.1
-                } else {
-                    self.0
-                };
-                if self.2 == 0 {
-                    fallback
-                } else {
-                    p.text(self.2, self.3).unwrap_or(fallback)
-                }
-            })
-        } else {
-            self.0
+        if tag == EN || self.1 == 0 {
+            return self.0;
         }
+        pack::installed(tag)
+            .and_then(|p| p.text(self.1, self.2))
+            .unwrap_or(self.0)
     }
     pub fn with<'a>(self, args: &'a [fmt::Arguments<'a>]) -> Formatted<'a> {
         Formatted(self, args)
@@ -66,11 +53,14 @@ impl Message {
 
 /// The language in which this process shows its text.
 pub fn tag() -> pack::Tag {
-    match current() {
-        EN => pack::Tag::EN,
-        PL => pack::Tag::PL,
-        handle => pack::installed(handle).map_or(pack::Tag::EN, |p| p.tag),
+    tag_of(current())
+}
+/// The language that `select` and `current` call by this number.
+pub fn tag_of(handle: u64) -> pack::Tag {
+    if handle == EN {
+        return pack::Tag::EN;
     }
+    pack::installed(handle).map_or(pack::Tag::EN, |p| p.tag)
 }
 
 /// Decimal punctuation for quantities displayed by an application.

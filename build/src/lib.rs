@@ -3,7 +3,7 @@
 //! ```no_run
 //! fn main() {
 //!     osaiku_build::view("main"); // ui/main.ui.html and ui/main.ui.css
-//!     osaiku_build::languages("com.example.paint"); // locales/en.toml, locales/pl.toml
+//!     osaiku_build::languages("com.example.paint"); // locales/*.toml
 //!     osaiku_build::link();
 //! }
 //! ```
@@ -16,6 +16,7 @@
 //! ```
 //!
 //! A mistake in one of the files ends the build with its place and the reason.
+use osaiku_ui::compiler::language;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -43,19 +44,26 @@ fn encoded(markup: &str, style: &str) -> Result<Vec<u8>, String> {
     Ok(wire)
 }
 
-/// Compile the messages of the package `id` into `messages.rs`: the English ones
-/// from `locales/en.toml`, and the Polish ones where `locales/pl.toml` exists.
-/// The package ships the same files as signed resources, and there any other
-/// language too.
+/// Compile the English messages of the package `id`, `locales/en.toml`, into
+/// `messages.rs`. A program has no other language of its own: the package ships
+/// `locales/<tag>.toml` as the signed resource `locale.<tag>`, and the system hands
+/// the program the one that the person chose. What the system would refuse later
+/// fails the build here.
 pub fn languages(id: &str) {
     // Also discover a translation added after an English-only build.
     println!("cargo:rerun-if-changed=locales");
     let english = read("locales/en.toml");
-    let polish = Path::new("locales/pl.toml");
-    let polish = polish.exists().then(|| read("locales/pl.toml"));
-    let catalog = osaiku_ui::compiler::language::compile(id, &english, polish.as_deref())
-        .unwrap_or_else(|error| panic!("{id}: {error}"));
+    let catalog = language::compile(id, &english).unwrap_or_else(|error| panic!("{id}: {error}"));
     write("messages.rs", catalog.rust.as_bytes());
+    for file in fs::read_dir("locales").expect("locales") {
+        let name = file.expect("a file of locales").file_name();
+        let name = name.to_str().expect("a tag of a language");
+        let Some(tag) = name.strip_suffix(".toml").filter(|tag| *tag != "en") else {
+            continue;
+        };
+        let text = read(&format!("locales/{name}"));
+        language::pack(id, &english, tag, &text).unwrap_or_else(|error| panic!("{id}: {error}"));
+    }
 }
 
 /// Link every program of this package as an application of the system, with or
