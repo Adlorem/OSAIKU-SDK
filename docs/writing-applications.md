@@ -230,9 +230,10 @@ What to know before you draw the first window:
   view. It has the look of the system for buttons, fields, sliders and switches, and
   classes for the rest: `action`, `action-primary`, `action-toggle`, `toolbar`,
   `menu-bar`, `card`, `panel`, `chip`, `status-bar`, `tab-strip`, `search-box`,
-  `list-row`. Your own file is then mostly layout.
+  `list-row`. Your own file is then mostly layout. A password has
+  [a field of its own](ui-v1.md#password-field) with an eye that shows it.
 - **A button with an icon** has `src`, and `icon-only` when its word is not to be seen.
-  Whoever cannot see the icon still needs the word:
+  Keep the label for people who cannot see the icon, as in
   `<button class="action action-square action-quiet" id="undo" action="undo" src="tint-undo" icon-only>Undo</button>`.
 - **Colours** are `theme(name)`, which follows the desktop's palette and accent, or
   hex. Names such as `red` are refused. The usual ones are `text`, `muted`, `soft`,
@@ -707,6 +708,10 @@ A text needed in both places needs two keys. `app.name` is the name of the progr
 on the desktop. The person can change the language while the window is open. The
 runtime asks for a new frame; only texts that you have stored need `language_changed`.
 
+The size of the text changes in the same way. Views follow on their own, and the
+window grows with them where the screen has room. `text_size_changed` is for what you
+have measured and kept: the lines of a text, or where a list has scrolled to.
+
 The palette changes in the same way, and `theme` tells you when you draw pictures
 that should match it.
 
@@ -735,8 +740,9 @@ fn the_drawing_can_be_saved() {
 - **Look at the picture** after every change of the view. It is what a person would
   see, pixel by pixel.
 - `click`, `context` (the right button), `drag`, `wheel`, `key`, `command`, `type_text`,
-  `choose` (from a menu), `hold` (Shift, Ctrl, Alt), `resize`, `dress` (palette) and `speak` (language) are what a person does. `text`,
-  `state`, `place`, `shown`, `entries` and `picture` are what they see.
+  `choose` (from a menu), `hold` (Shift, Ctrl, Alt), `resize`, `dress` (palette),
+  `speak` (language) and `enlarge` (text size) are what a person does.
+  `text`, `state`, `place`, `shown`, `entries` and `picture` are what they see.
 - In a list, `lines[3].line` is the element `line` of the fourth row:
   `desk.click("lines[3].line")`.
 - `press`, `move_to` and `release` are for what happens in the middle of a drag, and

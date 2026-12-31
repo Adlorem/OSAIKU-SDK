@@ -295,11 +295,13 @@ binding; panel termination detaches that controller without revoking the boot
 owner. Manual intervention stops the boot attempt. Unsupported reset/firmware
 or TPM admission remains a refusal, never an insecure fallback.
 
-Copied request payloads are scrubbed on drop. The open connection dialog retains
-the typed password across submission/errors for correction or retry and scrubs
-it on success, cancel, close or session loss. Only a mask enters the declarative
-document. Explicit reveal uses a private mutable bitmap
-with `gpu_painter::volatile_images()` (bounded draw commands, no texture cache).
+Copied request payloads are scrubbed on drop. A pressed network unfolds its
+connection in the list, under its row. The open connection retains the typed
+password across submission/errors for correction or retry and scrubs it on
+success, cancel, another network, close or session loss. Only a mask enters the
+declarative document. The eye in the field shows the characters through
+`WindowApplication::private_text`, in the picture of the field alone
+([password field](ui-v1.md#password-field)).
 The trusted NetworkManager cannot export a window context to an agent.
 Acceptance remains scoped to documented tests and individual hardware reports;
 it does not establish general NIC compatibility or HTTPS support.

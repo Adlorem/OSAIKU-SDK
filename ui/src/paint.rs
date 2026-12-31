@@ -205,6 +205,8 @@ pub struct Scene<'a, L = Layout> {
     images: &'a [crate::image::ImageSet],
     /// The letters of one text area.
     letters: Option<(u32, &'a dyn Letters)>,
+    /// What one text input really holds, for painting alone.
+    private: Option<(u32, &'a str)>,
     pictures: Option<&'a dyn crate::image::PictureSource>,
 }
 pub struct Semantic<'a> {
@@ -281,6 +283,7 @@ impl<'a> Scene<'a> {
             accent: 0,
             images: &[],
             letters: None,
+            private: None,
             pictures: None,
         })
     }
@@ -300,6 +303,7 @@ impl<'a> Scene<'a> {
             accent: 0,
             images: &[],
             letters: None,
+            private: None,
             pictures: None,
         })
     }
@@ -326,6 +330,7 @@ impl<'a> Scene<'a> {
             accent: 0,
             images: &[],
             letters: None,
+            private: None,
             pictures: None,
         })
     }
@@ -361,6 +366,7 @@ impl<'a> Scene<'a, &'a Layout> {
             accent: 0,
             images: &[],
             letters: None,
+            private: None,
             pictures: None,
         })
     }
@@ -380,6 +386,7 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
             accent: 0,
             images: &[],
             letters: None,
+            private: None,
             pictures: None,
         })
     }
@@ -428,6 +435,14 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
     /// application's own.
     pub fn with_letters(mut self, element: u32, letters: &'a dyn Letters) -> Self {
         self.letters = Some((element, letters));
+        self
+    }
+
+    /// Draw `text` in the `ui-text-input` with this element id, in place of the
+    /// view's own: a password that its eye shows. Only the picture has it. The
+    /// view and the semantics keep the dots.
+    pub fn with_private_text(mut self, element: u32, text: &'a str) -> Self {
+        self.private = Some((element, text));
         self
     }
 
@@ -1217,7 +1232,10 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
     /// than its field shows its end, where the typing goes on.
     fn text_input(&self, painter: &mut impl Painter, i: usize, r: Rect, s: Style, clip: Rect) {
         let n = &self.view.nodes[i];
-        let text = self.text_of(i);
+        let text = match self.private {
+            Some((element, text)) if element == n.id => text,
+            _ => self.text_of(i),
+        };
         let decoration = self.view.decoration(s);
         let mut at = aligned(r, text, s, decoration);
         let mut caret = at.x;

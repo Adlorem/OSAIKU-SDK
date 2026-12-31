@@ -35,6 +35,15 @@ ui-text-input:focus { background-color: theme(input-focus); }
 .search-input { height: 24px; padding: 0px; font-size: text(body); vertical-align: middle; border-width: 0px; border-radius: 0px; background-color: #00000000; outline: none; }
 .search-input:focus { color: theme(text); background-color: #00000000; }
 .search-input:selected { color: theme(soft); }
+/* A password with the eye that shows it (see `password`). `bind:selected` on the
+   box says that the field in it has the focus. */
+.password-box { flex-direction: row; height: 40px; align-items: center; border-width: 1px; border-color: theme(field-edge); border-radius: 8px; overflow: hidden; background-color: theme(field); }
+.password-box:selected { border-color: theme(accent); }
+.password-input { height: 38px; padding: 8px; font-size: text(body); vertical-align: middle; border-width: 0px; border-radius: 0px; background-color: #00000000; outline: none; }
+.password-input:focus { color: theme(text); background-color: #00000000; }
+.password-eye { width: 38px; height: 38px; padding: 9px; gap: 0px; align-items: center; border-radius: 7px; color: theme(soft); background-color: #00000000; }
+.password-eye:focus { color: theme(text); background-color: #00000000; }
+.password-icon { width: 20px; height: 20px; }
 ui-text-area { padding: 8px; font-size: text(body); color: theme(text); background-color: theme(input); border-width: 1px; border-color: theme(line); outline: none; }
 ui-text-area:focus { color: theme(text); background-color: theme(input); border-color: theme(accent); }
 .menu-bar { flex-direction: row; height: 44px; padding: 4px; gap: 2px; border-width: 0 8px; border-color: #00000000; }

@@ -49,18 +49,7 @@ pub mod icons {
     ///
     /// `static IMAGES: [ImageSet; ICONS.len() + menu::icons::ICONS.len()] = menu::icons::after(&ICONS);`
     pub const fn after<const N: usize>(own: &[ImageSet]) -> [ImageSet; N] {
-        assert!(N == own.len() + ICONS.len());
-        let mut all = [ICONS[0]; N];
-        let mut i = 0;
-        while i < N {
-            all[i] = if i < own.len() {
-                own[i]
-            } else {
-                ICONS[i - own.len()]
-            };
-            i += 1;
-        }
-        all
+        crate::image::join(own, &ICONS)
     }
 }
 /// Places of the marks in their table, which is sorted by name.

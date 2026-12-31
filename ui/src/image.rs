@@ -58,11 +58,31 @@ impl ImageSet {
     }
 }
 
+/// The images of an application followed by those the SDK ships with a control,
+/// such as `password::ICONS`:
+///
+/// `static IMAGES: [ImageSet; ICONS.len() + password::ICONS.len()] = image::join(&ICONS, &password::ICONS);`
+pub const fn join<const N: usize>(own: &[ImageSet], more: &[ImageSet]) -> [ImageSet; N] {
+    assert!(N != 0 && N == own.len() + more.len());
+    let mut all = [ImageSet {
+        name: "",
+        images: &[],
+    }; N];
+    let mut i = 0;
+    while i < N {
+        all[i] = if i < own.len() {
+            own[i]
+        } else {
+            more[i - own.len()]
+        };
+        i += 1;
+    }
+    all
+}
+
 /// The default `Painter::image`: one `fill_alpha` per run of equal pixels in a
 /// row, or in several rows alike, inside `at` and `clip`; transparent pixels are
 /// skipped.
-/// Also usable by GPU painters for private mutable images that must bypass
-/// persistent texture caches. The painter retains only bounded drawing work.
 pub fn runs<P: crate::paint::Painter + ?Sized>(
     painter: &mut P,
     at: crate::layout::Rect,

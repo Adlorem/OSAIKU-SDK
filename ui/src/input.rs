@@ -616,7 +616,9 @@ pub enum Key {
     PageDown,
     Character(char),
     Backspace,
-    /// Escape: closes the open menu (activates its popup's action).
+    /// Escape: closes the open menu (activates its popup's action). Without one
+    /// it presses the control with the action `escape`, for a part of the window
+    /// that can be left.
     Cancel,
     /// A platform command resolves to one enabled, visible action in the
     /// presented scope. It does not bypass the ordinary owner event queue.
@@ -907,7 +909,13 @@ fn control_key(
                 event.validate(target, view).ok()?;
                 return Some(event);
             }
-            let index = layout.modal_popup(view)?;
+            let Some(index) = layout.modal_popup(view) else {
+                let action = crate::symbol("escape");
+                (event.element, event.kind) = recipient(view, layout, None, action)?;
+                event.action = action;
+                event.validate(target, view).ok()?;
+                return Some(event);
+            };
             event.element = view.nodes[index].id;
             event.kind = ACTIVATE;
             event.action = view.nodes[index].action;

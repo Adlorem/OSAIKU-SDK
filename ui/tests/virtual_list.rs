@@ -265,3 +265,61 @@ fn realization_preserves_list_sources_for_valid_non_depth_first_node_order() {
     assert_eq!(out.lists[out.nodes[at(&out, "a")].value as usize].total, 1);
     assert_eq!(out.lists[out.nodes[at(&out, "b")].value as usize].total, 2);
 }
+
+/// Something unfolds between two rows: a list before it and a list after it,
+/// both as tall as their rows, in one part that scrolls.
+#[test]
+fn lists_in_a_scrolling_part_bind_the_rows_in_view_of_it() {
+    struct Rows;
+    impl Items for Rows {
+        fn get(&self, _: u32, _: u32, _: u32) -> Option<Value<'_>> {
+            Some(Value::Text("item"))
+        }
+    }
+    let list = |id: &str| {
+        format!(
+            r#"<ui-virtual-list id="{id}" source="data" item-height="36" overscan="1"><template><button id="{id}-row" action="open" bind:text="name"></button></template></ui-virtual-list>"#
+        )
+    };
+    let html = format!(
+        r#"<main id="root"><section id="part">{}<section id="open"><p id="more">More</p></section>{}</section></main>"#,
+        list("before"),
+        list("after")
+    );
+    let css = "main { padding:0px; } #part { overflow:auto; flex-grow:1; gap:0px; } ui-virtual-list { flex-grow:0; } #open { height:100px; }";
+    let mut view = compile(&html, css).unwrap();
+    let (part, before, after) = (at(&view, "part"), at(&view, "before"), at(&view, "after"));
+    for (index, total) in [(before, 50), (after, 200)] {
+        view.lists[usize::from(view.nodes[index].value)].total = total;
+    }
+    let mut out = Document::EMPTY;
+    for scroll in (0..250 * 36 + 100 - 360).step_by(29) {
+        view.nodes[part].scroll_y = scroll;
+        let mut offsets = [0; MAX_NODES];
+        offsets[part] = scroll;
+        let layout = Layout::compute(&view, 300, 360, &offsets).unwrap();
+        assert_eq!(layout.nodes[before].bounds.height, 50 * 36);
+        assert_eq!(layout.nodes[after].bounds.height, 200 * 36);
+        assert_eq!(layout.nodes[part].content_height, 250 * 36 + 100);
+        realize(&view, &layout, &Rows, &mut out).unwrap();
+        assert!(out.len < 40, "{} at {scroll}", out.len);
+        // Every pixel of the part belongs to a row or to what unfolded.
+        let scene = paint::Scene::from_document(&out, 300, 360).unwrap();
+        for y in 0..360 {
+            let line = scroll as i32 + y;
+            let expected = if line < 50 * 36 {
+                Some(item_id(
+                    symbol("before"),
+                    symbol("before-row"),
+                    line as u32 / 36,
+                ))
+            } else if line < 50 * 36 + 100 {
+                None
+            } else {
+                let row = (line as u32 - 50 * 36 - 100) / 36;
+                Some(item_id(symbol("after"), symbol("after-row"), row))
+            };
+            assert_eq!(scene.hit(20, y), expected, "line {y} at {scroll}");
+        }
+    }
+}

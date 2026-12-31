@@ -1,4 +1,6 @@
 //! Fixed-height virtual lists. Only the viewport and bounded overscan are bound.
+//! A list as tall as its rows can stand in a part of the window that scrolls,
+//! beside other elements: then only the rows in view of that part are bound.
 //! Providers run in the application; no callback or data-source authority is encoded.
 use crate::{layout::Layout, *};
 
@@ -181,6 +183,38 @@ pub fn requested(view: &Document, layout: &Layout, index: usize) -> Result<Range
     Ok(ranges[n.value as usize])
 }
 
+/// The part of a list that is in view: how far the list has scrolled itself,
+/// where in its rows the part begins, and how tall it is.
+#[derive(Clone, Copy, Default)]
+struct View {
+    scroll: u32,
+    first: u32,
+    height: u32,
+}
+impl View {
+    fn of(view: &Document, layout: &Layout, index: usize) -> Self {
+        let node = &view.nodes[index];
+        let list = view.lists[node.value as usize];
+        let placed = layout.nodes[index];
+        let inner = placed.bounds.inset(view.insets(layout.style(view, index)));
+        let extent = list.total * u32::from(list.item_height);
+        let scroll = node.scroll_y.min(extent.saturating_sub(inner.height));
+        let seen = inner.intersect(placed.clip);
+        let first = scroll + (seen.y - inner.y).max(0) as u32;
+        Self {
+            scroll,
+            first,
+            height: seen.height.min(extent.saturating_sub(first)),
+        }
+    }
+    fn range(self, config: Config, capacity: usize) -> Result<Range, Error> {
+        range(config, self.first, self.height, capacity).map(|range| Range {
+            scroll: self.scroll,
+            ..range
+        })
+    }
+}
+
 /// Reserve all visible rows before distributing spare nodes as overscan. Every
 /// query and realization uses this same plan, so two lists cannot each spend
 /// the whole document budget. Parent-before-child order lets us count template
@@ -194,7 +228,7 @@ fn plan(view: &Document, layout: &Layout) -> Result<[Range; MAX_LISTS], Error> {
     let mut owners = [NONE; MAX_NODES];
     let mut costs = [0usize; MAX_LISTS];
     let mut indices = [0usize; MAX_LISTS];
-    let mut heights = [0u32; MAX_LISTS];
+    let mut views = [View::default(); MAX_LISTS];
     let mut base = view.len as usize;
     for (i, n) in view.nodes[..view.len as usize].iter().enumerate() {
         owners[i] = if n.kind == Kind::Template {
@@ -224,19 +258,12 @@ fn plan(view: &Document, layout: &Layout) -> Result<[Range; MAX_LISTS], Error> {
         if placed.hidden || placed.clip.width == 0 || placed.clip.height == 0 {
             continue;
         }
-        heights[slot] = placed
-            .bounds
-            .inset(view.insets(layout.style(view, index)))
-            .height;
-        ranges[slot] = range(
-            Config {
-                overscan: 0,
-                ..view.lists[slot]
-            },
-            view.nodes[index].scroll_y,
-            heights[slot],
-            remaining / costs[slot],
-        )?;
+        views[slot] = View::of(view, layout, index);
+        let visible = Config {
+            overscan: 0,
+            ..view.lists[slot]
+        };
+        ranges[slot] = views[slot].range(visible, remaining / costs[slot])?;
         remaining -= ranges[slot].count as usize * costs[slot];
     }
     for slot in 0..view.list_len as usize {
@@ -244,12 +271,7 @@ fn plan(view: &Document, layout: &Layout) -> Result<[Range; MAX_LISTS], Error> {
         if visible == 0 {
             continue;
         }
-        ranges[slot] = range(
-            view.lists[slot],
-            ranges[slot].scroll,
-            heights[slot],
-            visible + remaining / costs[slot],
-        )?;
+        ranges[slot] = views[slot].range(view.lists[slot], visible + remaining / costs[slot])?;
         remaining -= (ranges[slot].count as usize - visible) * costs[slot];
     }
     Ok(ranges)
