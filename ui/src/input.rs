@@ -79,6 +79,8 @@ pub mod keys {
         Enter,
         PageUp,
         PageDown,
+        /// Only while nothing in the window has the focus: otherwise it moves on.
+        Tab,
         /// A function key, 1 to 12.
         F(u8),
     }
@@ -88,6 +90,7 @@ pub mod keys {
                 Self::Enter => 1,
                 Self::PageUp => 2,
                 Self::PageDown => 3,
+                Self::Tab => 4,
                 Self::F(number) => 16 + number as i32,
             }
         }
@@ -96,6 +99,7 @@ pub mod keys {
                 1 => Self::Enter,
                 2 => Self::PageUp,
                 3 => Self::PageDown,
+                4 => Self::Tab,
                 17..=28 => Self::F((code - 16) as u8),
                 _ => return None,
             })
@@ -123,6 +127,10 @@ pub mod keys {
         /// `key-input="all"`, and also while a text is being written, as with
         /// `Chord`. F2, F3, Shift+F3 and F5 are commands of the platform. Shift with
         /// Page Up or Page Down is an `Edit` value.
+        ///
+        /// Tab, alone or with [`SHIFT`], comes while nothing in the window has the
+        /// focus. Give the focus to a control with another key, such as F6: from
+        /// there Tab goes from control to control.
         Held(Named, u8),
     }
     impl Press {
@@ -607,6 +615,9 @@ pub enum Key {
     Held(keys::Named, u8),
 }
 
+fn focused(node: &crate::Node) -> bool {
+    node.state & crate::state::FOCUSED != 0
+}
 /// Navigation, hit testing and semantics share the presented layout. Scroll
 /// events carry its clamped absolute offset, including after a resize.
 pub fn key_event(
@@ -622,6 +633,15 @@ pub fn key_event(
                 return taken;
             }
             Key::Activate
+        }
+        // Without the focus anywhere the keyboard is the picture's.
+        Key::Next | Key::Previous if !view.nodes[..view.len as usize].iter().any(focused) => {
+            let held = u8::from(matches!(key, Key::Previous)) * keys::SHIFT;
+            let tab = Key::Held(keys::Named::Tab, held);
+            if let Some(event) = surface_key(view, scene.layout(), target, tab) {
+                return Some(event);
+            }
+            key
         }
         _ => key,
     };

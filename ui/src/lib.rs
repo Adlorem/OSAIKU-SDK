@@ -275,8 +275,8 @@ pub mod state {
 pub mod wants {
     /// The secondary button of the pointer, as `input::CONTEXT`: `context-menu`.
     pub const CONTEXT: u8 = 1;
-    /// Enter, Page Up and Page Down with Shift, Ctrl or Alt, and the function
-    /// keys, on an image with `key-input="all"`: `input::keys::Press::Held`.
+    /// Enter, Page Up and Page Down with Shift, Ctrl or Alt, the function keys and
+    /// Tab, on an image with `key-input="all"`: `input::keys::Press::Held`.
     pub const HELD_KEYS: u8 = 2;
     pub const ALL: u8 = CONTEXT | HELD_KEYS;
 }

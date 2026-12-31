@@ -6,7 +6,7 @@ use osaiku_ui::{
     input::{
         self,
         keys::{Named, Press, ALT, CONTROL, SHIFT},
-        Event, Key, PointerPhase, ACTIVATE, CONTEXT, KEY,
+        Event, Key, PointerPhase, ACTIVATE, CONTEXT, FOCUS, KEY,
     },
     paint::Scene,
     state, symbol, Document, Identity, MAX_WIRE,
@@ -136,6 +136,17 @@ fn held_keys_go_to_the_picture_that_wants_all_and_nowhere_else() {
             Some(Press::Held(named, modifiers))
         );
     }
+    // Tab as well, until something has the focus.
+    for (key, modifiers) in [(Key::Next, 0), (Key::Previous, SHIFT)] {
+        let event = press(&d, key).unwrap();
+        let tab = Press::Held(Named::Tab, modifiers);
+        assert_eq!((event.kind, event.element), (KEY, symbol("canvas")));
+        assert_eq!(Press::decode(event.value), Some(tab));
+        let mut focused = view(false);
+        focused.set_focus(symbol("tab"));
+        assert_eq!(press(&focused, key).unwrap().kind, FOCUS);
+        assert_eq!(press(&view(true), key).unwrap().kind, FOCUS);
+    }
     for wrong in [
         5 << 24,
         5 << 24 | 16 << 8,
@@ -151,6 +162,7 @@ fn held_keys_go_to_the_picture_that_wants_all_and_nowhere_else() {
     )
     .unwrap();
     assert_eq!(press(&plain, Key::Held(Named::F(4), 0)), None);
+    assert_eq!(press(&plain, Key::Next).unwrap().kind, FOCUS);
     assert_eq!(press(&plain, Key::Held(Named::Enter, CONTROL)), None);
     let enter = press(&plain, Key::Held(Named::Enter, SHIFT)).unwrap();
     assert_eq!(Press::decode(enter.value), Some(Press::Enter));

@@ -326,7 +326,8 @@ its name starts with `tint-`, and colours of its own otherwise.
 
 An image with `key-input` gets the keys that nothing else wants, as `input::KEY` events:
 see [the reference](ui-v1.md). With `key-input="all"` these include Enter, Page Up, Page
-Down and the function keys together with Shift, Ctrl and Alt.
+Down and the function keys together with Shift, Ctrl and Alt, and Tab while nothing in the
+window has the focus.
 
 ## 4. Memory
 
@@ -710,7 +711,7 @@ refuses the package instead of running it wrongly:
 | Id | For | Version |
 |---|---|---|
 | 1 | every program | 1.1 with `stack_bytes` |
-| 2 | every window | 1.0; 1.1 with `window_buffer::PrivateBytes`, 1.2 with `ui-ring`, 1.3 with menus, 1.4 with `drag-pointer` on a `ui-text-area`, 1.5 with `context-menu`, `key-input="all"`, `src` on a button, `text-wrap: wrap` and the wheel sideways |
+| 2 | every window | 1.0; 1.1 with `window_buffer::PrivateBytes`, 1.2 with `ui-ring`, 1.3 with menus, 1.4 with `drag-pointer` on a `ui-text-area`, 1.5 with `context-menu`, `key-input="all"`, `src` on a button, `text-wrap: wrap` and the wheel sideways, 1.6 with Tab in a picture |
 | 3 | chosen files | 1.1 with `SIZE`, 1.3 with `END` |
 | 7 | private data | 1.1 with files above 4 KiB |
 | 10 | the internet | 1.0 |

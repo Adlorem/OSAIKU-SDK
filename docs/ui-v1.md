@@ -72,6 +72,13 @@ Shift+F3 and F5 stay commands of the platform, and Shift with Page Up or Page Do
 an edit value as before. They also come while a field of the window has the focus, as
 `Chord` does. Without such an image Shift+Enter is Enter and the others do nothing.
 
+Tab and Shift+Tab are `Held(Named::Tab, _)` for it while nothing in the window has the
+focus. An open menu or dialog keeps them, and once a control has the focus they go from
+control to control as everywhere. Give people a key that leads out of the picture, usually
+F6: put the focus on the first control with `Document::set_focus`, and take it away with
+0 when they are done there. An earlier system than WINDOW protocol 1.6 moves the focus at
+once.
+
 ## The secondary button
 
 An element with an `action` and the boolean attribute `context-menu` receives `CONTEXT`
@@ -367,7 +374,9 @@ only for such an item. The keyboard maps editing chords to
 Shift+F3 `find-next`/`find-previous`, F5 `insert-date`, Ctrl+= or Ctrl++,
 Ctrl+- and Ctrl+0 `zoom-in`/`zoom-out`/`zoom-reset`), beside the existing
 Ctrl+S `save`, Ctrl+Shift+S `save-as` and Ctrl+O `open`. Ctrl+A is
-`edit::SELECT_ALL`; Ctrl+Shift with the arrows still resizes the window.
+`edit::SELECT_ALL`. Ctrl+Shift with an arrow is an edit value too, for selecting whole
+words; where neither a text area nor an image with `key-input` takes it, it resizes the
+window.
 
 #### Clipboard
 
