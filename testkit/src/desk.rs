@@ -15,6 +15,7 @@ use osaiku_ui::{
     layout::{Layout, Rect},
     paint::Scene,
     symbol,
+    text_size::{self, Level},
     theme::Theme,
     tooltip,
     virtual_list::item_id,
@@ -55,6 +56,7 @@ pub struct Desk<A: WindowApplication> {
     size: (u32, u32),
     theme: (Theme, Option<usize>),
     language: u64,
+    text: Level,
     identity: Identity,
     pointer: Pointer,
     over: ImageHover,
@@ -136,6 +138,7 @@ impl<A: WindowApplication> Desk<A> {
             size: (width, height),
             theme: (Theme::Dark, None),
             language: language::current(),
+            text: text_size::level(),
             identity,
             pointer: Pointer::EMPTY,
             over: ImageHover::EMPTY,
@@ -165,6 +168,10 @@ impl<A: WindowApplication> Desk<A> {
         if self.language != language::current() {
             self.language = language::current();
             app.language_changed(self.language);
+        }
+        if self.text != text_size::level() {
+            self.text = text_size::level();
+            app.text_size_changed(self.text);
         }
         app.theme(self.theme.0, self.theme.1);
         let length = app
@@ -478,6 +485,15 @@ impl<A: WindowApplication> Desk<A> {
         self.draw();
         self.settle();
     }
+    /// Change the size of the text, such as `Level::Largest`. The system makes the
+    /// window larger by the same step where the screen has room for that, so ask for
+    /// `resize` too. It stays for the tests that follow in this process, as a
+    /// language does.
+    pub fn enlarge(&mut self, level: Level) {
+        text_size::select(level);
+        self.draw();
+        self.settle();
+    }
     /// The person closes the window. In the system the process ends here, and
     /// the application may not get a turn at all: see `crash`.
     pub fn close(mut self) -> Computer {
@@ -508,8 +524,12 @@ impl<A: WindowApplication> Desk<A> {
             .with_accent(self.theme.1)
             .with_images(app.images())
             .with_pictures(app.pictures());
-        match app.letters() {
+        let scene = match app.letters() {
             Some((element, letters)) => scene.with_letters(element, letters),
+            None => scene,
+        };
+        match app.private_text() {
+            Some((element, text)) => scene.with_private_text(element, text),
             None => scene,
         }
     }

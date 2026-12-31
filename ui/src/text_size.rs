@@ -2,13 +2,15 @@
 //! sizes stand here once: `font-size: text(body)` in CSS, [`BODY`] in Rust.
 //!
 //! A person who sees poorly may have all of them larger. One [`Level`] holds
-//! for the whole process, like its language: the host selects it, and every
-//! view that is bound afterwards follows. What stands around the text grows by
-//! the same step, so a larger text still has its room.
+//! for the whole process, like its language: the system selects it before it asks
+//! for a frame, and every view that is bound afterwards follows. What stands
+//! around the text grows by the same step, so a larger text still has its room.
 //!
 //! A size in pixels, `font-size: 18px`, never changes. `text-size-adjust: none`
 //! keeps an element and everything in it as it was drawn, on the root element
-//! the whole window: for a layout that has no room for larger text.
+//! the whole window: for a layout that has no room for larger text. With
+//! `text-size-adjust: text` the texts grow and every length stays: for a layout
+//! whose places the host gives in pixels.
 use crate::{virtual_list, Decoration, Document, Kind, Node, Style, FIT_WIDTH};
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -79,7 +81,36 @@ impl Level {
             None
         }
     }
+    /// This level, or the largest one before it with which a desktop of this
+    /// size still holds the start menu, the sign-in page and every question of
+    /// the system. A desktop without room for any other keeps the standard one.
+    pub const fn fitting(self, width: u32, height: u32) -> Self {
+        let mut index = self as usize;
+        while index > 0 {
+            let level = LEVELS[index];
+            if level.natural(width) >= LEAST.0 && level.natural(height) >= LEAST.1 {
+                break;
+            }
+            index -= 1;
+        }
+        LEVELS[index]
+    }
+    /// [`length`] at this level, whatever the level of the process is.
+    pub const fn length(self, pixels: u32) -> u32 {
+        scaled(self, pixels)
+    }
+    /// [`natural`] at this level.
+    pub const fn natural(self, pixels: u32) -> u32 {
+        (100 * (pixels + 1) - 1) / PERCENT[self as usize]
+    }
+    /// [`covering`] at this level.
+    pub const fn covering(self, pixels: u32) -> u32 {
+        (100 * pixels).div_ceil(PERCENT[self as usize])
+    }
 }
+/// The least desktop, in the lengths of the standard level, for larger text. A
+/// quarter larger on 1280 by 720 pixels is still possible.
+const LEAST: (u32, u32) = (950, 530);
 static LEVEL: AtomicU8 = AtomicU8::new(0);
 /// Views bound from now on have text of this level.
 pub fn select(level: Level) {
@@ -125,10 +156,35 @@ const fn scaled(level: Level, pixels: u32) -> u32 {
     pixels * PERCENT[level as usize] / 100
 }
 
+/// The other way round: how much a length in pixels now is at the standard
+/// level, for a layout that is worked out there and grows as a whole. It is the
+/// longest one that [`length`] makes no longer than `pixels`, so it gives every
+/// length back that `length` has made.
+pub fn natural(pixels: u32) -> u32 {
+    level().natural(pixels)
+}
+/// The shortest length at the standard level that [`length`] makes no shorter
+/// than `pixels`: the place of a text in such a layout, which must hold all of it.
+pub fn covering(pixels: u32) -> u32 {
+    level().covering(pixels)
+}
+
+/// The text of a resolved style now. A template that a host paints without
+/// binding it, such as the frame of a window, still has its marks.
+pub(crate) fn text(style: &mut Style) {
+    if style.follow & TEXT != 0 {
+        style.font_size = at(level(), style.font_size);
+    }
+}
+
 /// Marks in `Style::follow`, gone once a view is bound: the element's lengths
 /// follow the level, and its text does.
 pub(crate) const LENGTHS: u8 = 1;
 pub(crate) const TEXT: u8 = 2;
+/// Only in the wide style: the lengths of the view's root follow the level, and
+/// with them the width at which every element of the view changes to its narrow
+/// style, also one that keeps its own lengths.
+pub(crate) const WINDOW: u8 = 4;
 
 /// Give a freshly copied view the sizes of the level.
 pub(crate) fn apply(view: &mut Document) {
@@ -169,9 +225,9 @@ pub fn sized(element: Node) -> Node {
 }
 
 fn node(level: Level, mut node: Node) -> Node {
-    // Two things belong to both widths of the window, and follow the wide one:
-    // where the narrow one begins, and the height of a list's rows.
-    if node.breakpoint != 0 && node.style.follow & LENGTHS != 0 {
+    // The height of a list's rows belongs to both widths of the window too, and
+    // follows the wide style.
+    if node.breakpoint != 0 && node.style.follow & WINDOW != 0 {
         // The narrowest window beyond it, as a program would ask for that.
         let beyond = scaled(level, u32::from(node.breakpoint) + 1);
         node.breakpoint = (beyond - 1).min(4096) as u16;
@@ -247,5 +303,41 @@ mod tests {
         assert_eq!(named("huge"), None);
         assert_eq!(length(37), 37);
         assert_eq!((BODY.px(), BODY.standard()), (16, 16));
+    }
+    #[test]
+    fn a_length_comes_back_and_never_needs_more_than_there_is() {
+        for level in LEVELS {
+            for pixels in 0..4096 {
+                assert_eq!(level.natural(level.length(pixels)), pixels);
+                let whole = level.natural(pixels);
+                assert!(level.length(whole) <= pixels && level.length(whole + 1) > pixels);
+                let over = level.covering(pixels);
+                assert!(level.length(over) >= pixels);
+                assert!(over == 0 || level.length(over - 1) < pixels);
+            }
+        }
+        assert_eq!((natural(37), covering(37)), (37, 37));
+    }
+    #[test]
+    fn a_small_desktop_has_no_room_for_the_largest_text() {
+        use Level::*;
+        for (width, height, largest) in [
+            (3840, 2160, Largest),
+            (1920, 1080, Largest),
+            (1600, 900, Largest),
+            (1440, 810, Large),
+            (1366, 768, Large),
+            (1280, 720, Large),
+            (1138, 640, Larger),
+            (1024, 768, Standard),
+            (1024, 576, Standard),
+            (640, 480, Standard),
+        ] {
+            for level in LEVELS {
+                let shown = level.fitting(width, height);
+                let expected = level.index().min(largest.index());
+                assert_eq!(shown.index(), expected, "{width}x{height} {level:?}");
+            }
+        }
     }
 }

@@ -125,7 +125,7 @@ impl HostedRaster {
         checkpoint: impl FnMut() -> Result<(), isize>,
     ) -> Result<Handle, RasterError> {
         self.publish_with_damage(
-            offer, wire, images, None, None, None, false, true, exchange, checkpoint,
+            offer, wire, images, None, None, None, None, false, true, exchange, checkpoint,
         )
     }
 
@@ -135,6 +135,7 @@ impl HostedRaster {
         wire: &[u8],
         images: &'static [osaiku_ui::image::ImageSet],
         letters: Option<(u32, &dyn osaiku_ui::text_area::Letters)>,
+        private: Option<(u32, &str)>,
         pictures: Option<&dyn osaiku_ui::image::PictureSource>,
         _damage: Option<Rect>,
         prefer_shared: bool,
@@ -183,7 +184,11 @@ impl HostedRaster {
             Some((element, letters)) => scene.with_letters(element, letters),
             None => scene,
         };
-        if let Some(handle) = super::gpu::publish(
+        let scene = match private {
+            Some((element, text)) => scene.with_private_text(element, text),
+            None => scene,
+        };
+        let published = super::gpu::publish(
             &scene,
             offer,
             wire,
@@ -194,7 +199,14 @@ impl HostedRaster {
             &mut scratch.gpu_letters,
             &mut exchange,
             &mut checkpoint,
-        )? {
+        );
+        if private.is_some() {
+            // The commands name each character. No later frame needs them.
+            scratch
+                .gpu_commands
+                .fill(crate::gpu_painter::Command::EMPTY);
+        }
+        if let Some(handle) = published? {
             scratch.dirty.base = None;
             return Ok(handle);
         }

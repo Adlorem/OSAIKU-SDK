@@ -4,6 +4,8 @@
 use crate::{compat::*, lifecycle::*, window::*};
 pub mod attention;
 mod gpu;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod private;
 mod raster;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod retry;
@@ -111,6 +113,11 @@ pub trait WindowApplication: Sized {
     /// Called before rendering in a different system language. Drop any cached
     /// translated text here. The initial language is available inside launched.
     fn language_changed(&mut self, _language: u64) {}
+    /// Called before rendering with larger or smaller text than before. Views
+    /// follow on their own. Measure again here what is kept between two frames,
+    /// such as the lines of a text or where a list has scrolled to. The first
+    /// size is already in effect inside launched.
+    fn text_size_changed(&mut self, _level: osaiku_ui::text_size::Level) {}
     /// The palette and accent the coming frame is drawn with, before every
     /// `render`. Theme tokens in a view follow on their own. This is for
     /// applications that draw images to go with them.
@@ -190,6 +197,13 @@ pub trait WindowApplication: Sized {
     fn images(&self) -> &'static [osaiku_ui::image::ImageSet] {
         &[]
     }
+    /// What one `ui-text-input` shows in the picture alone, by its element id: a
+    /// password while its eye is on (`osaiku_ui::password`). The view keeps the
+    /// dots, so nobody who reads the window finds the characters. The picture of
+    /// a hidden window never has it: the runtime draws that one again without it.
+    fn private_text(&self) -> Option<(u32, &str)> {
+        None
+    }
     /// The letters of one `ui-text-area` with `drag-pointer`, by its element id,
     /// asked for as the images are. Without them it has those of the window.
     fn letters(&self) -> Option<(u32, &dyn osaiku_ui::text_area::Letters)> {
@@ -207,6 +221,12 @@ fn sync_window_language(app: &mut impl WindowApplication, previous: &mut u64) {
     if tag != *previous {
         *previous = tag;
         app.language_changed(tag);
+    }
+    // The process has one window, so what it had before is that window's.
+    let before = osaiku_ui::text_size::level();
+    let level = crate::text_size::refresh();
+    if level != before {
+        app.text_size_changed(level);
     }
 }
 

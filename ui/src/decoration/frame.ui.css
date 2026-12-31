@@ -1,5 +1,5 @@
-/* The host measures the title bar in pixels. */
-main { text-size-adjust: none; background-color: #00000000; color: $TEXT; font-size: text(body); overflow: hidden; }
+/* The host measures the title bar in pixels; only its text grows. */
+main { text-size-adjust: text; background-color: #00000000; color: $TEXT; font-size: text(body); overflow: hidden; }
 button { height:auto; border-width:0px; border-radius:0px; text-align:left; vertical-align:top; color: $TEXT; font-size: text(body); overflow: hidden; padding: 4px; background-color: theme(accent-fill); }
 button:disabled { color: $MUTED; background-color: $TITLE; }
 #drag { background-color: $TITLE; }

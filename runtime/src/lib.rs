@@ -51,6 +51,7 @@ pub mod packages;
 pub mod partitions;
 pub mod reply_slot;
 pub mod text_line;
+pub mod text_size;
 pub mod threads;
 pub mod wifi;
 pub use osaiku_package::compatibility as package_compatibility;
