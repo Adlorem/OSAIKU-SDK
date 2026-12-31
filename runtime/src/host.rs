@@ -34,6 +34,14 @@ pub trait System: Send + Sync {
     fn fonts(&self, _request: fonts::Request<'_>) -> Result<u64, isize> {
         Err(SYSCALL_ERR_NOT_SUPPORTED)
     }
+    /// See [`crate::address::open`]: zero when the person is asked.
+    fn open_address(&self, _address: &str) -> isize {
+        SYSCALL_ERR_NOT_SUPPORTED
+    }
+    /// See [`crate::address::Offer::take`]: how long the address is.
+    fn take_address(&self, _token: u64, _out: &mut [u8]) -> isize {
+        SYSCALL_ERR_NOT_SUPPORTED
+    }
 }
 
 /// With the window thread.

@@ -190,7 +190,7 @@ surfaces = 1
 permissions = 1''')
         def opens(names, manifest=window):
             return manifest + f"[opens]\nnames = {names}\n"
-        for names in ('["wav", "mp4", "y4m"]', '["wav"]', '["abcdefghijkl"]'):
+        for names in ('["wav", "mp4", "y4m"]', '["wav"]', '["abcdefghijkl"]', '["html", "https"]'):
             (self.root / "app.toml").write_text(opens(names))
             (self.root / "app.osapp").unlink(missing_ok=True)
             self.pack()

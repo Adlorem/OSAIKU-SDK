@@ -36,6 +36,9 @@ pub const BEGIN_REPLACE: u64 = 8;
 /// far. The part that completes the declared length commits the file at once,
 /// as one REPLACE would; a part out of order abandons it. CANCEL of the token
 /// abandons it too, and leaves the file as it was.
+///
+/// On a stick or another disk the system reads the file back before it commits.
+/// Until then the last part, and END, get BUSY: send the same one again.
 pub const WRITE: u64 = 9;
 /// The chosen file's name (at most 64 bytes) for a live scope, so an editor
 /// can title its tab. A pending choice answers 1; it names no path.
@@ -84,7 +87,7 @@ pub struct OpenScope {
     pub token: u64,
 }
 impl OpenScope {
-    const MAGIC: u64 = 0x31504f43534e504f;
+    pub(crate) const MAGIC: u64 = 0x31504f43534e504f;
     pub fn encode(self) -> [u8; 40] {
         let mut b = [0; 40];
         for (v, c) in [

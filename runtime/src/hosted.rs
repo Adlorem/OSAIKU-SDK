@@ -91,9 +91,27 @@ pub trait WindowApplication: Sized {
     fn window_state(&mut self, _state: crate::surface::WindowState) -> bool {
         false
     }
-    /// One best-effort cancellation turn before host-authorized retirement. It is
-    /// not certain to come: when the person closes the last window, the process
-    /// ends. Keep unsaved work before that, a moment after each change.
+    /// Whether there is work here that is in no file, or that the person should
+    /// decide about. As long as that is so, the system asks before the window
+    /// closes ([`asked_to_close`](Self::asked_to_close)) and before the computer
+    /// stops or the person logs out ([`prepare_shutdown`](Self::prepare_shutdown)).
+    /// It is asked for in every turn of the window, so answer from what you know.
+    fn unsaved(&self) -> bool {
+        false
+    }
+    /// The person closes the window while [`unsaved`](Self::unsaved) is true. It
+    /// stays open: ask in it what is to happen, and let [`closes`](Self::closes)
+    /// say when it is done. Asked again with every press. A program that does not
+    /// look at this for three seconds loses its window with the next press, and three
+    /// presses within ten seconds close it in any case.
+    fn asked_to_close(&mut self) {}
+    /// The program is done with its window. It closes after
+    /// [`closing`](Self::closing), and the process ends. Asked for in every turn.
+    fn closes(&self) -> bool {
+        false
+    }
+    /// One best-effort cancellation turn before the window goes. It is not certain
+    /// to come. Keep unsaved work before that, a moment after each change.
     fn closing(&mut self) {}
     /// Optional asynchronous service traffic. The app must authenticate the
     /// kernel-supplied endpoint and correlate the entire response. Returning
@@ -188,9 +206,11 @@ pub trait WindowApplication: Sized {
     ) -> Option<usize> {
         None
     }
-    /// True only when all app-owned work/data permits shutdown preparation; false
-    /// calls the shutdown off. At present the system asks its own services and no
-    /// installed application.
+    /// The computer is about to stop, or the person to log out: true when nothing
+    /// would be lost. Asked only while [`unsaved`](Self::unsaved) is true. After
+    /// false the system asks again for up to five seconds, so begin a safety copy
+    /// here and say true when it is there. When the answer is still false then,
+    /// nothing stops, and the person is told to save first.
     fn prepare_shutdown(&mut self) -> bool;
     /// Built-in images with permanent storage. Use `pictures` for pixels
     /// that can change between frames.

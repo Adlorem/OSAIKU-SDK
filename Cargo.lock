@@ -461,6 +461,7 @@ dependencies = [
 name = "osaiku-program"
 version = "0.1.0"
 dependencies = [
+ "osaiku-font",
  "osaiku-runtime",
  "osaiku-testkit",
  "osaiku-ui",

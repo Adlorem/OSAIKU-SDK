@@ -185,7 +185,8 @@ def require_1_1(requirements, ident, field, name):
 
 
 def opens_list(config, package):
-    """The endings of the files that the application opens, in their one form."""
+    """The endings of the files that the application opens, in their one form.
+    "https" is none of them: it stands for addresses of the web."""
     fields(config, ("names",), ("names",))
     names = config["names"]
     if (not isinstance(names, list) or not names
