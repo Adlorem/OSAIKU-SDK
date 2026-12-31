@@ -4,6 +4,8 @@
 use crate::{compat::*, lifecycle::*, window::*};
 pub mod attention;
 mod gpu;
+#[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
+mod private;
 mod raster;
 #[cfg(any(test, all(target_arch = "x86_64", target_os = "none")))]
 mod retry;
@@ -197,7 +199,8 @@ pub trait WindowApplication: Sized {
     }
     /// What one `ui-text-input` shows in the picture alone, by its element id: a
     /// password while its eye is on (`osaiku_ui::password`). The view keeps the
-    /// dots, so nobody who reads the window finds the characters.
+    /// dots, so nobody who reads the window finds the characters. The picture of
+    /// a hidden window never has it: the runtime draws that one again without it.
     fn private_text(&self) -> Option<(u32, &str)> {
         None
     }

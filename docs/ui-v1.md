@@ -260,7 +260,9 @@ The view never gets the password, also not a shown one: whoever reads the window
 such as the assistant, gets the dots. Return `Password::revealed` with the id of the
 field from `WindowApplication::private_text`. Then the picture of that one field has
 the characters. A screenshot shows what is on the screen, so hide the password
-again when the field closes; `clear` does it.
+again when the field closes; `clear` does it. The picture of a hidden window never
+has them: the runtime draws it once more without them, so the window comes back
+with dots, whether or not the application watches its window state.
 
 ## Multi-line text: `ui-text-area`
 

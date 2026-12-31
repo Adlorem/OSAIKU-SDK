@@ -1,4 +1,4 @@
-use super::*;
+use super::{private::PrivateText, *};
 use crate::{abi::*, application::*, ipc::ReceiveMode, process::*, session::*, *};
 use attention::Attention;
 use core::{
@@ -59,6 +59,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
     let mut teardown_id = 0;
     let mut retry = super::retry::FrameRetry::default();
     let mut notice = super::retry::PendingNotice::default();
+    let mut private = PrivateText::default();
     loop {
         checkpoint(&mut session);
         let mut bytes = [0; MAX_IPC_MESSAGE_LEN];
@@ -67,7 +68,10 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
         if let Some(page) = session.as_mut() {
             let state = page.value_mut();
             if state.current.epoch != 0
-                && (state.app.observe_window_state() || state.app.tooltips())
+                && (state.app.observe_window_state()
+                    || state.app.tooltips()
+                    || private.watches()
+                    || !state.visible)
             {
                 if let Ok(now) = monotonic_ms() {
                     if now >= state.next_observation {
@@ -96,8 +100,9 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                                 false
                             };
                             state.tooltip_geometry = observation.geometry_revision;
-                            state.model_changed |= changed | help_changed;
-                            state.dirty |= changed | help_changed;
+                            let changed = changed | help_changed | private.due(state.visible);
+                            state.model_changed |= changed;
+                            state.dirty |= changed;
                         }
                     }
                 }
@@ -112,16 +117,18 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
             let changed = polled | state.attention.tick(&mut state.app, state.current, now);
             state.model_changed |= changed;
             state.dirty |= changed;
+            // A hidden window draws only to lose its private text.
+            let draws = state.visible || private.due(false);
             let retry_us = if retry.pending() {
                 retry.poll(
                     monotonic_ms().unwrap_or(u64::MAX),
-                    state.visible,
+                    draws,
                     &mut state.model_changed,
                 )
             } else {
                 None
             };
-            if state.visible && state.dirty && state.current.revision != 0 && retry_us.is_none() {
+            if draws && state.dirty && state.current.revision != 0 && retry_us.is_none() {
                 let sent = notice.send(monotonic_ms().ok(), || {
                     ui_view_invalidate(&state.current) == SYSCALL_OK
                 });
@@ -137,7 +144,8 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                 .poll_interval_us()
                 .into_iter()
                 .chain(attention)
-                .chain((state.visible && state.dirty).then_some(retry_us.unwrap_or(50_000)))
+                .chain((draws && state.dirty).then_some(retry_us.unwrap_or(50_000)))
+                .chain(private.watches().then_some(200_000))
                 .min()
             {
                 mode = ReceiveMode::Timed {
@@ -264,6 +272,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                     }
                     Some(len)
                 });
+                let wanted = state.app.private_text().is_some();
                 let sealed = if SURFACES {
                     len.and_then(|len| {
                         decline_code.set(4000);
@@ -272,9 +281,10 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                             &wire[..len],
                             state.app.images(),
                             state.app.letters(),
-                            state.app.private_text(),
+                            PrivateText::allowed(state.visible, state.app.private_text()),
                             state.app.pictures(),
-                            state.app.image_damage(),
+                            // The view may be the same as in the last picture.
+                            (state.app.image_damage()).filter(|_| !private.due(state.visible)),
                             state.app.prefer_shared_surface(),
                             state.current.revision != 0 && retry.prefer_wait(),
                             |req, bytes, receipt| unsafe {
@@ -371,6 +381,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                         state.previous = osaiku_ui::Action::EMPTY.target;
                     }
                     retry = super::retry::FrameRetry::default();
+                    private.drawn(state.visible, wanted);
                     state.dirty = state.model_changed;
                     state.app.submitted(state.current);
                     send(sender, &status.encode(), false, 1, request.request_id);
@@ -485,6 +496,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                             } else {
                                 let response = window.opened_reply(&command);
                                 retry = super::retry::FrameRetry::default();
+                                private = PrivateText::default();
                                 // SAFETY: private just-mapped page, no aliases; the handle
                                 // remains outside it and the SDK checks metadata before access.
                                 session = Some(unsafe {
