@@ -116,6 +116,8 @@ struct Window {
     lines: Lines,
     /// The command that waits for the answer whether the changes may be lost.
     question: Option<u32>,
+    /// The person has given the changes up, and the window closes.
+    leaves: bool,
     /// A destructive command waits for the revision of earlier edits.
     pending: Option<u32>,
     /// What the last command came to, and whether that is bad news.
@@ -174,6 +176,7 @@ impl Window {
             is_wide: true,
             lines: Lines::default(),
             question: None,
+            leaves: false,
             pending: None,
             note: None,
             files: Files::new(MAX_FILE, "drawing.png"),
@@ -274,7 +277,7 @@ impl Window {
     }
     /// From a menu, a button or the keyboard.
     fn command(&mut self, action: u32) {
-        let loses = [symbol("new"), symbol("open")].contains(&action);
+        let loses = [symbol("new"), symbol("open"), symbol("close")].contains(&action);
         if !self.accepts_commands() {
             return;
         }
@@ -308,6 +311,8 @@ impl Window {
             // The entries for files are off until this one is done.
         } else if is("new") {
             self.jobs.push(Job::New);
+        } else if is("close") {
+            (self.saved, self.leaves) = (self.facts.revision, true);
         } else if is("open") {
             self.filing = Filing::Opening;
             self.files.open();
@@ -384,6 +389,7 @@ impl Window {
                 changed = true;
             }
         }
+        self.leaves &= !self.is_unsaved();
         self.protect(now);
         self.send();
         changed
@@ -829,6 +835,19 @@ impl WindowApplication for Paint {
             w.filing = Filing::Opening;
         }
         Some(length)
+    }
+    fn unsaved(&self) -> bool {
+        self.window.is_unsaved()
+    }
+    /// The same question as before a new drawing.
+    fn asked_to_close(&mut self) {
+        self.window.question = None;
+        self.window.command(symbol("close"));
+    }
+    /// Not before the safety copy is gone: nobody wants it back.
+    fn closes(&self) -> bool {
+        let w = &self.window;
+        w.leaves && !w.is_unsaved() && w.kept.is_none() && !w.copying
     }
     /// The answer may be no: the safety copy follows at once.
     fn prepare_shutdown(&mut self) -> bool {

@@ -91,6 +91,7 @@ pub mod desktop_size;
 pub mod picker;
 pub mod pointer;
 pub mod temperature;
+pub mod unsaved;
 pub mod wall_clock;
 
 pub use osaiku_gpu_runtime::measurement;

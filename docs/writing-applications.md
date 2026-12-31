@@ -131,7 +131,10 @@ thread, the window thread, and draws what you return:
 | `pictures` | while the window draws a frame | lend it the pictures that can change |
 | `submitted` | the frame was accepted | remember the window's identity: files are asked for in its name |
 | `host_message` | Files opens a file with this program | see [files](#7-files) |
-| `prepare_shutdown` | only services are asked today | `true` when nothing would be lost |
+| `unsaved` | in every turn of the window | `true` while there is work that is in no file |
+| `asked_to_close` | the person closes a window with unsaved work | ask in the window what is to happen to it |
+| `closes` | in every turn of the window | `true` when that is settled and the window can go |
+| `prepare_shutdown` | the computer stops or the person logs out, and there is unsaved work | `true` when nothing would be lost |
 
 The rest have a useful default. Four rules follow from this:
 
@@ -146,14 +149,49 @@ The rest have a useful default. Four rules follow from this:
 - **The application value is small.** It lives in a page of 4 KiB together with the
   runtime's own data. A larger one does not compile; `hosted::STATE_BYTES` is the
   room there is. Keep a `Box` in it.
-- **The end comes without a word.** When the person closes the window, the system
-  ends the process. `closing` may not get a turn, and there is no way to ask
-  "save the changes?" at that moment. When the computer is switched off,
-  installed programs are not asked either. What is not to be lost has to be
-  [kept while the person works](#8-data-of-your-own).
+- **The end comes without a word, unless you say that there is unsaved work.** When
+  the person closes the window, the system ends the process, and `closing` may not
+  get a turn. As long as `unsaved` is true it asks first, see
+  [before the window closes](#before-the-window-closes). A power cut asks nobody:
+  what is not to be lost has to be [kept while the person
+  works](#8-data-of-your-own).
 
 `new` may meet statics that have been used before, so keep state in the value and
 not in statics. A static `TaskPool` is fine.
+
+### Before the window closes
+
+A program with work that is in no file says so, and everything else follows:
+
+```rust
+fn unsaved(&self) -> bool {
+    self.revision != self.saved
+}
+/// The close button: the window stays and shows a question.
+fn asked_to_close(&mut self) {
+    self.asks = true;
+}
+/// True after "do not save", or as soon as the file is written.
+fn closes(&self) -> bool {
+    self.leaves && !self.unsaved()
+}
+/// The computer stops: a safety copy is enough, and nobody is asked.
+fn prepare_shutdown(&mut self) -> bool {
+    self.copy_now();
+    self.is_safe()
+}
+```
+
+- `prepare_shutdown` is asked again for up to five seconds after `false`, so that
+  a safety copy has time to be written. If the answer is `false` even then, the
+  computer stays on, and the person is told to save first. The same goes for
+  logging out.
+- No program can keep its window. One that does not look at the question for three
+  seconds loses it with the next press on the close button, and three presses within
+  ten seconds close every window. One that does not answer at all is not waited for
+  when the computer stops.
+- [paint](../examples/paint) does all of this. In a test, `Desk::press_close`,
+  `Desk::has_closed` and `Desk::may_shut_down` play the person.
 
 ## 3. The view
 
