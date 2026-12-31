@@ -86,6 +86,11 @@ Every list needs `SELECTED_FILE_READ` and a window. An ending has at most 12
 lower-case letters and digits and the list at most 256 bytes. The endings of
 packages and drivers (`osapp`, `osap`, `osadrv`, ...) belong to the system.
 
+The word `https` is no ending. It says that the application opens addresses of the
+web, `http` ones as well. When a person presses a link in another program, the system
+shows them the address and every such application, and asks each time. The window gets
+an [`address::Offer`](../runtime/src/address.rs), which it reads once.
+
 An application that declares files has to accept `picker::OpenScope`, see
 [Files opened from outside](#files-opened-from-outside).
 
@@ -442,7 +447,7 @@ require `{ id = 7, major = 1, minor = 1 }` under `compatibility.protocols`.
 Instances share the publisher and application ID's private directory, up to 64
 names and 4 MiB per file. The signed limit counts file contents across the
 directory, separately from RAM and I/O budgets. Installation checks the
-reservation against the installed package store's 1 GiB budget. No empty
+reservation against the installed package store's 8 GiB budget. No empty
 disk space is written up front. Each running version keeps its signed write
 limit. Reducing the limit preserves files and allows them to be truncated.
 The highest reservation remains charged until data purge and collection of
@@ -588,7 +593,9 @@ contain no file data. Their status numbers are those of `packages::status`, with
 NO_SPACE (7) added: BUSY (1) while the person chooses or the store is in use, STALE
 (2) after a cancel or when the file is another one now, DENIED (3) without the
 permission or for writing to a file that can only be read, UNAVAILABLE (4), FAILED (5).
-A request that got BUSY can be repeated as it is, also a WRITE. Ordinary apps never pass raw paths, object IDs or another
+A request that got BUSY can be repeated as it is, also a WRITE. For a file on a stick or
+on another disk the last WRITE, or END, is answered with BUSY until the system has read
+the file back: repeat it until another answer comes. Ordinary apps never pass raw paths, object IDs or another
 process's Context to this protocol.
 
 CREATE (6) uses the same window binding and requires exactly WRITE. Its payload
@@ -848,9 +855,10 @@ comes later than five seconds is shown to the person as unknown.
 ## Files opened from outside
 
 `picker::OpenScope` is a 40-byte authenticated host message for the exact file
-opened in Files or on the desktop. The scope permits reading. For a native file it
-also permits editing when the recipient has selected-file WRITE permission. A file
-on a stick or on another disk can only be read.
+opened in Files or on the desktop. The scope permits reading. It also permits editing
+when the recipient has selected-file WRITE permission and the volume can be written:
+the one of the system, a stick with FAT32, or a FAT32 volume of another disk where the
+person allows it.
 
 The system starts the application like the Start menu does, waits for its window
 and then delivers the scope. An application with one instance that runs already

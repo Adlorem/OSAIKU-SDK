@@ -5,12 +5,12 @@ use crate::{
     icons, messages as m,
     painting::{History, WHITE},
 };
-use alloc::{boxed::Box, format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use osaiku_image::Error as FileError;
 use osaiku_program::{
     files::{Done, Files, Scope, Trouble},
     pictures::Pictures,
-    safety::{Care, Keeper, Task},
+    safety::{Care, Copy, Data, Keeper, Task},
     view::{List, Rows, View},
     worker::Worker,
 };
@@ -116,6 +116,8 @@ struct Window {
     lines: Lines,
     /// The command that waits for the answer whether the changes may be lost.
     question: Option<u32>,
+    /// The person has given the changes up, and the window closes.
+    leaves: bool,
     /// A destructive command waits for the revision of earlier edits.
     pending: Option<u32>,
     /// What the last command came to, and whether that is bad news.
@@ -139,6 +141,8 @@ struct Window {
     /// The revision in the safety copy.
     kept: Option<u64>,
     copying: bool,
+    /// The work is in a file, and the keeper drops the copy.
+    forgetting: bool,
     /// Since when there is a change that is not in the safety copy.
     unsafe_since: Option<u64>,
     /// Failed cleanup must wait before another attempt.
@@ -156,7 +160,7 @@ impl Window {
             facts: engine.facts,
             engine: Worker::new(engine, Engine::work),
             jobs: Vec::new(),
-            keeper: Worker::new(Keeper::new(), Keeper::work),
+            keeper: Worker::new(Keeper::with_legacy(b""), Keeper::work),
             keeper_due: true,
             refused: false,
             // The second one is never shown: it is what the wheel presses.
@@ -172,6 +176,7 @@ impl Window {
             is_wide: true,
             lines: Lines::default(),
             question: None,
+            leaves: false,
             pending: None,
             note: None,
             files: Files::new(MAX_FILE, "drawing.png"),
@@ -185,6 +190,7 @@ impl Window {
             recovery_failed: false,
             kept: None,
             copying: false,
+            forgetting: false,
             unsafe_since: None,
             retry_forget_at: None,
             brush_text: Text::EMPTY,
@@ -271,7 +277,7 @@ impl Window {
     }
     /// From a menu, a button or the keyboard.
     fn command(&mut self, action: u32) {
-        let loses = [symbol("new"), symbol("open")].contains(&action);
+        let loses = [symbol("new"), symbol("open"), symbol("close")].contains(&action);
         if !self.accepts_commands() {
             return;
         }
@@ -305,6 +311,8 @@ impl Window {
             // The entries for files are off until this one is done.
         } else if is("new") {
             self.jobs.push(Job::New);
+        } else if is("close") {
+            (self.saved, self.leaves) = (self.facts.revision, true);
         } else if is("open") {
             self.filing = Filing::Opening;
             self.files.open();
@@ -381,6 +389,7 @@ impl Window {
                 changed = true;
             }
         }
+        self.leaves &= !self.is_unsaved();
         self.protect(now);
         self.send();
         changed
@@ -454,7 +463,13 @@ impl Window {
                 }
                 Made::Copy(copy, revision) => {
                     if let Some(keeper) = self.keeper.value() {
-                        keeper.task = Task::Keep(copy, revision);
+                        // There is one drawing, so its number does not matter.
+                        let copy = Copy {
+                            key: 0,
+                            title: String::new(),
+                            data: Data::New(copy),
+                        };
+                        keeper.task = Task::Keep(vec![copy], revision);
                         self.keeper_due = true;
                     }
                 }
@@ -466,37 +481,20 @@ impl Window {
             return;
         };
         match core::mem::replace(&mut keeper.done, Care::Nothing) {
-            Care::Found(copy) => {
+            Care::Found(copies) if copies.iter().all(|c| c.data.is_ok()) => {
                 self.ready = true;
                 self.recovery_failed = false;
-                self.jobs.extend(copy.map(Job::Restore));
+                let copies = copies.into_iter().filter_map(|c| c.data.ok());
+                self.jobs.extend(copies.map(Job::Restore));
             }
-            Care::ReadFailed(_) => {
+            Care::Found(_) | Care::ReadFailed(_) => {
                 // Keep manual saves available without replacing the old copy.
                 self.ready = true;
                 self.recovery_failed = true;
                 self.note = Some((m::READ_FAILED, true));
             }
-            Care::Kept(result, _) => {
-                self.copying = false;
-                match result {
-                    Ok(revision) => {
-                        self.kept = Some(revision);
-                        if matches!(self.note, Some((m::UNSAFE | m::FORGET_FAILED, true))) {
-                            self.note = None;
-                        }
-                    }
-                    Err(status) => {
-                        let mut line = Text::EMPTY;
-                        let words = format_args!("sdk-paint: safety copy: {status}\n");
-                        let _ = core::fmt::write(&mut line, words);
-                        log_write(line.as_str());
-                        self.note = Some((m::UNSAFE, true));
-                    }
-                }
-            }
-            Care::Forgot(result) => {
-                self.copying = false;
+            Care::Kept { result, .. } if self.forgetting => {
+                (self.copying, self.forgetting) = (false, false);
                 if result.is_ok() {
                     self.kept = None;
                     if self.note == Some((m::FORGET_FAILED, true)) {
@@ -506,6 +504,26 @@ impl Window {
                     // The old record may still be active. Retry after a delay.
                     self.retry_forget_at = Some(now.saturating_add(SAFE_AFTER_MS));
                     self.note = Some((m::FORGET_FAILED, true));
+                }
+            }
+            Care::Kept {
+                revision, result, ..
+            } => {
+                self.copying = false;
+                match result {
+                    Ok(missing) if missing.is_empty() => {
+                        self.kept = Some(revision);
+                        if matches!(self.note, Some((m::UNSAFE | m::FORGET_FAILED, true))) {
+                            self.note = None;
+                        }
+                    }
+                    result => {
+                        let mut line = Text::EMPTY;
+                        let words = format_args!("sdk-paint: safety copy: {result:?}\n");
+                        let _ = core::fmt::write(&mut line, words);
+                        log_write(line.as_str());
+                        self.note = Some((m::UNSAFE, true));
+                    }
                 }
             }
             Care::Nothing => {}
@@ -601,9 +619,9 @@ impl Window {
             }
             if let Some(keeper) = self.keeper.value() {
                 self.retry_forget_at = None;
-                keeper.task = Task::Forget;
+                keeper.task = Task::Keep(Vec::new(), 0);
                 self.keeper_due = true;
-                self.copying = true;
+                (self.copying, self.forgetting) = (true, true);
             }
         }
     }
@@ -817,6 +835,19 @@ impl WindowApplication for Paint {
             w.filing = Filing::Opening;
         }
         Some(length)
+    }
+    fn unsaved(&self) -> bool {
+        self.window.is_unsaved()
+    }
+    /// The same question as before a new drawing.
+    fn asked_to_close(&mut self) {
+        self.window.question = None;
+        self.window.command(symbol("close"));
+    }
+    /// Not before the safety copy is gone: nobody wants it back.
+    fn closes(&self) -> bool {
+        let w = &self.window;
+        w.leaves && !w.is_unsaved() && w.kept.is_none() && !w.copying
     }
     /// The answer may be no: the safety copy follows at once.
     fn prepare_shutdown(&mut self) -> bool {

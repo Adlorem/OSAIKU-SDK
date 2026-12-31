@@ -72,6 +72,13 @@ Shift+F3 and F5 stay commands of the platform, and Shift with Page Up or Page Do
 an edit value as before. They also come while a field of the window has the focus, as
 `Chord` does. Without such an image Shift+Enter is Enter and the others do nothing.
 
+Tab and Shift+Tab are `Held(Named::Tab, _)` for it while nothing in the window has the
+focus. An open menu or dialog keeps them, and once a control has the focus they go from
+control to control as everywhere. Give people a key that leads out of the picture, usually
+F6: put the focus on the first control with `Document::set_focus`, and take it away with
+0 when they are done there. An earlier system than WINDOW protocol 1.6 moves the focus at
+once.
+
 ## The secondary button
 
 An element with an `action` and the boolean attribute `context-menu` receives `CONTEXT`
@@ -398,7 +405,9 @@ only for such an item. The keyboard maps editing chords to
 Shift+F3 `find-next`/`find-previous`, F5 `insert-date`, Ctrl+= or Ctrl++,
 Ctrl+- and Ctrl+0 `zoom-in`/`zoom-out`/`zoom-reset`), beside the existing
 Ctrl+S `save`, Ctrl+Shift+S `save-as` and Ctrl+O `open`. Ctrl+A is
-`edit::SELECT_ALL`; Ctrl+Shift with the arrows still resizes the window.
+`edit::SELECT_ALL`. Ctrl+Shift with an arrow is an edit value too, for selecting whole
+words; where neither a text area nor an image with `key-input` takes it, it resizes the
+window.
 
 #### Clipboard
 
@@ -408,11 +417,21 @@ first: a focused `ui-text-area` receives them as `EDIT` (`edit::COPY`, `CUT`,
 `PASTE`) and a focused `ui-text-input` as `FIELD`. Otherwise they press the control
 or menu item with that action, like any command.
 
-The system keeps one text of at most `clipboard::MAX_BYTES` for all programs. A
-program reads or replaces it only as the answer to such an event, or to a press on a
-control with one of these actions (`Event::clipboard`), once for each press and within
+The system keeps one copy for all programs: a text of at most `clipboard::MAX_BYTES`,
+and beside it or instead of it the same with its look (HTML, 4 MiB) and a picture (PNG,
+16 MiB). A program reads or replaces it only as the answer to such an event, or to a press
+on a control with one of these actions (`Event::clipboard`), once for each press and within
 five seconds. Anything else is refused. Nobody reads it on the login page, and it is
 gone after logout.
+
+`osaiku_program::clip::Clip` copies and pastes all forms at once; without that crate they
+are `clipboard::write_forms` and `clipboard::Paste`. Always give the text as well when
+there is one, since most programs take only that. What a program pastes was made by
+another one: read HTML and pictures as carefully as a file from the internet.
+
+For a copy or a paste in another way, such as the text without its look, give the control
+or the menu entry the action `copy-special` or `paste-special`. An image with `key-input`
+gets Ctrl+Shift+C and Ctrl+Shift+V for them (`Press::COPY_SPECIAL`, `PASTE_SPECIAL`).
 
 A program with a hosted window names the text of its field in
 `WindowApplication::field` and handles `TEXT` and `ERASE` as before: the runtime copies,

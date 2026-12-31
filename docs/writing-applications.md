@@ -131,7 +131,10 @@ thread, the window thread, and draws what you return:
 | `pictures` | while the window draws a frame | lend it the pictures that can change |
 | `submitted` | the frame was accepted | remember the window's identity: files are asked for in its name |
 | `host_message` | Files opens a file with this program | see [files](#7-files) |
-| `prepare_shutdown` | only services are asked today | `true` when nothing would be lost |
+| `unsaved` | in every turn of the window | `true` while there is work that is in no file |
+| `asked_to_close` | the person closes a window with unsaved work | ask in the window what is to happen to it |
+| `closes` | in every turn of the window | `true` when that is settled and the window can go |
+| `prepare_shutdown` | the computer stops or the person logs out, and there is unsaved work | `true` when nothing would be lost |
 
 The rest have a useful default. Four rules follow from this:
 
@@ -146,14 +149,49 @@ The rest have a useful default. Four rules follow from this:
 - **The application value is small.** It lives in a page of 4 KiB together with the
   runtime's own data. A larger one does not compile; `hosted::STATE_BYTES` is the
   room there is. Keep a `Box` in it.
-- **The end comes without a word.** When the person closes the window, the system
-  ends the process. `closing` may not get a turn, and there is no way to ask
-  "save the changes?" at that moment. When the computer is switched off,
-  installed programs are not asked either. What is not to be lost has to be
-  [kept while the person works](#8-data-of-your-own).
+- **The end comes without a word, unless you say that there is unsaved work.** When
+  the person closes the window, the system ends the process, and `closing` may not
+  get a turn. As long as `unsaved` is true it asks first, see
+  [before the window closes](#before-the-window-closes). A power cut asks nobody:
+  what is not to be lost has to be [kept while the person
+  works](#8-data-of-your-own).
 
 `new` may meet statics that have been used before, so keep state in the value and
 not in statics. A static `TaskPool` is fine.
+
+### Before the window closes
+
+A program with work that is in no file says so, and everything else follows:
+
+```rust
+fn unsaved(&self) -> bool {
+    self.revision != self.saved
+}
+/// The close button: the window stays and shows a question.
+fn asked_to_close(&mut self) {
+    self.asks = true;
+}
+/// True after "do not save", or as soon as the file is written.
+fn closes(&self) -> bool {
+    self.leaves && !self.unsaved()
+}
+/// The computer stops: a safety copy is enough, and nobody is asked.
+fn prepare_shutdown(&mut self) -> bool {
+    self.copy_now();
+    self.is_safe()
+}
+```
+
+- `prepare_shutdown` is asked again for up to five seconds after `false`, so that
+  a safety copy has time to be written. If the answer is `false` even then, the
+  computer stays on, and the person is told to save first. The same goes for
+  logging out.
+- No program can keep its window. One that does not look at the question for three
+  seconds loses it with the next press on the close button, and three presses within
+  ten seconds close every window. One that does not answer at all is not waited for
+  when the computer stops.
+- [paint](../examples/paint) does all of this. In a test, `Desk::press_close`,
+  `Desk::has_closed` and `Desk::may_shut_down` play the person.
 
 ## 3. The view
 
@@ -246,6 +284,20 @@ must know how large an element has become, use
 [`osaiku_program::view::View`](../program/src/view.rs): it binds, lays out, and then
 lets you look.
 
+### Copy and paste
+
+Fields and text areas do it with plain text themselves. A program that has formatted text
+or pictures uses [`Clip`](../program/src/clip.rs):
+
+```rust
+// After Ctrl+C or Ctrl+X, or a press on a control with the action `copy` or `cut`
+Clip { text, html, picture: Vec::new() }.copy()?;
+// After Ctrl+V, or a press on a control with the action `paste` or `paste-special`
+let clip = Clip::paste(&[Form::Text, Form::Html])?; // only what the program can use
+```
+
+The system allows it once for each press, see [the reference](ui-v1.md#clipboard).
+
 ### Lines that are written in
 
 [`Field`](../program/src/field.rs) is a `ui-text-area` of one line with a caret, a
@@ -327,7 +379,8 @@ its name starts with `tint-`, and colours of its own otherwise.
 
 An image with `key-input` gets the keys that nothing else wants, as `input::KEY` events:
 see [the reference](ui-v1.md). With `key-input="all"` these include Enter, Page Up, Page
-Down and the function keys together with Shift, Ctrl and Alt.
+Down and the function keys together with Shift, Ctrl and Alt, and Tab while nothing in the
+window has the focus.
 
 ## 4. Memory
 
@@ -484,6 +537,24 @@ let font = osaiku_font::Font::parse(file.bytes()).ok_or(Damaged)?;
   `osaiku-letters` crate gives the letters to a `ui-text-area`:
   [Letters of another font](ui-v1.md#letters-of-another-font).
 
+For a text in a picture that the program draws itself,
+[`osaiku_program::text`](../program/src/text.rs) does all of the above. `Letters` finds a
+font of the computer, makes bold and slanted letters where there are none, and has the
+letters of the windows for a computer without any fonts. `Layout` breaks the text into
+lines, with different letters in it, and knows where its caret and its selection are:
+
+```rust
+let mut letters = Letters::default(); // keep it: it remembers what it has drawn
+letters.refresh();
+let face = letters.face("Lato", 24.0, bold, italic).unwrap_or(Face::system(24));
+let layout = Layout::new(&mut letters, text, &[(0, face)], room, Side::Middle);
+letters.draw(&mut Picture { pixels, width }, (x, y), &layout, |_byte| 0xff20_2020);
+let byte = layout.at(press); // and layout.caret(byte), layout.boxes(chosen)
+```
+
+A program that measures and draws its letters in its own way, like GridCraft, still uses
+`Layout`: it implements `Measure` for them.
+
 In tests `computer.add_font("Lato", "Bold", &osaiku_testkit::font("Lato", "Bold", 700))`
 adds one, and `remove_font` takes it away. A test without a window keeps
 `let _running = computer.run();`, so that this computer answers the program.
@@ -522,8 +593,14 @@ What it takes care of, and what you must know to change it:
   with an error. `release` gives up one that is not needed any more.
   **Release an export**: if the document adopts the PNG that was exported from it, the
   next Ctrl+S writes the document over that picture.
-- A file on a USB stick can only be read. A scope that was opened for reading and
-  writing loses the second right there, and the first save has to ask for a place.
+- A file on a USB stick is opened and saved like any other. The last part of a longer
+  one is answered with BUSY until the system has read the whole file back, about as
+  long as it took to write. `Files` sends it again by itself. The stick can be pulled
+  out at any time before that, and the old file is still there.
+- Some files can only be read: those on NTFS and ext volumes, on a disk where the
+  person has not allowed writing, and with the FAT attribute for it. A scope that was
+  opened for reading and writing loses the second right there, and the first save has
+  to ask for a place.
 - The person can choose an existing name for `save_as`. The system asks whether to
   replace it. After the first save the scope is an ordinary one for writing, so the
   next saves need no question.
@@ -557,6 +634,24 @@ including the gaps before and after the transfer. Hand the destination scope
 to a save before starting the encoder. On failure return it to the document
 or release it if the document has closed.
 
+### Addresses
+
+No program starts another one. For an address of the web, such as a link in a
+document, there is one way out:
+
+```rust
+osaiku_runtime::address::open("https://example.com/a")   // after a press in the window
+```
+
+The system shows the address and the browsers, and the person chooses one or takes
+it back. They are asked every time, because an address can carry data out of your
+program. `Err` means that nobody was asked: it is no address of the web, there is no
+browser, or another address is on its way. Offer to copy the address then.
+
+A browser lists `https` under `[opens]` in its package, which stands for `http` as
+well. `host_message` gets an `address::Offer`. `take` gives the address once, and
+`answer` says whether you open it.
+
 ## 8. Data of your own
 
 Settings and safety copies go to the *private data* of the program, which nobody
@@ -579,16 +674,29 @@ private_data::replace_with(1, b"settings", &bytes, private_data::exchange_patien
 An editor keeps a **safety copy**: two seconds after a change, also while the person
 goes on, and not only when they pause. After a normal save it is emptied. At the
 start the program looks for one, opens it and says so.
-[`osaiku_program::safety`](../program/src/safety.rs) keeps a value of up to 32 MiB in
-several files so that a power cut between two of them does no harm. Its `Keeper` goes
-into a `Worker` and does one of three tasks: look for a copy, keep one, forget it.
-`Window::protect` in [app.rs](../examples/paint/src/app.rs) decides when.
-Only `Care::Found(None)` means there is no copy. After one retry, a read
-failure returns `Care::ReadFailed`. Show a warning and let the person save
-to a file. The keeper refuses writes and cleanup until a successful `Task::Look`.
-Retry opening the old copy before accepting edits or on the next launch.
-For several documents, start with a format header and call `append_document`
-as you encode each document. Stop on failure and leave the previous copy intact.
+[`osaiku_program::safety`](../program/src/safety.rs) keeps one copy for each document,
+and a power cut between two writes does no harm. Its `Keeper` goes into a `Worker`:
+
+- `Task::Look` finds the copies of an earlier run. An empty list means there are none.
+  After one retry a failure is `Care::ReadFailed`: show a warning and let the person
+  save to a file. The keeper refuses to write until a `Look` works. A single copy that
+  cannot be read comes with its error, and does not stop the others.
+- `Task::Keep` gets the whole list of documents with unsaved work, each with new bytes
+  or `Data::Same`. What is not in the list is dropped, so an empty one means that all
+  work is in files. The answer names the documents that have no new copy, for example
+  because there was no room. They keep the last one, and the others are safe.
+
+When upgrading an application that used the previous single copy, start with
+`Keeper::with_legacy(b"")` for a raw file. For a list written with the former
+`append_document`, pass the exact header your application wrote before the first
+title. The first successful lookup publishes all documents together before retiring
+the old copy. An existing index, even an empty one, takes precedence.
+
+All copies together have up to 252 MiB, and `private_data_bytes` needs room for all of
+them, once more for the largest one, and 64 KiB. `Window::protect` in
+[app.rs](../examples/paint/src/app.rs) decides when. With several documents a `Shelf`
+says which of them have changed since their last copy, and keeps the copies that
+nobody has opened yet, such as one with a password.
 
 ## 9. Languages
 
@@ -654,8 +762,10 @@ fn the_drawing_can_be_saved() {
   `desk.click("lines[3].line")`.
 - `press`, `move_to` and `release` are for what happens in the middle of a drag, and
   `lose_pointer` takes the pointer away there.
-- `choose_file`, `choose_usb_file`, `save_as` and `cancel_file` answer the Files
-  window. `hand_over` offers a file from there. It returns false when read
+- `choose_file`, `choose_usb_file`, `choose_read_only_file`, `save_as`, `save_on_usb`
+  and `cancel_file` answer the Files window. `Computer::asked_address` says which
+  address your program wants to have opened, and `hand_over_address` gives one to a
+  browser. `hand_over` offers a file from there. It returns false when read
   permission is missing, no scope is free, or the window refuses the file.
 - `fill_disk`, a missing permission in the package, `put_file` over a file in use and
   `crash` are the bad days. `crash` returns the computer: open another `Desk` on it
@@ -718,7 +828,7 @@ refuses the package instead of running it wrongly:
 | Id | For | Version |
 |---|---|---|
 | 1 | every program | 1.1 with `stack_bytes` |
-| 2 | every window | 1.0; 1.1 with `window_buffer::PrivateBytes`, 1.2 with `ui-ring`, 1.3 with menus, 1.4 with `drag-pointer` on a `ui-text-area`, 1.5 with `context-menu`, `key-input="all"`, `src` on a button, `text-wrap: wrap` and the wheel sideways |
+| 2 | every window | 1.0; 1.1 with `window_buffer::PrivateBytes`, 1.2 with `ui-ring`, 1.3 with menus, 1.4 with `drag-pointer` on a `ui-text-area`, 1.5 with `context-menu`, `key-input="all"`, `src` on a button, `text-wrap: wrap` and the wheel sideways, 1.6 with Tab in a picture |
 | 3 | chosen files | 1.1 with `SIZE`, 1.3 with `END` |
 | 7 | private data | 1.1 with files above 4 KiB |
 | 10 | the internet | 1.0 |

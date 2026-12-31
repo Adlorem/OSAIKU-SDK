@@ -82,6 +82,7 @@ mod native;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub use native::*;
 
+pub mod address;
 pub mod devices;
 pub mod keyboard;
 pub mod opens;
@@ -92,6 +93,7 @@ pub mod desktop_size;
 pub mod picker;
 pub mod pointer;
 pub mod temperature;
+pub mod unsaved;
 pub mod wall_clock;
 
 pub use osaiku_gpu_runtime::measurement;

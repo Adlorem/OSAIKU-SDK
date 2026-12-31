@@ -6,6 +6,7 @@ use crate::{
 };
 use osaiku_runtime::{
     abi::*,
+    address,
     fonts::{self, Entry, Kind},
     host::{self, System},
     launch::permission as p,
@@ -46,12 +47,24 @@ struct Scope {
     name: String,
     creates: bool,
     version: u64,
+    place: Place,
+}
+/// Where the person has found the file, or saves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    Disk,
+    /// Before the last part of a longer file counts, the system reads the file
+    /// back. That part is answered with BUSY until then.
+    Stick,
+    ReadOnly,
 }
 struct Staged {
     token: u64,
     /// None while the length is not known.
     total: Option<u64>,
     bytes: Vec<u8>,
+    /// How often the last part has to come again.
+    again: u8,
 }
 struct State {
     now: u64,
@@ -70,12 +83,19 @@ struct State {
     scopes: Vec<Scope>,
     staged: Option<Staged>,
     full: bool,
+    /// How many more changes of private data work.
+    private_changes: Option<usize>,
     log: Vec<String>,
     pointer: (u32, Shape),
     fonts: Vec<(Entry, Vec<u8>)>,
     font_changes: u64,
     font_part: Option<(Entry, Vec<u8>)>,
     administrator: bool,
+    browser: bool,
+    /// The address in the system's question.
+    address: Option<String>,
+    /// One that was handed to the window, with its token.
+    handed: Option<(u64, String)>,
 }
 
 /// What [`Computer::run`] gives.
@@ -168,12 +188,16 @@ impl Computer {
             scopes: Vec::new(),
             staged: None,
             full: false,
+            private_changes: None,
             log: Vec::new(),
             pointer: (0, Shape::Arrow),
             fonts: Vec::new(),
             font_changes: 0,
             font_part: None,
             administrator: true,
+            browser: true,
+            address: None,
+            handed: None,
         })))
     }
     /// Answer the calls of the program for as long as the result is kept, in a test
@@ -217,6 +241,11 @@ impl Computer {
     pub fn fill_disk(&self, full: bool) {
         self.state().full = full;
     }
+    /// Only so many more changes of private data work: the power goes after the last
+    /// one, between two files. `None` is the next start, when all of them work again.
+    pub fn power_for(&self, changes: Option<usize>) {
+        self.state().private_changes = changes;
+    }
     /// Whether the person at the computer is an administrator, as they are at
     /// the beginning.
     pub fn administrator(&self, yes: bool) {
@@ -246,6 +275,30 @@ impl Computer {
     pub fn log(&self) -> Vec<String> {
         self.state().log.clone()
     }
+    /// The address that the program wants to have opened, see
+    /// `osaiku_runtime::address`. The system asks the person about it until the test
+    /// looks here.
+    pub fn asked_address(&self) -> Option<String> {
+        self.state().address.take()
+    }
+    /// Whether a program is installed that opens addresses. At first there is one.
+    pub fn has_browser(&self, yes: bool) {
+        self.state().browser = yes;
+    }
+    pub(crate) fn hand_over_address(&self, address: &str) -> address::Offer {
+        let mut state = self.state();
+        address::origin(address).expect("an address that the system takes");
+        let (window, incarnation) = state.window;
+        state.tokens += 1;
+        let token = state.tokens;
+        state.handed = Some((token, address.into()));
+        address::Offer(OpenScope {
+            sequence: token,
+            window,
+            incarnation,
+            token,
+        })
+    }
     /// The pointer over the picture with this `id`.
     pub fn pointer(&self, element: &str) -> Shape {
         let (id, shape) = self.state().pointer;
@@ -274,20 +327,20 @@ impl Computer {
             }
         })
     }
-    pub(crate) fn choose(&self, name: &str, usb: bool) {
+    pub(crate) fn choose(&self, name: &str, place: Place) {
         let mut state = self.state();
         let mut scope = state.pending.take().expect("nobody asks for a file");
         assert!(!scope.creates, "the application asks where to save");
         let file = state.files.get(name);
         scope.version = file.unwrap_or_else(|| panic!("no file {name}")).0;
         scope.name = name.into();
-        if usb {
-            // Files on a USB stick are only read.
+        if place == Place::ReadOnly {
             scope.rights &= !p::SELECTED_FILE_WRITE;
         }
+        scope.place = place;
         state.scopes.push(scope);
     }
-    pub(crate) fn save_as(&self, name: &str) {
+    pub(crate) fn save_as(&self, name: &str, place: Place) {
         let mut state = self.state();
         let mut scope = state.pending.take().expect("nobody asks where to save");
         assert!(scope.creates, "the application asks which file to open");
@@ -297,6 +350,7 @@ impl Computer {
             scope.version = *version;
         }
         scope.name = name.into();
+        scope.place = place;
         state.scopes.push(scope);
     }
     pub(crate) fn cancel(&self) {
@@ -323,6 +377,7 @@ impl Computer {
             name: name.into(),
             creates: false,
             version,
+            place: Place::Disk,
         });
         Some(OpenScope {
             sequence: token,
@@ -418,6 +473,7 @@ impl State {
                     name,
                     creates: r.operation == wire::CREATE,
                     version: 0,
+                    place: Place::Disk,
                 };
                 // The same request again is the same question.
                 let same = |s: &&Scope| (s.sequence, s.rights) == (ask.sequence, ask.rights);
@@ -477,8 +533,9 @@ impl State {
             wire::REPLACE => self.save(r, bytes.to_vec()),
             wire::BEGIN_REPLACE => {
                 self.staged = None;
-                self.writable(r)?;
+                let scope = self.writable(r)?;
                 self.staged = Some(Staged {
+                    again: if scope.place == Place::Stick { 3 } else { 0 },
                     token: r.token,
                     total: (r.offset != 0).then_some(r.offset),
                     bytes: Vec::new(),
@@ -500,10 +557,16 @@ impl State {
                 if self.full {
                     return Err(wire::NO_SPACE);
                 }
-                part.bytes.extend_from_slice(bytes);
                 if ends || part.total == Some(end) {
+                    if part.again != 0 {
+                        part.again -= 1;
+                        self.staged = Some(part);
+                        return Err(status::BUSY);
+                    }
+                    part.bytes.extend_from_slice(bytes);
                     return self.save(r, part.bytes);
                 }
+                part.bytes.extend_from_slice(bytes);
                 self.staged = Some(part);
                 Ok(())
             }
@@ -560,6 +623,9 @@ impl State {
         }
         if self.full && !bytes.is_empty() {
             return Err(status::FAILED);
+        }
+        if let Some(left) = &mut self.private_changes {
+            *left = left.checked_sub(1).ok_or(status::FAILED)?;
         }
         self.private.insert(name, bytes);
         Ok(())
@@ -657,6 +723,28 @@ impl State {
 }
 
 impl System for Computer {
+    fn open_address(&self, address: &str) -> isize {
+        let mut state = self.state();
+        if address::origin(address).is_none() {
+            return SYSCALL_ERR_INVALID_BUFFER;
+        }
+        if !state.browser {
+            return SYSCALL_ERR_NOT_FOUND;
+        }
+        if state.address.is_some() {
+            return SYSCALL_ERR_BUSY;
+        }
+        state.address = Some(address.into());
+        0
+    }
+    fn take_address(&self, token: u64, out: &mut [u8]) -> isize {
+        let mut state = self.state();
+        let Some((_, address)) = state.handed.take_if(|(own, _)| *own == token) else {
+            return SYSCALL_ERR_NOT_FOUND;
+        };
+        out[..address.len()].copy_from_slice(address.as_bytes());
+        address.len() as isize
+    }
     fn network(
         &self,
         request: &osaiku_runtime::network::Message,
@@ -776,7 +864,7 @@ mod tests {
         assert_eq!(status, status::BUSY);
         assert_eq!(computer.asked(), Some(Asked::Open { write: true }));
         assert_eq!(ask(&computer, open), (status::BUSY, token, vec![]));
-        computer.choose("cat.txt", false);
+        computer.choose("cat.txt", Place::Disk);
         assert_eq!(ask(&computer, with(token, wire::STATUS, 0, &[])).0, 0);
         assert_eq!(
             ask(&computer, with(token, wire::NAME, 0, &[])).2,
@@ -827,7 +915,7 @@ mod tests {
                 (r.operation, r.rights, r.length) = (wire::CREATE, p::SELECTED_FILE_WRITE, 1);
                 r.bytes[0] = b'a';
             });
-            c.save_as("a");
+            c.save_as("a", Place::Disk);
             if staged {
                 assert_eq!(
                     ask(&c, with(token, wire::BEGIN_REPLACE, 0, &[])).0,
@@ -858,7 +946,7 @@ mod tests {
             r.bytes[0] = b'n';
         });
         assert_eq!(computer.asked(), Some(Asked::Save { name: "n".into() }));
-        computer.save_as("a");
+        computer.save_as("a", Place::Disk);
         let step = |operation, offset, bytes: &[u8]| {
             ask(&computer, with(token, operation, offset, bytes)).0
         };
@@ -887,14 +975,36 @@ mod tests {
         assert_eq!(computer.file("a").unwrap(), b"other");
     }
     #[test]
-    fn a_missing_permission_and_a_usb_stick_refuse() {
+    fn a_missing_permission_and_a_file_that_can_only_be_read_refuse() {
         let computer = opened("permissions = 1");
         assert_eq!(ask(&computer, open).0, status::DENIED);
         let computer = opened("permissions = 3");
         computer.put_file("a", b"old");
         let token = ask(&computer, open).1;
-        computer.choose("a", true);
+        computer.choose("a", Place::ReadOnly);
         assert_eq!(ask(&computer, with(token, wire::REPLACE, 0, b"x")).0, 3);
+    }
+    #[test]
+    fn the_last_part_for_a_stick_is_sent_until_the_file_is_read_back() {
+        let computer = opened("permissions = 3");
+        computer.put_file("a", b"old");
+        let token = ask(&computer, open).1;
+        computer.choose("a", Place::Stick);
+        for length in [5000u64, 0] {
+            let step = |r| ask(&computer, r).0;
+            assert_eq!(step(with(token, wire::BEGIN_REPLACE, length, &[])), 0);
+            assert_eq!(step(with(token, wire::WRITE, 0, &[1; 4000])), 0);
+            let last = || match length {
+                0 => with(token, wire::END, 4000, &[]),
+                _ => with(token, wire::WRITE, 4000, &[2; 1000]),
+            };
+            let before = computer.file("a");
+            assert_eq!(step(last()), status::BUSY);
+            assert_eq!(computer.file("a"), before);
+            assert!((0..9).any(|_| step(last()) == 0));
+            let whole = if length == 0 { 4000 } else { 5000 };
+            assert_eq!(computer.file("a").unwrap().len(), whole);
+        }
     }
     #[test]
     fn everybody_uses_the_fonts_and_an_administrator_with_a_permission_adds_them() {

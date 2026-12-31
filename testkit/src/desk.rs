@@ -1,5 +1,8 @@
 //! One window and the person in front of it.
-use crate::{computer::Running, Computer, Picture};
+use crate::{
+    computer::{Place, Running},
+    Computer, Picture,
+};
 use osaiku_runtime::{
     host,
     hosted::{
@@ -8,6 +11,7 @@ use osaiku_runtime::{
     },
     launch::{Context, FIRST_DYNAMIC_APPLICATION, PACKAGE},
     process::{ProcessEndpoint, ProcessId},
+    unsaved,
 };
 use osaiku_ui::{
     input::{self, Event, ImageHover, Key, Pointer, PointerPhase, Queue},
@@ -439,17 +443,28 @@ impl<A: WindowApplication> Desk<A> {
 
     /// Choose this file of the computer for the application.
     pub fn choose_file(&mut self, name: &str) {
-        self.computer.choose(name, false);
+        self.computer.choose(name, Place::Disk);
         self.settle();
     }
-    /// The same with a file on a USB stick, which can only be read.
+    /// The same with a file on a USB stick. The last part of a longer file that is
+    /// saved there counts only when it was sent several times.
     pub fn choose_usb_file(&mut self, name: &str) {
-        self.computer.choose(name, true);
+        self.computer.choose(name, Place::Stick);
+        self.settle();
+    }
+    /// The same with a file that can only be read, such as one on a disk with NTFS.
+    pub fn choose_read_only_file(&mut self, name: &str) {
+        self.computer.choose(name, Place::ReadOnly);
         self.settle();
     }
     /// Save under this name, if need be in place of the file that has it.
     pub fn save_as(&mut self, name: &str) {
-        self.computer.save_as(name);
+        self.computer.save_as(name, Place::Disk);
+        self.settle();
+    }
+    /// The same in a folder of a USB stick.
+    pub fn save_on_usb(&mut self, name: &str) {
+        self.computer.save_as(name, Place::Stick);
         self.settle();
     }
     /// Close the Files window without a choice.
@@ -463,6 +478,22 @@ impl<A: WindowApplication> Desk<A> {
         let accepted = self.computer.clone().offer_file(self.app(), name);
         self.settle();
         accepted
+    }
+    /// Give this browser an address that a person has chosen it for. False when it does
+    /// not take the address.
+    pub fn hand_over_address(&mut self, address: &str) -> bool {
+        let computer = self.computer.clone();
+        let offer = computer.hand_over_address(address);
+        let sender = ProcessEndpoint::new(ProcessId(1), 1);
+        let mut reply = [0; 256];
+        let length = {
+            let _scope = computer.memory().enter();
+            self.app().host_message(sender, &offer.encode(), &mut reply)
+        };
+        self.settle();
+        length
+            .and_then(|n| reply.get(..n))
+            .is_some_and(|bytes| offer.0.accepted(bytes))
     }
 
     // The desktop
@@ -497,8 +528,8 @@ impl<A: WindowApplication> Desk<A> {
         self.draw();
         self.settle();
     }
-    /// The person closes the window. In the system the process ends here, and
-    /// the application may not get a turn at all: see `crash`.
+    /// The window closes, see `press_close` for the button. In the system the
+    /// process ends here, and the application may not get a turn at all: see `crash`.
     pub fn close(mut self) -> Computer {
         let _scope = self.memory.enter();
         self.app().closing();
@@ -509,11 +540,50 @@ impl<A: WindowApplication> Desk<A> {
     pub fn crash(self) -> Computer {
         self.computer.clone()
     }
-    /// The computer is about to be switched off. In the system only services are
-    /// asked. True when the application has nothing against it.
-    pub fn may_shut_down(&mut self) -> bool {
+    /// The person presses the close button. True when the window closes, because the
+    /// application has no unsaved work. Otherwise it was asked, and the window stays:
+    /// see `has_closed`.
+    pub fn press_close(&mut self) -> bool {
+        let unsaved = {
+            let _scope = self.memory.enter();
+            let app = self.app();
+            let unsaved = app.unsaved();
+            if unsaved {
+                app.asked_to_close();
+            }
+            unsaved
+        };
+        if unsaved {
+            self.draw();
+            self.settle();
+        }
+        !unsaved
+    }
+    /// Whether the application is done with its window, which then closes.
+    pub fn has_closed(&mut self) -> bool {
         let _scope = self.memory.enter();
-        self.app().prepare_shutdown()
+        self.app().closes()
+    }
+    /// The computer is about to stop, or the person logs out. As the system does,
+    /// this asks an application with unsaved work for five seconds. True when that
+    /// can go on.
+    pub fn may_shut_down(&mut self) -> bool {
+        let end = self.computer.now_ms() + unsaved::LIMIT_MS;
+        loop {
+            let ready = {
+                let _scope = self.memory.enter();
+                let app = self.app();
+                !app.unsaved() || app.prepare_shutdown()
+            };
+            if ready {
+                return true;
+            }
+            self.draw();
+            if self.computer.now_ms() >= end {
+                return false;
+            }
+            self.advance(LOOK_MS);
+        }
     }
 
     // What there is to see

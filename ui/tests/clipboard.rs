@@ -93,8 +93,29 @@ fn the_names_of_the_three_keys_are_those_of_the_actions() {
         assert_eq!(Press::clipboard(symbol(name)), Some(press));
         assert_eq!(edit::clipboard(symbol(name)), Some(value));
     }
+    // In another way, which has a key only in a picture that takes the keyboard.
+    for (press, name, letter, value) in [
+        (Press::COPY_SPECIAL, "copy-special", 'C', edit::COPY),
+        (Press::PASTE_SPECIAL, "paste-special", 'V', edit::PASTE),
+    ] {
+        assert_eq!(
+            (press, press.action()),
+            (Press::Chord(letter), symbol(name))
+        );
+        assert_eq!(Press::clipboard(symbol(name)), Some(press));
+        for (kind, action, key) in [(ACTIVATE, symbol(name), 0), (KEY, 0, press.encode())] {
+            let event = Event {
+                kind,
+                action,
+                value: key,
+                ..Event::EMPTY
+            };
+            assert_eq!(event.clipboard(), Some(value), "{name}");
+        }
+    }
     assert_eq!(Press::clipboard(symbol("undo")), None);
     assert_eq!(Press::Enter.action(), 0);
+    assert_eq!(Press::Chord('c').action(), 0);
 }
 
 #[test]

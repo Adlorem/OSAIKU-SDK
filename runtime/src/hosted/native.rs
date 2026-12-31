@@ -59,8 +59,17 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
     let mut teardown_id = 0;
     let mut retry = super::retry::FrameRetry::default();
     let mut notice = super::retry::PendingNotice::default();
+    // Whether the system knows of unsaved work here.
+    let mut held = false;
+    let mut closes = false;
     let mut private = PrivateText::default();
     loop {
+        if closes {
+            let mut page = session.take().unwrap_or_else(|| process_exit(44));
+            page.value_mut().app.closing();
+            release(page.retire(), &mut memory_id);
+            process_exit(0);
+        }
         checkpoint(&mut session);
         let mut bytes = [0; MAX_IPC_MESSAGE_LEN];
         let mut sender = ProcessEndpoint::unbound(ProcessId::KERNEL);
@@ -117,6 +126,17 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
             let changed = polled | state.attention.tick(&mut state.app, state.current, now);
             state.model_changed |= changed;
             state.dirty |= changed;
+            match unsaved::turn(&mut state.app, &mut held, |[op, a, b]| {
+                // SAFETY: no pointers.
+                unsafe { crate::raw::syscall(unsaved::SYSCALL, [op, a, b, 0, 0]) }
+            }) {
+                unsaved::Turn::Same => {}
+                unsaved::Turn::Asked => (state.model_changed, state.dirty) = (true, true),
+                unsaved::Turn::Closes => {
+                    closes = true;
+                    continue;
+                }
+            }
             // A hidden window draws only to lose its private text.
             let draws = state.visible || private.due(false);
             let retry_us = if retry.pending() {
@@ -146,6 +166,7 @@ fn run_impl<A: WindowApplication, const SURFACES: bool>() -> ! {
                 .chain(attention)
                 .chain((draws && state.dirty).then_some(retry_us.unwrap_or(50_000)))
                 .chain(private.watches().then_some(200_000))
+                .chain(held.then_some(unsaved::LOOK_US))
                 .min()
             {
                 mode = ReceiveMode::Timed {

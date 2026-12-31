@@ -198,7 +198,7 @@ pub struct FileReply {
     pub object: u64,
     pub parent: u64,
     pub object_version: u64,
-    /// 1=file, 2=directory. Zero denotes no entry.
+    /// 1=file, 2=directory, 3=[`ADDRESS`]. Zero denotes no entry.
     pub kind: u64,
     pub capacity: u64,
     pub name_len: u64,
@@ -206,6 +206,8 @@ pub struct FileReply {
     pub name: [u8; NAME_BYTES],
     pub content: [u8; CONTENT_BYTES],
 }
+/// The token that answers OPEN_SCOPE is for [`crate::address::Offer`], not for a file.
+pub const ADDRESS: u64 = 3;
 impl FileReply {
     pub const EMPTY: Self = Self {
         version: VERSION,

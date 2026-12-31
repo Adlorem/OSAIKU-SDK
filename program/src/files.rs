@@ -14,6 +14,9 @@ use osaiku_ui::Identity;
 
 /// How long a store that is in use is asked again.
 const PATIENCE_MS: u64 = 10_000;
+/// The last part of a file on a stick counts when the system has read all of it
+/// back. That takes about as long as to write it.
+const LAST_PART_MS: u64 = 30 * 60_000;
 /// One turn of the window takes no longer than this.
 const TURN_MS: u64 = 8;
 const TURN_PARTS: usize = 256;
@@ -182,7 +185,10 @@ impl Files {
                 // replacement is abandoned and the old file stays.
                 Err(status::BUSY) => {
                     let since = *self.busy_since.get_or_insert(now_ms);
-                    if now_ms - since > PATIENCE_MS {
+                    let last = self.step == Step::Write
+                        && self.at != 0
+                        && self.bytes.len() - self.at <= CAPACITY;
+                    if now_ms - since > if last { LAST_PART_MS } else { PATIENCE_MS } {
                         return Some(self.fail(status::FAILED));
                     }
                     break;

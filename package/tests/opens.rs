@@ -26,6 +26,8 @@ fn an_ending_is_what_stands_behind_the_last_dot() {
         "film.mp 4",
         "film.żół",
         "a.abcdefghijklm",
+        // In the lists this word means addresses of the web.
+        "a.https",
         "",
     ] {
         assert_eq!(Ending::of(name.as_bytes()), None, "{name}");

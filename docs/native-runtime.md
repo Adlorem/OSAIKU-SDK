@@ -38,9 +38,10 @@ host metadata must fit one 4 KiB session page; `hosted::STATE_BYTES` is what is
 left for the state, and a larger type does not compile. Keep the rest in a `Box`.
 
 When the person closes the last window, the system ends the process. `closing` is
-not certain to run, and installed programs are not asked before the computer is
-switched off, so [keep unsaved work](writing-applications.md#8-data-of-your-own)
-while the person works.
+not certain to run. A program whose `unsaved` is true is
+[asked first](writing-applications.md#before-the-window-closes), also before the
+computer stops and before the person logs out. Even so,
+[keep unsaved work](writing-applications.md#8-data-of-your-own) while the person works.
 
 Applications that wrap text or realize virtual lists should implement
 `render_for_viewport(width, height, bytes)`. The dimensions come from the exact
