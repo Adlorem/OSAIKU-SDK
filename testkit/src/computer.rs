@@ -70,6 +70,8 @@ struct State {
     scopes: Vec<Scope>,
     staged: Option<Staged>,
     full: bool,
+    /// How many more changes of private data work.
+    private_changes: Option<usize>,
     log: Vec<String>,
     pointer: (u32, Shape),
     fonts: Vec<(Entry, Vec<u8>)>,
@@ -168,6 +170,7 @@ impl Computer {
             scopes: Vec::new(),
             staged: None,
             full: false,
+            private_changes: None,
             log: Vec::new(),
             pointer: (0, Shape::Arrow),
             fonts: Vec::new(),
@@ -216,6 +219,11 @@ impl Computer {
     /// data `FAILED`.
     pub fn fill_disk(&self, full: bool) {
         self.state().full = full;
+    }
+    /// Only so many more changes of private data work: the power goes after the last
+    /// one, between two files. `None` is the next start, when all of them work again.
+    pub fn power_for(&self, changes: Option<usize>) {
+        self.state().private_changes = changes;
     }
     /// Whether the person at the computer is an administrator, as they are at
     /// the beginning.
@@ -560,6 +568,9 @@ impl State {
         }
         if self.full && !bytes.is_empty() {
             return Err(status::FAILED);
+        }
+        if let Some(left) = &mut self.private_changes {
+            *left = left.checked_sub(1).ok_or(status::FAILED)?;
         }
         self.private.insert(name, bytes);
         Ok(())

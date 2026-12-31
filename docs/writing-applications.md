@@ -578,16 +578,23 @@ private_data::replace_with(1, b"settings", &bytes, private_data::exchange_patien
 An editor keeps a **safety copy**: two seconds after a change, also while the person
 goes on, and not only when they pause. After a normal save it is emptied. At the
 start the program looks for one, opens it and says so.
-[`osaiku_program::safety`](../program/src/safety.rs) keeps a value of up to 32 MiB in
-several files so that a power cut between two of them does no harm. Its `Keeper` goes
-into a `Worker` and does one of three tasks: look for a copy, keep one, forget it.
-`Window::protect` in [app.rs](../examples/paint/src/app.rs) decides when.
-Only `Care::Found(None)` means there is no copy. After one retry, a read
-failure returns `Care::ReadFailed`. Show a warning and let the person save
-to a file. The keeper refuses writes and cleanup until a successful `Task::Look`.
-Retry opening the old copy before accepting edits or on the next launch.
-For several documents, start with a format header and call `append_document`
-as you encode each document. Stop on failure and leave the previous copy intact.
+[`osaiku_program::safety`](../program/src/safety.rs) keeps one copy for each document,
+and a power cut between two writes does no harm. Its `Keeper` goes into a `Worker`:
+
+- `Task::Look` finds the copies of an earlier run. An empty list means there are none.
+  After one retry a failure is `Care::ReadFailed`: show a warning and let the person
+  save to a file. The keeper refuses to write until a `Look` works. A single copy that
+  cannot be read comes with its error, and does not stop the others.
+- `Task::Keep` gets the whole list of documents with unsaved work, each with new bytes
+  or `Data::Same`. What is not in the list is dropped, so an empty one means that all
+  work is in files. The answer names the documents that have no new copy, for example
+  because there was no room. They keep the last one, and the others are safe.
+
+All copies together have up to 252 MiB, and `private_data_bytes` needs room for all of
+them, once more for the largest one, and 64 KiB. `Window::protect` in
+[app.rs](../examples/paint/src/app.rs) decides when. With several documents a `Shelf`
+says which of them have changed since their last copy, and keeps the copies that
+nobody has opened yet, such as one with a password.
 
 ## 9. Languages
 

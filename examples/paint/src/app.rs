@@ -5,12 +5,12 @@ use crate::{
     icons, messages as m,
     painting::{History, WHITE},
 };
-use alloc::{boxed::Box, format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use osaiku_image::Error as FileError;
 use osaiku_program::{
     files::{Done, Files, Scope, Trouble},
     pictures::Pictures,
-    safety::{Care, Keeper, Task},
+    safety::{Care, Copy, Data, Keeper, Task},
     view::{List, Rows, View},
     worker::Worker,
 };
@@ -139,6 +139,8 @@ struct Window {
     /// The revision in the safety copy.
     kept: Option<u64>,
     copying: bool,
+    /// The work is in a file, and the keeper drops the copy.
+    forgetting: bool,
     /// Since when there is a change that is not in the safety copy.
     unsafe_since: Option<u64>,
     /// Failed cleanup must wait before another attempt.
@@ -185,6 +187,7 @@ impl Window {
             recovery_failed: false,
             kept: None,
             copying: false,
+            forgetting: false,
             unsafe_since: None,
             retry_forget_at: None,
             brush_text: Text::EMPTY,
@@ -454,7 +457,13 @@ impl Window {
                 }
                 Made::Copy(copy, revision) => {
                     if let Some(keeper) = self.keeper.value() {
-                        keeper.task = Task::Keep(copy, revision);
+                        // There is one drawing, so its number does not matter.
+                        let copy = Copy {
+                            key: 0,
+                            title: String::new(),
+                            data: Data::New(copy),
+                        };
+                        keeper.task = Task::Keep(vec![copy], revision);
                         self.keeper_due = true;
                     }
                 }
@@ -466,37 +475,20 @@ impl Window {
             return;
         };
         match core::mem::replace(&mut keeper.done, Care::Nothing) {
-            Care::Found(copy) => {
+            Care::Found(copies) if copies.iter().all(|c| c.data.is_ok()) => {
                 self.ready = true;
                 self.recovery_failed = false;
-                self.jobs.extend(copy.map(Job::Restore));
+                let copies = copies.into_iter().filter_map(|c| c.data.ok());
+                self.jobs.extend(copies.map(Job::Restore));
             }
-            Care::ReadFailed(_) => {
+            Care::Found(_) | Care::ReadFailed(_) => {
                 // Keep manual saves available without replacing the old copy.
                 self.ready = true;
                 self.recovery_failed = true;
                 self.note = Some((m::READ_FAILED, true));
             }
-            Care::Kept(result, _) => {
-                self.copying = false;
-                match result {
-                    Ok(revision) => {
-                        self.kept = Some(revision);
-                        if matches!(self.note, Some((m::UNSAFE | m::FORGET_FAILED, true))) {
-                            self.note = None;
-                        }
-                    }
-                    Err(status) => {
-                        let mut line = Text::EMPTY;
-                        let words = format_args!("sdk-paint: safety copy: {status}\n");
-                        let _ = core::fmt::write(&mut line, words);
-                        log_write(line.as_str());
-                        self.note = Some((m::UNSAFE, true));
-                    }
-                }
-            }
-            Care::Forgot(result) => {
-                self.copying = false;
+            Care::Kept { result, .. } if self.forgetting => {
+                (self.copying, self.forgetting) = (false, false);
                 if result.is_ok() {
                     self.kept = None;
                     if self.note == Some((m::FORGET_FAILED, true)) {
@@ -506,6 +498,26 @@ impl Window {
                     // The old record may still be active. Retry after a delay.
                     self.retry_forget_at = Some(now.saturating_add(SAFE_AFTER_MS));
                     self.note = Some((m::FORGET_FAILED, true));
+                }
+            }
+            Care::Kept {
+                revision, result, ..
+            } => {
+                self.copying = false;
+                match result {
+                    Ok(missing) if missing.is_empty() => {
+                        self.kept = Some(revision);
+                        if matches!(self.note, Some((m::UNSAFE | m::FORGET_FAILED, true))) {
+                            self.note = None;
+                        }
+                    }
+                    result => {
+                        let mut line = Text::EMPTY;
+                        let words = format_args!("sdk-paint: safety copy: {result:?}\n");
+                        let _ = core::fmt::write(&mut line, words);
+                        log_write(line.as_str());
+                        self.note = Some((m::UNSAFE, true));
+                    }
                 }
             }
             Care::Nothing => {}
@@ -601,9 +613,9 @@ impl Window {
             }
             if let Some(keeper) = self.keeper.value() {
                 self.retry_forget_at = None;
-                keeper.task = Task::Forget;
+                keeper.task = Task::Keep(Vec::new(), 0);
                 self.keeper_due = true;
-                self.copying = true;
+                (self.copying, self.forgetting) = (true, true);
             }
         }
     }
