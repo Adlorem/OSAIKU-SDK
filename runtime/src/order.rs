@@ -3,9 +3,9 @@
 use core::cmp::Ordering;
 
 /// The order in which people read names. Capitals count as small letters, a
-/// Polish letter stands right after the one without its mark, and a number in a
+/// letter with a mark stands right after the one without it, and a number in a
 /// name counts as a number: "Scan 2" before "Scan 10". Only equal texts are
-/// equal, so a list has one order.
+/// equal, so a list has one order in every language.
 pub fn names(a: &str, b: &str) -> Ordering {
     natural(a, b).then_with(|| a.cmp(b))
 }
@@ -36,23 +36,63 @@ fn number<'a>(name: &mut &'a str) -> &'a str {
     *name = rest;
     digits.trim_start_matches('0')
 }
+/// Letters that do not stand where Unicode has them: each belongs right after
+/// the first of its row, in the order of the row.
+const MARKED: &[&str] = &[
+    "aàáâãäåæāăą",
+    "cçćĉċč",
+    "dďđð",
+    "eèéêëēĕėęě",
+    "gĝğġģ",
+    "hĥħ",
+    "iìíîïĩīĭįı",
+    "jĵ",
+    "kķ",
+    "lĺļľŀł",
+    "nñńņň",
+    "oòóôõöøōŏőœ",
+    "rŕŗř",
+    "sśŝşšșß",
+    "tţťțþ",
+    "uùúûüũūŭůűų",
+    "wŵ",
+    "yýŷÿ",
+    "zźżž",
+    "αά",
+    "εέ",
+    "ηή",
+    "ιίϊΐ",
+    "οό",
+    "σς",
+    "υύϋΰ",
+    "ωώ",
+    "гґѓ",
+    "дђ",
+    "еёє",
+    "зѕ",
+    "иіїй",
+    "кќ",
+    "лљ",
+    "нњ",
+    "тћ",
+    "чџ",
+];
 fn place(c: char) -> (char, u8) {
     if c.is_ascii() {
         return (c.to_ascii_lowercase(), 0);
     }
     let c = c.to_lowercase().next().unwrap_or(c);
-    match c {
-        'ą' => ('a', 1),
-        'ć' => ('c', 1),
-        'ę' => ('e', 1),
-        'ł' => ('l', 1),
-        'ń' => ('n', 1),
-        'ó' => ('o', 1),
-        'ś' => ('s', 1),
-        'ź' => ('z', 1),
-        'ż' => ('z', 2),
-        other => (other, 0),
+    // Greek and Russian letters without a mark stand in order already.
+    if c > 'ґ' || matches!(c, 'α'..='ω' | 'а'..='я' if !matches!(c, 'ς' | 'й')) {
+        return (c, 0);
     }
+    MARKED
+        .iter()
+        .find_map(|row| {
+            let at = row.chars().position(|marked| marked == c)?;
+            Some((row.chars().next()?, at as u8))
+        })
+        .unwrap_or((c, 0))
 }
 
 /// The columns of a list of files.
@@ -186,6 +226,19 @@ mod tests {
         // A number longer than any integer.
         let long = "9".repeat(60);
         assert_eq!(names(&long, &format!("1{long}")), Ordering::Less);
+    }
+
+    #[test]
+    fn letters_of_every_language_of_the_system_stand_in_their_place() {
+        for words in [
+            ["Cena", "Čas", "Dům"].as_slice(),
+            &["Eis", "Öl", "Post", "Straße", "Süd", "Tür"],
+            &["Говор", "Ґанок", "День", "Ельф", "Ёлка", "Єдність", "Жук"],
+            &["Излаз", "Іній", "Їжак", "Йод", "Књига"],
+            &["Άνοιξη", "Βιβλίο", "Έξοδος", "Ήχος"],
+        ] {
+            assert!(words.is_sorted_by(|a, b| names(a, b).is_lt()), "{words:?}");
+        }
     }
 
     fn order(files: Files, list: &[File<'_>]) -> Vec<String> {

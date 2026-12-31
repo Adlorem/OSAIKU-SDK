@@ -509,10 +509,16 @@ impl<A: WindowApplication> Desk<A> {
         self.draw();
         self.settle();
     }
-    /// Change the language of the desktop, such as `language::PL`. It stays for
-    /// the tests that follow in this process, so change it back.
+    /// Change the language of the desktop: `language::EN`, or a [`translation`]
+    /// of the program. It stays for the tests that follow in this process, so change
+    /// it back.
+    ///
+    /// [`translation`]: crate::translation
     pub fn speak(&mut self, language: u64) {
-        assert!(language::select(language), "no such language here");
+        assert!(
+            language::current() == language || language::select(language),
+            "no such language here"
+        );
         self.draw();
         self.settle();
     }

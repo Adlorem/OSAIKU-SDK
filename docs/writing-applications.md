@@ -700,15 +700,22 @@ nobody has opened yet, such as one with a password.
 
 ## 9. Languages
 
-`locales/en.toml` has the texts with a key each, `locales/pl.toml` the translations.
-Without one the English text is shown. `osaiku_build::languages(id)` makes Rust of
-them. A key is one of two things, by its name:
+`locales/en.toml` has the texts with a key each, `locales/pl.toml` and the like the
+translations. The program has only the English texts in it. The system reads the chosen
+language from your package, so every file has to be there as the resource
+`locale.<tag>`. A text without a translation is shown in English.
+`osaiku_build::languages(id)` makes Rust of the English texts and checks the other
+files. A key is one of two things, by its name:
 
 - `msg.save-as` becomes the constant `messages::SAVE_AS` for the program: `.text()`
   is the text now, `.write(&mut out, &[format_args!(...)])` fills `{0}`, `{1}`;
 - every other key, such as `menu.file`, is for a view:
   `bind:text="l10n.<package id>.menu.file"`, with
   `messages::DOMAIN.localized(&model)` given to the encoder.
+
+A noun after a number has its forms in one message, `"file|files"`, and
+`osaiku_ui::language::count_noun(n, messages::FILES)` takes the right one.
+[The languages and their forms](native-runtime.md#following-the-system-language).
 
 A text needed in both places needs two keys. `app.name` is the name of the program
 on the desktop. The person can change the language while the window is open. The
@@ -748,6 +755,8 @@ fn the_drawing_can_be_saved() {
 - `click`, `context` (the right button), `drag`, `wheel`, `key`, `command`, `type_text`,
   `choose` (from a menu), `hold` (Shift, Ctrl, Alt), `resize`, `dress` (palette),
   `speak` (language) and `enlarge` (text size) are what a person does.
+  `desk.speak(osaiku_testkit::translation("com.example.paint", "pl"))` takes the
+  Polish texts from `locales/pl.toml`.
   `text`, `state`, `place`, `shown`, `entries` and `picture` are what they see.
 - In a list, `lines[3].line` is the element `line` of the fourth row:
   `desk.click("lines[3].line")`.

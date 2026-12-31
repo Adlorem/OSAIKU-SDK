@@ -83,8 +83,13 @@ fn existing_apps_can_keep_their_recipe_rendering() {
 
 #[test]
 fn language_notification_precedes_render_and_runs_once_per_change() {
-    use crate::language::{current, EN, PL};
-    use osaiku_ui::language::select;
+    use crate::language::{current, Tag, EN};
+    use osaiku_ui::language::{
+        pack::{register, Builder, Pack},
+        select, Message,
+    };
+
+    const OPEN: Message = Message::keyed(7, "Open");
 
     struct Cached {
         label: &'static str,
@@ -93,14 +98,14 @@ fn language_notification_precedes_render_and_runs_once_per_change() {
     impl WindowApplication for Cached {
         fn new() -> Self {
             Self {
-                label: if current() == PL { "Otwórz" } else { "Open" },
+                label: OPEN.text(),
                 changes: 0,
             }
         }
         fn language_changed(&mut self, tag: u64) {
             assert_eq!(current(), tag);
             self.changes += 1;
-            self.label = if tag == PL { "Otwórz" } else { "Open" };
+            self.label = OPEN.for_tag(tag);
         }
         fn render(&mut self, out: &mut [u8]) -> Result<usize, osaiku_ui::Error> {
             let bytes = self.label.as_bytes();
@@ -114,16 +119,24 @@ fn language_notification_precedes_render_and_runs_once_per_change() {
             true
         }
     }
-    select(PL);
+    let mut bytes = [0; 256];
+    let mut texts = Builder::new(&mut bytes, Tag::parse("pl").unwrap(), 1).unwrap();
+    texts.push(7, "Open", "Otwórz").unwrap();
+    extern crate std;
+    let bytes = std::vec::Vec::from(texts.finish().unwrap()).leak();
+    let pack = Pack::parse(bytes).unwrap();
+    assert!(register(pack.handle, || pack));
+    let polish = pack.handle;
+    select(polish);
     let mut tag = crate::language::refresh();
     let mut app = Cached::new();
     let frame = crate::surface::FrameOffer::default();
     let mut out = [0; 16];
     for (language, expected, changes) in [
-        (PL, "Otwórz", 0),
+        (polish, "Otwórz", 0),
         (EN, "Open", 1),
         (EN, "Open", 1),
-        (PL, "Otwórz", 2),
+        (polish, "Otwórz", 2),
     ] {
         select(language);
         let len = render_offered(&mut app, &frame, &mut tag, &mut out).unwrap();
