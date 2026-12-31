@@ -81,6 +81,7 @@ mod native;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub use native::*;
 
+pub mod address;
 pub mod devices;
 pub mod keyboard;
 pub mod opens;

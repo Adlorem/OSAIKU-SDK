@@ -9,6 +9,9 @@ use crate::Error;
 pub const MAX_BYTES: usize = 256;
 /// The longest ending.
 pub const MAX_ENDING: usize = 12;
+/// Not an ending of files: the application opens addresses of the web, `http` ones as
+/// well. The system asks the person about each address.
+pub const ADDRESSES: &str = "https";
 /// Files that the system itself opens. No application can take them over.
 pub const SYSTEM: [&str; 7] = ["app", "osadrv", "osakey", "osap", "osapp", "osasrc", "pkg"];
 
@@ -25,7 +28,11 @@ impl Ending {
         if dot == 0 {
             return None;
         }
-        Self::new(&name[dot + 1..])
+        Self::new(&name[dot + 1..]).filter(|ending| ending.as_str() != ADDRESSES)
+    }
+    /// What stands for [`ADDRESSES`] in the lists.
+    pub fn addresses() -> Self {
+        Self::new(ADDRESSES.as_bytes()).expect("a word of letters")
     }
     /// ASCII letters and digits. Capitals count as small letters.
     pub fn new(ending: &[u8]) -> Option<Self> {

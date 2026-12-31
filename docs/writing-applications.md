@@ -633,6 +633,24 @@ including the gaps before and after the transfer. Hand the destination scope
 to a save before starting the encoder. On failure return it to the document
 or release it if the document has closed.
 
+### Addresses
+
+No program starts another one. For an address of the web, such as a link in a
+document, there is one way out:
+
+```rust
+osaiku_runtime::address::open("https://example.com/a")   // after a press in the window
+```
+
+The system shows the address and the browsers, and the person chooses one or takes
+it back. They are asked every time, because an address can carry data out of your
+program. `Err` means that nobody was asked: it is no address of the web, there is no
+browser, or another address is on its way. Offer to copy the address then.
+
+A browser lists `https` under `[opens]` in its package, which stands for `http` as
+well. `host_message` gets an `address::Offer`. `take` gives the address once, and
+`answer` says whether you open it.
+
 ## 8. Data of your own
 
 Settings and safety copies go to the *private data* of the program, which nobody
@@ -724,7 +742,9 @@ fn the_drawing_can_be_saved() {
 - `press`, `move_to` and `release` are for what happens in the middle of a drag, and
   `lose_pointer` takes the pointer away there.
 - `choose_file`, `choose_usb_file`, `choose_read_only_file`, `save_as`, `save_on_usb`
-  and `cancel_file` answer the Files window. `hand_over` offers a file from there. It returns false when read
+  and `cancel_file` answer the Files window. `Computer::asked_address` says which
+  address your program wants to have opened, and `hand_over_address` gives one to a
+  browser. `hand_over` offers a file from there. It returns false when read
   permission is missing, no scope is free, or the window refuses the file.
 - `fill_disk`, a missing permission in the package, `put_file` over a file in use and
   `crash` are the bad days. `crash` returns the computer: open another `Desk` on it

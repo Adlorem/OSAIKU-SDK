@@ -472,6 +472,22 @@ impl<A: WindowApplication> Desk<A> {
         self.settle();
         accepted
     }
+    /// Give this browser an address that a person has chosen it for. False when it does
+    /// not take the address.
+    pub fn hand_over_address(&mut self, address: &str) -> bool {
+        let computer = self.computer.clone();
+        let offer = computer.hand_over_address(address);
+        let sender = ProcessEndpoint::new(ProcessId(1), 1);
+        let mut reply = [0; 256];
+        let length = {
+            let _scope = computer.memory().enter();
+            self.app().host_message(sender, &offer.encode(), &mut reply)
+        };
+        self.settle();
+        length
+            .and_then(|n| reply.get(..n))
+            .is_some_and(|bytes| offer.0.accepted(bytes))
+    }
 
     // The desktop
 

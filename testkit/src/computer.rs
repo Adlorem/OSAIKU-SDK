@@ -6,6 +6,7 @@ use crate::{
 };
 use osaiku_runtime::{
     abi::*,
+    address,
     fonts::{self, Entry, Kind},
     host::{self, System},
     launch::permission as p,
@@ -90,6 +91,11 @@ struct State {
     font_changes: u64,
     font_part: Option<(Entry, Vec<u8>)>,
     administrator: bool,
+    browser: bool,
+    /// The address in the system's question.
+    address: Option<String>,
+    /// One that was handed to the window, with its token.
+    handed: Option<(u64, String)>,
 }
 
 /// What [`Computer::run`] gives.
@@ -189,6 +195,9 @@ impl Computer {
             font_changes: 0,
             font_part: None,
             administrator: true,
+            browser: true,
+            address: None,
+            handed: None,
         })))
     }
     /// Answer the calls of the program for as long as the result is kept, in a test
@@ -265,6 +274,30 @@ impl Computer {
     /// The lines that the application wrote to the log.
     pub fn log(&self) -> Vec<String> {
         self.state().log.clone()
+    }
+    /// The address that the program wants to have opened, see
+    /// `osaiku_runtime::address`. The system asks the person about it until the test
+    /// looks here.
+    pub fn asked_address(&self) -> Option<String> {
+        self.state().address.take()
+    }
+    /// Whether a program is installed that opens addresses. At first there is one.
+    pub fn has_browser(&self, yes: bool) {
+        self.state().browser = yes;
+    }
+    pub(crate) fn hand_over_address(&self, address: &str) -> address::Offer {
+        let mut state = self.state();
+        address::origin(address).expect("an address that the system takes");
+        let (window, incarnation) = state.window;
+        state.tokens += 1;
+        let token = state.tokens;
+        state.handed = Some((token, address.into()));
+        address::Offer(OpenScope {
+            sequence: token,
+            window,
+            incarnation,
+            token,
+        })
     }
     /// The pointer over the picture with this `id`.
     pub fn pointer(&self, element: &str) -> Shape {
@@ -690,6 +723,28 @@ impl State {
 }
 
 impl System for Computer {
+    fn open_address(&self, address: &str) -> isize {
+        let mut state = self.state();
+        if address::origin(address).is_none() {
+            return SYSCALL_ERR_INVALID_BUFFER;
+        }
+        if !state.browser {
+            return SYSCALL_ERR_NOT_FOUND;
+        }
+        if state.address.is_some() {
+            return SYSCALL_ERR_BUSY;
+        }
+        state.address = Some(address.into());
+        0
+    }
+    fn take_address(&self, token: u64, out: &mut [u8]) -> isize {
+        let mut state = self.state();
+        let Some((_, address)) = state.handed.take_if(|(own, _)| *own == token) else {
+            return SYSCALL_ERR_NOT_FOUND;
+        };
+        out[..address.len()].copy_from_slice(address.as_bytes());
+        address.len() as isize
+    }
     fn network(
         &self,
         request: &osaiku_runtime::network::Message,

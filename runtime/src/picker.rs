@@ -87,7 +87,7 @@ pub struct OpenScope {
     pub token: u64,
 }
 impl OpenScope {
-    const MAGIC: u64 = 0x31504f43534e504f;
+    pub(crate) const MAGIC: u64 = 0x31504f43534e504f;
     pub fn encode(self) -> [u8; 40] {
         let mut b = [0; 40];
         for (v, c) in [

@@ -86,6 +86,11 @@ Every list needs `SELECTED_FILE_READ` and a window. An ending has at most 12
 lower-case letters and digits and the list at most 256 bytes. The endings of
 packages and drivers (`osapp`, `osap`, `osadrv`, ...) belong to the system.
 
+The word `https` is no ending. It says that the application opens addresses of the
+web, `http` ones as well. When a person presses a link in another program, the system
+shows them the address and every such application, and asks each time. The window gets
+an [`address::Offer`](../runtime/src/address.rs), which it reads once.
+
 An application that declares files has to accept `picker::OpenScope`, see
 [Files opened from outside](#files-opened-from-outside).
 
