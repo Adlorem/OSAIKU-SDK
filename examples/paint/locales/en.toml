@@ -106,6 +106,10 @@ role = "status"
 text = "No safety copy could be made"
 role = "status"
 
+[messages."msg.read-failed"]
+text = "Could not read the previous safety copy. Save your work to a file."
+role = "status"
+
 [messages."msg.forget-failed"]
 text = "Could not remove the old safety copy. Will retry."
 role = "status"

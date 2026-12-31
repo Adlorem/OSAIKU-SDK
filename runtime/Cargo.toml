@@ -9,11 +9,11 @@ description = "Experimental no_std native OSAIKU syscall and process contracts"
 osaiku-gpu-protocol = { path = "../gpu-protocol" }
 osaiku-gpu-runtime = { path = "../gpu-runtime" }
 osaiku-wifi-protocol = { path = "../wifi-protocol" }
-zeroize = { version = "=1.8.2", default-features = false }
+zeroize = { version = "1.8", default-features = false }
 osaiku-network-protocol = { path = "../network-protocol" }
 osaiku-package = { path = "../package", default-features = false }
 osaiku-ui = { path = "../ui", default-features = false }
-sha2 = { version = "=0.10.9", default-features = false }
+sha2 = { version = "0.10", default-features = false }
 
 [dev-dependencies]
 osaiku-driver-protocol = { path = "../driver-protocol" }

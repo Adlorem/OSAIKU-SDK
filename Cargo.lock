@@ -431,6 +431,7 @@ dependencies = [
  "osaiku-build",
  "osaiku-heap",
  "osaiku-image",
+ "osaiku-program",
  "osaiku-runtime",
  "osaiku-ui",
 ]
@@ -451,7 +452,17 @@ dependencies = [
  "osaiku-build",
  "osaiku-heap",
  "osaiku-image",
+ "osaiku-program",
  "osaiku-runtime",
+ "osaiku-ui",
+]
+
+[[package]]
+name = "osaiku-program"
+version = "0.1.0"
+dependencies = [
+ "osaiku-runtime",
+ "osaiku-testkit",
  "osaiku-ui",
 ]
 

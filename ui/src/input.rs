@@ -49,6 +49,11 @@ pub const POINT: u32 = 20;
 /// `ui-text-input`. The runtime does it: the application gets `TEXT` for what is
 /// pasted and `ERASE` for what is cut.
 pub const FIELD: u32 = 21;
+/// The secondary button on an element with `context-menu`: the program opens its
+/// menu there. `Event::image_position` is the place in the content box of the
+/// element, and in the text box of a text area. A menu that is open stays until
+/// the program shows another one.
+pub const CONTEXT: u32 = 22;
 
 /// Keys for a drawing surface, a game or any other image that opts in with
 /// `key-input`. They arrive only after text fields, menus, focused controls
@@ -66,6 +71,36 @@ pub mod keys {
     const EDIT: i32 = 2 << 24;
     const NAMED: i32 = 3 << 24;
     const PLAIN: i32 = 4 << 24;
+    const HELD: i32 = 5 << 24;
+
+    /// A key that means something else together with others.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Named {
+        Enter,
+        PageUp,
+        PageDown,
+        /// A function key, 1 to 12.
+        F(u8),
+    }
+    impl Named {
+        const fn code(self) -> i32 {
+            match self {
+                Self::Enter => 1,
+                Self::PageUp => 2,
+                Self::PageDown => 3,
+                Self::F(number) => 16 + number as i32,
+            }
+        }
+        fn from_code(code: i32) -> Option<Self> {
+            Some(match code {
+                1 => Self::Enter,
+                2 => Self::PageUp,
+                3 => Self::PageDown,
+                17..=28 => Self::F((code - 16) as u8),
+                _ => return None,
+            })
+        }
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Press {
@@ -83,6 +118,12 @@ pub mod keys {
         Backspace,
         PageUp,
         PageDown,
+        /// Enter, Page Up or Page Down with [`SHIFT`], [`CONTROL`] or [`ALT`], or a
+        /// function key with or without them. Only for an image with
+        /// `key-input="all"`, and also while a text is being written, as with
+        /// `Chord`. F2, F3, Shift+F3 and F5 are commands of the platform. Shift with
+        /// Page Up or Page Down is an `Edit` value.
+        Held(Named, u8),
     }
     impl Press {
         pub const CUT: Self = Self::named("cut");
@@ -119,6 +160,7 @@ pub mod keys {
                 Self::Backspace => PLAIN + 2,
                 Self::PageUp => PLAIN + 3,
                 Self::PageDown => PLAIN + 4,
+                Self::Held(key, modifiers) => HELD | key.code() << 8 | modifiers as i32,
             }
         }
         pub fn decode(value: i32) -> Option<Self> {
@@ -137,6 +179,9 @@ pub mod keys {
                     4 => Self::PageDown,
                     _ => return None,
                 },
+                HELD if low & 0xff & !i32::from(SHIFT | CONTROL | ALT) == 0 => {
+                    Self::Held(Named::from_code(low >> 8)?, low as u8)
+                }
                 _ => return None,
             })
         }
@@ -208,17 +253,35 @@ impl PointerPhase {
 /// with this `action`, wherever in the window the pointer is.
 pub const WHEEL_UP: u32 = crate::symbol("wheel-up");
 pub const WHEEL_DOWN: u32 = crate::symbol("wheel-down");
-/// The press that a step of the wheel stands for, if a control asks for one.
+/// The same with Shift held, for what is wider than the window.
+pub const WHEEL_LEFT: u32 = crate::symbol("wheel-left");
+pub const WHEEL_RIGHT: u32 = crate::symbol("wheel-right");
+/// The press that a step of the wheel stands for, if a control asks for one. With
+/// Ctrl it is the command `zoom-in` or `zoom-out`.
 pub fn wheel_event(
     view: &Document,
     scene: &crate::paint::Scene<'_, impl AsRef<crate::layout::Layout>>,
     target: Identity,
     phase: PointerPhase,
+    modifiers: u8,
 ) -> Option<Event> {
-    let action = match phase {
-        PointerPhase::WheelUp => WHEEL_UP,
-        PointerPhase::WheelDown => WHEEL_DOWN,
+    let up = match phase {
+        PointerPhase::WheelUp => true,
+        PointerPhase::WheelDown => false,
         _ => return None,
+    };
+    let action = if modifiers & keys::CONTROL != 0 {
+        crate::symbol(if up { "zoom-in" } else { "zoom-out" })
+    } else if modifiers & keys::SHIFT != 0 {
+        if up {
+            WHEEL_LEFT
+        } else {
+            WHEEL_RIGHT
+        }
+    } else if up {
+        WHEEL_UP
+    } else {
+        WHEEL_DOWN
     };
     key_event(view, scene, target, Key::Shortcut(action))
 }
@@ -541,6 +604,9 @@ pub enum Key {
     /// Ctrl with a character that is no platform command. Only an image with
     /// key-input takes it.
     Chord(char),
+    /// `keys::Press::Held`. Where no image takes it, Shift+Enter is Enter and the
+    /// others mean nothing.
+    Held(keys::Named, u8),
 }
 
 /// Navigation, hit testing and semantics share the presented layout. Scroll
@@ -551,6 +617,16 @@ pub fn key_event(
     target: Identity,
     key: Key,
 ) -> Option<Event> {
+    let key = match key {
+        Key::Held(named, modifiers) => {
+            let taken = surface_key(view, scene.layout(), target, key);
+            if taken.is_some() || (named, modifiers) != (keys::Named::Enter, keys::SHIFT) {
+                return taken;
+            }
+            Key::Activate
+        }
+        _ => key,
+    };
     control_key(view, scene, target, key)
         .or_else(|| surface_key(view, scene.layout(), target, key))
         .or_else(|| matches!(key, Key::Cancel).then(|| written(view, target, edit::ESCAPE))?)
@@ -593,6 +669,7 @@ fn surface_key(
         Key::Backspace => Press::Backspace,
         Key::PageUp => Press::PageUp,
         Key::PageDown => Press::PageDown,
+        Key::Held(named, modifiers) => Press::Held(named, modifiers),
         Key::Next | Key::Previous => return None,
     };
     let nodes = &view.nodes[..view.len as usize];
@@ -601,7 +678,7 @@ fn surface_key(
             && matches!(n.kind, crate::Kind::TextInput | crate::Kind::TextArea)
     });
     // Commands and chords mean the document even while its name is edited.
-    if typing && !matches!(key, Key::Chord(_) | Key::Shortcut(_))
+    if typing && !matches!(key, Key::Chord(_) | Key::Shortcut(_) | Key::Held(..))
         || layout.modal_popup(view).is_some()
     {
         return None;
@@ -616,7 +693,8 @@ fn surface_key(
             && visible.height != 0
     });
     let (_, node) = surfaces.next()?;
-    if surfaces.next().is_some() {
+    let held = matches!(key, Key::Held(..));
+    if surfaces.next().is_some() || held && node.wants & crate::wants::HELD_KEYS == 0 {
         return None;
     }
     let event = Event {
@@ -692,7 +770,7 @@ fn control_key(
         )
     });
     match key {
-        Key::Chord(_) => return None,
+        Key::Chord(_) | Key::Held(..) => return None,
         Key::Shortcut(action) => {
             if action == 0 {
                 return None;
@@ -1177,6 +1255,59 @@ pub fn context_event(
     let index = scene.layout().hit_beneath(view, x, y)?;
     activation(view, target, view.nodes[index].id)
 }
+/// What the secondary button does at (x, y): `CONTEXT` for the element with
+/// `context-menu` there, also beside an open menu, which the program replaces.
+/// Anywhere else it closes an open menu.
+pub fn secondary_event(
+    view: &Document,
+    scene: &crate::paint::Scene<'_, impl AsRef<crate::layout::Layout>>,
+    target: Identity,
+    x: i32,
+    y: i32,
+) -> Option<Event> {
+    use crate::layout::Layout;
+    let layout = scene.layout();
+    // A panel or a dialog keeps the pointer to itself.
+    let kept = |popup| !Layout::is_menu(view, popup);
+    if layout.over_popup(view, x, y) || layout.modal_popup(view).is_some_and(kept) {
+        return None;
+    }
+    context_place(view, scene, target, x, y).or_else(|| popup_dismiss(view, scene, target))
+}
+fn context_place(
+    view: &Document,
+    scene: &crate::paint::Scene<'_, impl AsRef<crate::layout::Layout>>,
+    target: Identity,
+    x: i32,
+    y: i32,
+) -> Option<Event> {
+    let layout = scene.layout();
+    let index = (0..view.len as usize).rev().find(|i| {
+        let placed = &layout.nodes[*i];
+        view.nodes[*i].wants & crate::wants::CONTEXT != 0
+            && !placed.hidden
+            && !placed.disabled
+            && placed.clip.contains(x, y)
+    })?;
+    let node = &view.nodes[index];
+    let content = match area_geometry(view, scene, index) {
+        Some((area, _)) => area.text,
+        None => layout.nodes[index]
+            .bounds
+            .inset(view.insets(layout.style(view, index))),
+    };
+    let within =
+        |at: i32, size: u32| at.clamp(0, size.clamp(1, crate::surface::MAX_EXTENT) as i32 - 1);
+    let event = Event {
+        target,
+        element: node.id,
+        kind: CONTEXT,
+        value: within(y - content.y, content.height) << 16 | within(x - content.x, content.width),
+        action: node.action,
+    };
+    event.validate(target, view).ok()?;
+    Some(event)
+}
 /// Close the open menu or popup: its action, as a press outside it would send.
 /// None when no popup with an action is open.
 pub fn popup_dismiss(
@@ -1238,7 +1369,7 @@ impl Event {
     fn positioned(self) -> bool {
         matches!(
             self.kind,
-            IMAGE_PRESS | IMAGE_RELEASE | IMAGE_ENTER | IMAGE_MOVE | IMAGE_DRAG
+            IMAGE_PRESS | IMAGE_RELEASE | IMAGE_ENTER | IMAGE_MOVE | IMAGE_DRAG | CONTEXT
         )
     }
     /// `keys::SHIFT`, `CONTROL` and `ALT` held during this pointer event.
@@ -1347,6 +1478,7 @@ impl Event {
                 | IMAGE_DRAG
                 | IMAGE_CANCEL
                 | KEY
+                | CONTEXT
         ) || (self.kind == FOCUS && node.kind == crate::Kind::Tooltip)
         {
             node.action
@@ -1376,7 +1508,12 @@ impl Event {
         }
         match self.kind {
             KEY if node.state & crate::state::KEY_INPUT != 0
-                && keys::Press::decode(self.value).is_some() => {}
+                && keys::Press::decode(self.value).is_some_and(|press| {
+                    let held = matches!(press, keys::Press::Held(..));
+                    !held || node.wants & crate::wants::HELD_KEYS != 0
+                }) => {}
+            CONTEXT
+                if node.wants & crate::wants::CONTEXT != 0 && self.image_position().is_some() => {}
             IMAGE_ENTER | IMAGE_MOVE
                 if node.state & crate::state::TRACK_POINTER != 0
                     && self.image_position().is_some() => {}

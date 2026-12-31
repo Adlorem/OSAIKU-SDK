@@ -1,10 +1,10 @@
 //! Open and save the files that the person chooses in the Files window.
 //!
-//! An application never names a path. It asks the system, the person chooses,
-//! and the application gets a scope: the right to that one file. Nothing here
-//! waits, so the window thread can do it: call [`Files::poll`] as often as
-//! [`Files::interval_us`] says.
-use alloc::{boxed::Box, string::String, vec::Vec};
+//! A program never names a path. It asks the system, the person chooses, and the
+//! program gets a [`Scope`]: the right to that one file. Keep it with the document,
+//! and [`Files::save`] writes there again. Nothing here waits, so the window's thread
+//! does it: call [`Files::poll`] as often as [`Files::interval_us`] says.
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use osaiku_runtime::{
     launch::permission::{SELECTED_FILE_READ, SELECTED_FILE_WRITE},
     packages::status,
@@ -12,14 +12,12 @@ use osaiku_runtime::{
 };
 use osaiku_ui::Identity;
 
-/// Leave most of Paint's 256 MiB budget for both drawings, history,
-/// worker buffers, private copies and the window. Check before reading.
-const MAX_BYTES: u64 = 64 << 20;
 /// How long a store that is in use is asked again.
 const PATIENCE_MS: u64 = 10_000;
 /// One turn of the window takes no longer than this.
 const TURN_MS: u64 = 8;
 const TURN_PARTS: usize = 256;
+const MAX_PROPOSAL: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -34,23 +32,24 @@ pub enum Trouble {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Done {
-    /// The whole file. Give the scope to [`Files::adopt`] when it is what you
-    /// expected and to [`Files::release`] when it is not.
+    /// The whole file.
     Opened {
         name: String,
         bytes: Vec<u8>,
         scope: Scope,
     },
-    /// Give the scope to [`Files::adopt`], and [`Files::save`] writes to this file
-    /// from now on. An export is not the file of the document: give the scope to
-    /// [`Files::release`], or the next save writes over what was exported.
+    /// The scope is that of the file with this name, which may be another one than
+    /// `save` got. An export is not the file of the document: release its scope, or the
+    /// next save writes over what was exported.
     Saved { name: String, scope: Scope },
     /// The person closed the Files window.
     Cancelled,
-    /// A file that was to be replaced is as it was.
-    Failed(Trouble),
+    /// A file that was to be replaced is as it was, and its scope comes back.
+    Failed(Trouble, Option<Scope>),
 }
-/// The right to one file, as long as the window is open.
+/// The right to one file, as long as the window is open. A program may have a few at a
+/// time, so give back each one that no document needs: [`Files::release`].
+#[must_use]
 #[derive(Debug, PartialEq, Eq)]
 pub struct Scope(u64);
 
@@ -66,23 +65,32 @@ enum Step {
     Write,
 }
 pub struct Files {
+    /// Larger files are refused before they are read.
+    most: u64,
+    /// What a document without a name is called.
+    unnamed: &'static str,
     window: Identity,
     request: Box<Request>,
     reply: Box<Reply>,
     sequence: u64,
     step: Step,
     saving: bool,
-    /// The scope in use, and the one of the file that belongs to the document.
+    /// The scope in use, and whether it came with `save`.
     scope: u64,
-    home: u64,
+    given: bool,
     name: String,
     bytes: Vec<u8>,
     at: usize,
     busy_since: Option<u64>,
 }
 impl Files {
-    pub fn new() -> Self {
+    /// Files have at most so many bytes: leave room in the memory of the package for what
+    /// the program makes of one. `unnamed` is proposed for a document without a name, such
+    /// as `"book.xlsx"`. Its ending is also the one for a name without any.
+    pub fn new(most: u64, unnamed: &'static str) -> Self {
         Self {
+            most,
+            unnamed,
             window: osaiku_ui::input::Event::EMPTY.target,
             request: Box::new(Request::EMPTY),
             reply: Box::new(Reply::EMPTY),
@@ -90,7 +98,7 @@ impl Files {
             step: Step::Idle,
             saving: false,
             scope: 0,
-            home: 0,
+            given: false,
             name: String::new(),
             bytes: Vec::new(),
             at: 0,
@@ -114,42 +122,33 @@ impl Files {
     }
     /// Let the person choose a file.
     pub fn open(&mut self) {
-        (self.saving, self.step) = (false, Step::Ask);
+        (self.saving, self.given, self.step) = (false, false, Step::Ask);
     }
-    /// Replace the file that belongs to the document. Without one, or where the
-    /// file can only be read, the person chooses a place.
-    pub fn save(&mut self, name: &str, bytes: Vec<u8>) {
-        if self.home == 0 {
+    /// Replace this file. Without one, and where it can only be read, the person chooses
+    /// a place.
+    pub fn save(&mut self, scope: Option<Scope>, name: &str, bytes: Vec<u8>) {
+        let Some(scope) = scope else {
             return self.save_as(name, bytes);
-        }
-        (self.saving, self.scope) = (true, self.home);
-        (self.name, self.bytes) = (name.into(), bytes);
+        };
+        (self.saving, self.given, self.scope) = (true, true, scope.0);
+        (self.name, self.bytes) = (self.proposal(name), bytes);
         self.write();
     }
     /// Let the person choose a folder and a name. `name` is only proposed.
     pub fn save_as(&mut self, name: &str, bytes: Vec<u8>) {
-        (self.saving, self.step) = (true, Step::Ask);
-        (self.name, self.bytes) = (name.into(), bytes);
+        (self.saving, self.given, self.step) = (true, false, Step::Ask);
+        (self.name, self.bytes) = (self.proposal(name), bytes);
     }
-    /// The file belongs to the document from now on, and `save` replaces it.
-    pub fn adopt(&mut self, scope: Scope) {
-        let old = core::mem::replace(&mut self.home, scope.0);
-        if old != self.home {
-            self.release(Scope(old));
-        }
-    }
-    /// The document belongs to no file.
-    pub fn leave(&mut self) {
-        self.adopt(Scope(0));
-    }
+    /// No document needs this file any more.
     pub fn release(&mut self, scope: Scope) {
         if scope.0 != 0 {
-            self.scope = scope.0;
+            let present = core::mem::replace(&mut self.scope, scope.0);
             let _ = self.call(CANCEL, 0, 0);
+            self.scope = present;
         }
     }
     /// A message to `WindowApplication::host_message`: Files opens a file with
-    /// this application. `free` says whether it can take one now. Then the file
+    /// this program. `free` says whether it can take one now. Then the file
     /// comes from `poll` as if the person had chosen it here.
     pub fn host_message(&mut self, free: bool, message: &[u8], out: &mut [u8]) -> Option<usize> {
         let given = OpenScope::decode(message)?;
@@ -157,7 +156,8 @@ impl Files {
             (given.window, given.incarnation) == (self.window.window, self.window.incarnation);
         let accepted = free && ours && !self.is_busy();
         if accepted {
-            (self.saving, self.scope, self.step) = (false, given.token, Step::Name);
+            (self.saving, self.given) = (false, false);
+            (self.scope, self.step) = (given.token, Step::Name);
         }
         let answer = given.reply(accepted);
         out.get_mut(..answer.len())?.copy_from_slice(&answer);
@@ -188,11 +188,9 @@ impl Files {
                     break;
                 }
                 // Only the person can say where else the document should go.
-                Err(status::DENIED | status::STALE)
-                    if self.saving && self.scope == self.home && self.home != 0 =>
-                {
-                    self.leave();
-                    self.step = Step::Ask;
+                Err(status::DENIED | status::STALE) if self.given => {
+                    self.release(Scope(self.scope));
+                    (self.given, self.step) = (false, Step::Ask);
                 }
                 Err(code) => return Some(self.fail(code)),
             }
@@ -206,18 +204,23 @@ impl Files {
         let choosing = matches!(self.step, Step::Ask | Step::Choice);
         (self.step, self.busy_since) = (Step::Idle, None);
         self.bytes = Vec::new();
-        if self.scope != self.home {
-            self.release(Scope(self.scope));
-        }
-        match code {
-            status::STALE if choosing => Done::Cancelled,
-            status::DENIED => Done::Failed(Trouble::Denied),
-            status::STALE => Done::Failed(Trouble::Changed),
-            NO_SPACE => Done::Failed(Trouble::NoSpace),
-            TOO_LARGE => Done::Failed(Trouble::TooLarge),
-            NO_MEMORY => Done::Failed(Trouble::NoMemory),
-            _ => Done::Failed(Trouble::Failed),
-        }
+        let scope = Scope(core::mem::take(&mut self.scope));
+        let back = if self.given {
+            Some(scope)
+        } else {
+            self.release(scope);
+            None
+        };
+        let trouble = match code {
+            status::STALE if choosing => return Done::Cancelled,
+            status::DENIED => Trouble::Denied,
+            status::STALE => Trouble::Changed,
+            NO_SPACE => Trouble::NoSpace,
+            TOO_LARGE => Trouble::TooLarge,
+            NO_MEMORY => Trouble::NoMemory,
+            _ => Trouble::Failed,
+        };
+        Done::Failed(trouble, back)
     }
     fn advance(&mut self) -> Result<Option<Done>, u64> {
         match self.step {
@@ -258,7 +261,7 @@ impl Files {
             Step::Size => {
                 self.call(SIZE, 0, 0)?;
                 let size = self.answer().try_into().map_or(0, u64::from_le_bytes);
-                self.bytes = file_buffer(size)?;
+                self.bytes = buffer(size, self.most)?;
                 self.step = Step::Read(size as usize);
             }
             Step::Read(size) => {
@@ -274,7 +277,7 @@ impl Files {
                     return Ok(Some(Done::Opened {
                         name: self.name.clone(),
                         bytes: core::mem::take(&mut self.bytes),
-                        scope: Scope(self.scope),
+                        scope: Scope(core::mem::take(&mut self.scope)),
                     }));
                 }
             }
@@ -292,12 +295,29 @@ impl Files {
                     self.bytes = Vec::new();
                     return Ok(Some(Done::Saved {
                         name: self.name.clone(),
-                        scope: Scope(self.scope),
+                        scope: Scope(core::mem::take(&mut self.scope)),
                     }));
                 }
             }
         }
         Ok(None)
+    }
+    /// A name that Files accepts as a proposal: at most 64 bytes, without the signs that
+    /// a name cannot have, and with an ending.
+    fn proposal(&self, name: &str) -> String {
+        let (unnamed, ending) = self.unnamed.rsplit_once('.').unwrap_or((self.unnamed, ""));
+        let (stem, end) = name.rsplit_once('.').unwrap_or((name, ending));
+        let barred = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
+        let clean: String = stem
+            .chars()
+            .map(|c| if barred(c) { '-' } else { c })
+            .collect();
+        let clean = clean.trim_matches([' ', '.']);
+        // A long ending is no ending but a part of the name, and is cut.
+        let end = &end[..end.floor_char_boundary(8)];
+        let stem = &clean[..clean.floor_char_boundary(MAX_PROPOSAL - 1 - end.len())];
+        let stem = if stem.is_empty() { unnamed } else { stem };
+        format!("{stem}.{end}")
     }
     /// The person sees the old file until the last part is there, so whatever
     /// happens on the way, no half file is left.
@@ -340,8 +360,8 @@ impl Files {
 const TOO_LARGE: u64 = u64::MAX;
 const NO_MEMORY: u64 = u64::MAX - 1;
 
-fn file_buffer(size: u64) -> Result<Vec<u8>, u64> {
-    if size > MAX_BYTES {
+fn buffer(size: u64, most: u64) -> Result<Vec<u8>, u64> {
+    if size > most {
         return Err(TOO_LARGE);
     }
     let mut bytes = Vec::new();
@@ -355,12 +375,33 @@ fn file_buffer(size: u64) -> Result<Vec<u8>, u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn reject_large_sizes_before_allocating() {
-        for size in [MAX_BYTES + 1, 256 << 20, u64::MAX] {
-            assert_eq!(file_buffer(size), Err(TOO_LARGE));
+    fn a_large_file_is_refused_before_there_is_memory_for_it() {
+        for size in [65, u64::MAX] {
+            assert_eq!(buffer(size, 64), Err(TOO_LARGE));
         }
-        let small = file_buffer(17).unwrap();
+        let small = buffer(17, 64).unwrap();
         assert!(small.is_empty() && small.capacity() >= 17);
+    }
+    #[test]
+    fn a_proposed_name_is_one_that_files_accepts() {
+        let files = Files::new(64, "book.xlsx");
+        assert_eq!(files.proposal("Budżet 2026.xlsx"), "Budżet 2026.xlsx");
+        assert_eq!(files.proposal("a/b: c?.csv"), "a-b- c-.csv");
+        assert_eq!(files.proposal(" ..xlsx"), "book.xlsx");
+        assert_eq!(files.proposal(""), "book.xlsx");
+        for name in [
+            "ż".repeat(90) + ".xlsx",
+            "a".repeat(90) + ".html",
+            "a.".to_owned() + &"b".repeat(90),
+            "x".into(),
+        ] {
+            let name = files.proposal(&name);
+            assert!(
+                name.len() <= MAX_PROPOSAL && valid_name(name.as_bytes()),
+                "{name}"
+            );
+        }
     }
 }

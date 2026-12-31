@@ -66,6 +66,33 @@ Shift: `Event::modifiers()` returns `keys::SHIFT`, `CONTROL` and `ALT`. It is
 zero in every other view. A host predating `state::KEY_INPUT` rejects documents
 carrying that flag, and `Key::Chord` is only sent by hosts that know it.
 
+`key-input="all"` asks for more: `Press::Held(named, modifiers)` is Enter, Page Up or
+Page Down with Shift, Ctrl or Alt, or a function key with or without them. F2, F3,
+Shift+F3 and F5 stay commands of the platform, and Shift with Page Up or Page Down is
+an edit value as before. They also come while a field of the window has the focus, as
+`Chord` does. Without such an image Shift+Enter is Enter and the others do nothing.
+
+## The secondary button
+
+An element with an `action` and the boolean attribute `context-menu` receives `CONTEXT`
+(22) when the secondary button goes down on it:
+
+```html
+<ui-icon id="canvas" src="picture" action="canvas" drag-pointer context-menu></ui-icon>
+```
+
+`Event::image_position()` is the place in its content box, in the text box of a
+`ui-text-area`, and `Event::modifiers()` the keys that were held. The innermost element
+under the pointer with the attribute gets the event, so a row of a list can have it.
+Open a menu there: `menu::State::toggle` with `show_at`, or `View::encode` with `at`. A
+menu that is open already stays until the program shows another one; anywhere else the
+button closes it. A popup, a menu entry and a tooltip refuse the attribute. Give the same
+menu a key as well, usually Shift+F10.
+
+`wants` of a node says what its element asked for. Installable applications that use
+`context-menu` or `key-input="all"` require WINDOW protocol 1.5; an earlier system
+refuses the view.
+
 Two controls draw into application-owned ARGB images with `drag-pointer`.
 Both use `size = (width, height)` and `position = (x, y)` in image pixels.
 Call `render(pixels, size, …)` to paint, `hit(size, position, …)` on press
@@ -291,8 +318,8 @@ lacks looks as in the rest of the window. Without `drag-pointer` nothing changes
 Installable applications that use it on a `ui-text-area` require WINDOW protocol 1.4.
 Only one area of a window can have letters of its own.
 
-For a text of one line, such as a name or an address, keep the bytes and a
-`Selection`, and pass each event to `osaiku_runtime::text_line::edit`. It types,
+For a text of one line, such as a name or an address, `osaiku_program::field::Field`
+does all of it. Below it, keep the bytes and a `Selection`, and pass each event to `osaiku_runtime::text_line::edit`. It types,
 erases, moves, selects and uses the clipboard, and answers `None` for what the
 program decides: Enter, Tab, Escape and a press elsewhere.
 `text_area::line_left` says from which byte to show it, so that the caret stays
@@ -393,7 +420,9 @@ area use `clipboard::read_lines` and `clipboard::write` with its own selection.
 A step of the mouse wheel over the focused window presses the control whose
 action is `wheel-up` (away from the person) or `wheel-down`, by the same rule and
 wherever in the window the pointer is; the application gets an ordinary
-`ACTIVATE`. A page without such a control ignores the wheel.
+`ACTIVATE`. A page without such a control ignores the wheel. With Shift held the
+actions are `wheel-left` and `wheel-right`, with Ctrl `zoom-in` and `zoom-out`, the
+commands of Ctrl+Plus and Ctrl+Minus.
 
 Status bars use `.status-bar` with `.status-item` texts. Tabs of documents
 or devices are a `.tab-strip`, below; `.tab` is a plain underlined button.
@@ -477,8 +506,8 @@ data retrieval controlled by the application, not an implicit kernel callback.
 An asynchronous provider should retain the previous frame until data arrives.
 
 In a window with menus the menus come last, and the focus after `realize`, because the
-rows have their IDs only then. [view.rs](../examples/paint/src/view.rs) of the paint
-example has the whole order in one place and is made to be copied.
+rows have their IDs only then. [`osaiku_program::view`](../program/src/view.rs) has the
+whole order in one place.
 
 The compiler stores one row prototype; realization expands only visible rows
 and overscan, and hidden lists make no data requests. Scrollbar size reflects
@@ -526,8 +555,11 @@ Implemented properties: `display: block|flex`, `flex-direction: row|column`,
 `overflow: visible|hidden|auto`, and the box/alignment properties below.
 Dimensions: 0–4096; padding/gap: 0–256; font size: 12, 14, 16, 18, 20, 22, 24,
 28 or 32 px, or a name (see Text sizes below). Dimensions include padding and border (SDK
-border-box default). Zero is not auto. Text is one line, clipped;
-use several elements or `ui-text-area` for more.
+border-box default). Zero is not auto. Text is one line, clipped, unless its element
+has `text-wrap: wrap`: then lines break at spaces and at `\n`, a word that is wider than
+the element breaks inside, and `height: auto` is as high as the lines. The property is
+for elements with text, is not inherited, and `nowrap` is its other value. One element
+still holds 256 bytes; `osaiku_program::view::part` divides a longer text.
 
 ### Text
 
@@ -852,7 +884,8 @@ component records, UTF-8 bytes, points and a bounded state-style palette.
 Wire major 4 retains the u16 palette count in the header, 14 palette indices and 16
 inheritance flags after each node's scroll offset, and serialized palette styles
 after the points. A 255 index means the base style; other indices must refer to
-an admitted palette entry. Wire major 7 adds a u16 decoration count after the
+an admitted palette entry. The two highest bits of a node's role byte are its `wants`:
+an older reader finds no such role and refuses the view. Wire major 7 adds a u16 decoration count after the
 palette count, two bytes after each style (`text_align`, `decoration`; 255 is
 none) and, after the palette styles, one 11-byte record per decoration: radius,
 border width, border sides (bit 0 top, 1 right, 2 bottom, 3 left), vertical
@@ -1003,20 +1036,30 @@ words, without a border. `action-toggle` is filled with the accent while it is
 selected, `action-primary` always, for the one thing the window is about, and
 `action-quiet` only while it has the focus, for tools that stand in a row.
 
-A `button` holds words alone. With a mark it is a list item, `action-line`:
+A `button` can have a mark: `src` names an image as for `ui-icon`, and stands before the
+words. With `icon-only` the words are not drawn, but who reads the window without seeing
+it still gets them:
 
 ```html
-<ui-list-item id="open" class="action action-line" action="open">
-  <ui-icon id="open-icon" class="action-icon" src="tint-open"></ui-icon>
-  <span id="open-label" class="action-label" bind:text="open"></span>
-</ui-list-item>
+<button id="open" class="action" action="open" src="tint-open" bind:text="open"></button>
+<button id="stop" class="action action-square" action="stop" src="tint-stop" icon-only bind:text="stop"></button>
+```
+
+It is one element, and the mark is as high as 5/4 of the font size: 20 px beside
+`text(body)`. A name that starts with `tint-` takes the button's colour, also while it is
+chosen or disabled; another image keeps its own. `Node::set_icon` changes it in a bound
+document. This needs WINDOW protocol 1.5.
+
+Older views build the same from three elements, a list item of the class `action-line`:
+
+```html
 <ui-list-item id="stop" class="action action-line action-square" action="stop">
   <ui-icon id="stop-icon" class="action-icon" src="tint-stop"></ui-icon>
   <span id="stop-name" class="action-name" bind:text="stop"></span>
 </ui-list-item>
 ```
 
-The mark is 20 px and takes the button's colour, so neither it nor the word gets
+There the mark is 20 px and takes the button's colour, so neither it nor the word gets
 one of its own. `action-square` has room for a mark alone, 36 px each way, and
 `action-round` is a circle of 52 px for what the window does most, with a mark
 of 28 px, `action-icon-large`. A button cannot carry a hint of its own

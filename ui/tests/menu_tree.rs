@@ -492,6 +492,45 @@ fn a_menu_without_room_gets_closer_rows_and_then_marks_to_move_it() {
 }
 
 #[test]
+fn closed_menu_commands_reach_the_65th_and_128th_distinct_menus() {
+    struct Wide;
+    impl Tree for Wide {
+        fn bar(&self) -> &[Menu] {
+            &BAR[..1]
+        }
+        fn entries(&self, menu: u32, each: &mut dyn FnMut(Entry<'_>)) {
+            if menu == BAR[0].menu {
+                each(Entry::more("Disabled", 999).when(false));
+                for id in 2..=128 {
+                    each(Entry::more("Branch", id));
+                }
+            } else if menu == 65 {
+                each(Entry::new("Save", symbol("save")));
+            } else if menu == 128 {
+                each(Entry::new("Save as", symbol("save-as")));
+            } else if menu == 999 {
+                each(Entry::new("Find", symbol("find")));
+            }
+        }
+    }
+
+    let template = compile(HTML, CSS).unwrap();
+    let mut view = Box::new(Document::EMPTY);
+    text_model::bind_into(&template, &App(State::CLOSED), &mut view).unwrap();
+    let mut layout = Layout::EMPTY;
+    Layout::compute_into(&view, WIDTH, HEIGHT, &[0; MAX_NODES], &mut layout).unwrap();
+    State::CLOSED.show(&Wide, &mut view, &layout).unwrap();
+    let scene = Scene::from_document(&view, WIDTH, HEIGHT).unwrap();
+    let key = |name| input::key_event(&view, &scene, ID, Key::Shortcut(symbol(name)));
+    for name in ["save", "save-as"] {
+        let event = key(name).unwrap_or_else(|| panic!("missing shortcut for {name}"));
+        event.validate(ID, &view).unwrap();
+        assert_eq!((event.kind, event.action), (input::COMMAND, symbol(name)));
+    }
+    assert!(key("find").is_none());
+}
+
+#[test]
 fn accelerators_reach_every_level_only_while_the_menus_are_closed() {
     let mut w = Window::new((WIDTH, HEIGHT));
     let mut key = |name: &str| w.key(Key::Shortcut(symbol(name)));

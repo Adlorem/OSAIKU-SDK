@@ -238,3 +238,100 @@ fn the_light_palette_prefers_a_light_variant_of_the_same_name() {
     assert_eq!(paint("glyph.light", Theme::Dark)[0].1, 3);
     assert!(paint("glyp", Theme::Light).is_empty());
 }
+
+/// What is drawn: pictures by their place and width, and texts by their place.
+#[derive(Default)]
+struct Parts {
+    images: Vec<(Rect, u16)>,
+    texts: Vec<(Rect, String)>,
+}
+impl Painter for Parts {
+    fn fill_alpha(&mut self, _: Rect, _: u32, _: u8, _: Rect) {}
+    fn text(&mut self, at: Rect, text: &str, _: u16, _: u32, _: Rect) {
+        self.texts.push((at, text.into()));
+    }
+    fn line(&mut self, _: (i32, i32), _: (i32, i32), _: u32, _: Rect) {}
+    fn image(&mut self, at: Rect, image: &'static Image, _: Rect) {
+        self.images.push((at, image.width));
+    }
+}
+fn parts(view: &osaiku_ui::Document) -> (Parts, Vec<Rect>) {
+    let mut parts = Parts::default();
+    let scene = Scene::from_document(view, 200, 200)
+        .unwrap()
+        .with_images(&IMAGES);
+    scene.paint(&mut parts);
+    let places = scene.layout().nodes[..view.len as usize].iter();
+    (parts, places.map(|p| p.bounds).collect())
+}
+
+#[test]
+fn a_button_has_its_picture_beside_its_words_or_alone() {
+    let html = r#"<main id="r"><button id="a" action="a" src="mark">Save</button><button id="b" action="b" src="mark" icon-only>Save</button><button id="c" action="c" src="none">Save</button></main>"#;
+    let css = "button { width: fit-content; height: 30px; font-size: 16px; vertical-align: middle; } #b { width: 36px; padding: 8px; }";
+    let view = compile(html, css).unwrap();
+    let (drawn, places) = parts(&view);
+    let words = osaiku_ui::font::ui_font_text_width("Save", 16);
+    // 20 px for the picture and 8 between the two.
+    assert_eq!(places[1].width, 28 + words);
+    assert_eq!(places[2].width, 36);
+    assert_eq!(drawn.images.len(), 2);
+    assert_eq!(drawn.images[0].0.x, 8);
+    // Alone it lies in the middle, and its words are still there to be read out.
+    assert_eq!((drawn.images[1].0.x, drawn.images[1].0.y), (16, 43));
+    let texts: Vec<_> = drawn
+        .texts
+        .iter()
+        .map(|(at, text)| (at.x, &**text))
+        .collect();
+    // A picture that the program does not have leaves the words alone.
+    assert_eq!(texts, [(28, "Save"), (0, "Save")]);
+    let scene = Scene::from_document(&view, 200, 200).unwrap();
+    assert!(scene
+        .semantics()
+        .filter(|s| s.action != 0)
+        .all(|s| s.text == "Save" && s.value.is_none()));
+    // It travels, and the words can change without the picture.
+    let mut bytes = [0; osaiku_ui::MAX_WIRE];
+    let len = view.encode(&mut bytes).unwrap();
+    assert_eq!(osaiku_ui::Document::decode(&bytes[..len]).unwrap(), view);
+    let mut other = view;
+    other.set_text(1, "Zapisz").unwrap();
+    assert_eq!(parts(&other).0.images.len(), 2);
+    other.nodes[1].set_icon("", false);
+    other.validate().unwrap();
+    assert_eq!(parts(&other).0.images.len(), 1);
+    for markup in [
+        r#"<main id="r"><button id="b" action="b" icon-only>x</button></main>"#,
+        r#"<main id="r"><p id="p" icon-only>x</p></main>"#,
+        r#"<main id="r"><button id="b" action="b" src="a b">x</button></main>"#,
+    ] {
+        assert!(compile(markup, "").is_err(), "{markup}");
+    }
+}
+
+#[test]
+fn a_text_that_wraps_is_as_high_as_its_lines() {
+    let text = "Ala ma kota, a kot ma Alę i jej psa";
+    let html = format!(
+        r#"<main id="r"><div id="row"><p id="note">{text}</p><p id="side">x</p></div><p id="after">x</p></main>"#
+    );
+    let css = "main { padding: 0px; } #row { flex-direction: row; gap: 10px; } p { font-size: 16px; } #note { text-wrap: wrap; padding: 5px; } #side { width: 90px; }";
+    let view = compile(&html, css).unwrap();
+    let (drawn, places) = parts(&view);
+    let id = |name: &str| {
+        (0..view.len as usize)
+            .find(|i| view.nodes[*i].id == osaiku_ui::symbol(name))
+            .unwrap()
+    };
+    let lines: Vec<_> = drawn.texts.iter().filter(|(_, t)| t != "x").collect();
+    assert!(lines.len() > 2, "{:?}", drawn.texts);
+    let whole: Vec<_> = lines.iter().map(|(_, t)| &**t).collect();
+    assert_eq!(whole.join(" "), text);
+    for (row, (at, line)) in lines.iter().enumerate() {
+        assert_eq!((at.x, at.y), (5, 5 + 20 * row as i32));
+        assert!(osaiku_ui::font::ui_font_text_width(line, 16) <= 90);
+    }
+    assert_eq!(places[id("note")].height, 10 + 20 * lines.len() as u32);
+    assert_eq!(places[id("after")].y, 10 + 20 * lines.len() as i32);
+}

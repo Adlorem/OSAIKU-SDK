@@ -748,17 +748,26 @@ something visible changed.
 
 A process can own a static `threads::TaskPool<N>`. No application gets a pool
 automatically. `N` caps additional workers. They start on demand, use a 64 KiB
-stack each, sleep on latched events and live until process exit. They share the
+stack each, sleep on latched events and live until process exit. A second number is
+another size of the stack, `TaskPool<1, MAX_STACK_BYTES>` for 1 MiB. They share the
 signed thread and memory budgets with the rest of the application. The kernel
 chooses CPUs. Pool workers have native SDK TLS and cannot call library code
-that requires initialization of a foreign runtime.
+that requires initialization of a foreign runtime. In a program that is built with the
+standard library by `tools/std_build.py`, `threads::library::begin()` at the start of
+`_start` gives each of them its `thread_local!` variables too.
+
+`threads::OwnThread` is one thread with a function that never returns and a stack of a
+chosen size, for an engine that keeps its state between commands. `own::sleep` waits for
+`wake`, and a `wake` that came before it is not lost. `own::wake_window` makes the window
+call `poll`; every thread of the program may call it, also a task that wants to show how
+far it is.
 
 Use `try_submit` with a static, synchronized input and a function that publishes
 its own result before returning. Completion wakes the window mailbox. A busy
 pool or rejected worker leaves responsibility for the pending task with the
 caller. Retain the newest applicable request and retry later. Fewer than `N` tasks
-run at once on a computer with few processors, one with two of them. Only the end of a
-task wakes the window: a worker cannot report progress in the middle. The same input
+run at once on a computer with few processors, one with two of them. The end of a task
+wakes the window by itself. The same input
 can be submitted more than once, so guard mutable state and stale completions.
 
 On a **background** worker, `for_each_range` and `for_each_chunk_mut` split
@@ -771,7 +780,7 @@ returns the exact bounding rectangle of changed pixels. `surface::fingerprint_ro
 computes per-row change hints in parallel. Keep a valid base for both operations.
 All presentation and sealing stays on the owning thread.
 
-[worker.rs](../examples/paint/src/worker.rs) of the paint example is a small, safe
+[`osaiku_program::worker`](../program/src/worker.rs) is a small, safe
 way to hand a value to such a task and get it back.
 
 ### Retained application images
@@ -780,7 +789,7 @@ way to hand a value to such a task and get it back.
 compiled into a program. `WindowApplication::pictures` can also lend the scene
 a [PictureSource](../ui/src/image.rs). It supplies a `FrameImage` for a named
 `ui-icon` from the current frame. The pixels borrow the source. A painter must
-finish reading them before `frame_image` returns. See the [editor example](../examples/paint/src/pictures.rs).
+finish reading them before `frame_image` returns. See [`osaiku_program::pictures`](../program/src/pictures.rs).
 
 A hosted window that already paints a bitmap can return true from
 `WindowApplication::prefer_shared_surface`. The SDK keeps two reusable

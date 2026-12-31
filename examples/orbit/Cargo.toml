@@ -10,6 +10,7 @@ native = []
 [dependencies]
 osaiku-heap = { path = "../../heap" }
 osaiku-image = { path = "../../image" }
+osaiku-program = { path = "../../program" }
 osaiku-runtime = { path = "../../runtime" }
 osaiku-ui = { path = "../../ui", default-features = false }
 

@@ -1,5 +1,11 @@
 # Reproducing low memory and service failures
 
+For file transfers without rendering, call `computer.opened(identity)` and
+`app.submitted(identity)` with the same window and keep `computer.run()` alive.
+`computer.offer_file(&mut app, name)` sends the file and revokes a refused
+scope without polling. A test can deliver the next request while a decoder
+or encoder is still busy. `Desk::hand_over` also settles the window.
+
 Put the allocator in the **host integration test binary**. Only one global
 allocator can be installed. Keep the native allocator in the native binary.
 

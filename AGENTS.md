@@ -16,8 +16,8 @@ How to work:
 
 1. Make the project beside the SDK, not inside it. Change nothing in the SDK to make a
    program work. If something is missing there, say so.
-2. Copy `worker.rs`, `pictures.rs`, `files.rs`, `safety.rs` and `view.rs` from the paint
-   example where you need them. They are written for that and have their traps behind them.
+2. Take files, workers, changing pictures, lists, fields and the safety copy from
+   `osaiku-program`. Its modules are what paint uses, with their traps behind them.
 3. Test with `osaiku-testkit`, save `desk.picture()` as PNG and look at it. Without that
    you do not know what the window looks like.
 4. Build for the system early, not only at the end: `no_std` and the size of the state
