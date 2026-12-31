@@ -15,8 +15,9 @@ pub const SYSCALL: u64 = 435;
 /// How many are kept. The oldest one makes room.
 pub const CAPACITY: usize = 25;
 pub const SOURCE_BYTES: usize = 64;
-pub const TITLE_BYTES: usize = 48;
-pub const DETAIL_BYTES: usize = 96;
+// Two bytes for most letters of many languages.
+pub const TITLE_BYTES: usize = 96;
+pub const DETAIL_BYTES: usize = 192;
 
 /// What the system is asked for. All but the first need the right to read.
 pub mod op {
