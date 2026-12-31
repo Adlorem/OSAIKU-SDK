@@ -160,7 +160,7 @@ impl Window {
             facts: engine.facts,
             engine: Worker::new(engine, Engine::work),
             jobs: Vec::new(),
-            keeper: Worker::new(Keeper::new(), Keeper::work),
+            keeper: Worker::new(Keeper::with_legacy(b""), Keeper::work),
             keeper_due: true,
             refused: false,
             // The second one is never shown: it is what the wheel presses.

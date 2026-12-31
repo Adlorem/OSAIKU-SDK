@@ -124,21 +124,25 @@ fn encode(entries: &[Entry]) -> Vec<u8> {
     }
     bytes
 }
-/// What there is. Only an absent or empty index means that there is nothing.
-fn index() -> Result<Vec<Entry>, u64> {
+mod legacy;
+/// An existing empty index is authoritative even if an old copy survived cleanup.
+fn read_index() -> Result<Option<Vec<Entry>>, u64> {
     let mut bytes = Vec::new();
     loop {
         let at = bytes.len();
         bytes.resize(at + CAPACITY, 0);
         let length = match read(INDEX, at, &mut bytes[at..]) {
-            Err(status::UNAVAILABLE) if at == 0 => return Ok(Vec::new()),
+            Err(status::UNAVAILABLE) if at == 0 => return Ok(None),
             result => result?,
         };
         bytes.truncate(at + length);
         if length < CAPACITY {
-            return decode(&bytes).ok_or(status::FAILED);
+            return decode(&bytes).map(Some).ok_or(status::FAILED);
         }
     }
+}
+fn index() -> Result<Vec<Entry>, u64> {
+    Ok(read_index()?.unwrap_or_default())
 }
 fn name(part: u8) -> String {
     format!("part-{part}")
@@ -154,25 +158,29 @@ fn free(entries: &[Entry]) -> impl Iterator<Item = u8> + '_ {
     (0..PARTS as u8).filter(|p| !entries.iter().any(|e| e.parts.contains(p)))
 }
 
-/// Put a new copy in the place of the last one with this key.
-fn store(entries: &mut Vec<Entry>, key: u64, title: &str, bytes: &[u8]) -> Result<(), Trouble> {
+/// Write unused parts. Publish the index only once the entire set is ready.
+fn stage(entries: &[Entry], key: u64, title: &str, bytes: &[u8]) -> Result<Entry, u64> {
     let count = bytes.len().div_ceil(MAX_FILE_BYTES);
     let parts: Vec<u8> = free(entries).take(count).collect();
     if parts.len() < count {
-        return Err(Trouble::Document);
+        return Err(status::BUSY);
     }
-    for (part, bytes) in parts.iter().zip(bytes.chunks(MAX_FILE_BYTES)) {
-        if write(&name(*part), bytes).is_err() {
-            clear(&parts);
-            return Err(Trouble::Document);
+    for (i, bytes) in bytes.chunks(MAX_FILE_BYTES).enumerate() {
+        if let Err(error) = write(&name(parts[i]), bytes) {
+            clear(&parts[..=i]);
+            return Err(error);
         }
     }
-    let new = Entry {
+    Ok(Entry {
         key,
         title: title[..title.floor_char_boundary(MAX_TITLE)].into(),
         length: bytes.len() as u64,
         parts,
-    };
+    })
+}
+/// Put a new copy in the place of the last one with this key.
+fn store(entries: &mut Vec<Entry>, key: u64, title: &str, bytes: &[u8]) -> Result<(), Trouble> {
+    let new = stage(entries, key, title, bytes).map_err(|_| Trouble::Document)?;
     let old = match entries.iter_mut().find(|e| e.key == key) {
         Some(old) => core::mem::replace(old, new).parts,
         None => {
@@ -220,13 +228,18 @@ fn keep(copies: &[Copy]) -> Result<Vec<u64>, u64> {
     }
     Ok(missing)
 }
-fn found() -> Result<Vec<Found>, u64> {
-    let entries = index()?;
+fn found(legacy: Option<&[u8]>) -> Result<Vec<Found>, u64> {
+    let index = read_index()?;
+    let migrate = legacy.filter(|_| index.is_none());
+    let mut entries = index.unwrap_or_default();
     // The power went before these were emptied, and they take room.
     for part in free(&entries) {
         if matches!(read(&name(part), 0, &mut [0]), Ok(1)) {
             clear(&[part]);
         }
+    }
+    if let Some(header) = migrate {
+        entries = legacy::import(header)?;
     }
     let read = |e: Entry| Found {
         // A disk that failed once may work the second time.
@@ -237,14 +250,15 @@ fn found() -> Result<Vec<Found>, u64> {
     Ok(entries.into_iter().map(read).collect())
 }
 fn content(entry: &Entry) -> Result<Vec<u8>, u64> {
+    read_parts(entry.length as usize, entry.parts.iter().copied().map(name))
+}
+fn read_parts(length: usize, names: impl Iterator<Item = String>) -> Result<Vec<u8>, u64> {
     let mut bytes = Vec::new();
-    let length = entry.length as usize;
     bytes
         .try_reserve_exact(length)
         .map_err(|_| status::FAILED)?;
     bytes.resize(length, 0);
-    for (part, bytes) in entry.parts.iter().zip(bytes.chunks_mut(MAX_FILE_BYTES)) {
-        let name = name(*part);
+    for (name, bytes) in names.zip(bytes.chunks_mut(MAX_FILE_BYTES)) {
         for (block, out) in bytes.chunks_mut(CAPACITY).enumerate() {
             let want = out.len();
             if read(&name, block * CAPACITY, out)? != want {
@@ -272,6 +286,9 @@ fn read(name: &str, offset: usize, out: &mut [u8]) -> Result<usize, u64> {
         return Err(reply.status);
     }
     let length = reply.length as usize;
+    if length > out.len() {
+        return Err(status::FAILED);
+    }
     out[..length].copy_from_slice(&reply.bytes[..length]);
     Ok(length)
 }
@@ -283,6 +300,7 @@ pub struct Keeper {
     pub done: Care,
     // Nothing may destroy copies that we could not read.
     readable: Result<(), u64>,
+    legacy: Option<&'static [u8]>,
 }
 pub enum Task {
     Look,
@@ -316,6 +334,15 @@ impl Keeper {
             task: Task::Look,
             done: Care::Nothing,
             readable: Err(status::BUSY),
+            legacy: None,
+        }
+    }
+    /// Also import a previous version's single safety copy. Use an empty header
+    /// for raw bytes, or the prefix used before the title/data pairs.
+    pub fn with_legacy(header: &'static [u8]) -> Self {
+        Self {
+            legacy: Some(header),
+            ..Self::new()
         }
     }
     pub fn work(&mut self) {
@@ -323,7 +350,7 @@ impl Keeper {
             Task::Look => {
                 // Once more after a passing error of the disk. A lasting one must not
                 // make the window ask forever.
-                let result = found().or_else(|_| found());
+                let result = found(self.legacy).or_else(|_| found(self.legacy));
                 self.readable = result.as_ref().map(|_| ()).map_err(|e| *e);
                 match result {
                     Ok(copies) => Care::Found(copies),
@@ -457,7 +484,7 @@ mod tests {
         }
     }
     fn there() -> Vec<(u64, Vec<u8>)> {
-        let copies = found().unwrap().into_iter();
+        let copies = found(None).unwrap().into_iter();
         copies.map(|c| (c.key, c.data.unwrap())).collect()
     }
 
@@ -478,7 +505,7 @@ mod tests {
         computer.put_private_file("part-1", b"seen by nobody");
         assert_eq!(keep(&[new(1, b"two"), same(5)]), Ok(vec![]));
         assert_eq!(computer.private_file("part-1").unwrap(), b"seen by nobody");
-        let copies = found().unwrap();
+        let copies = found(None).unwrap();
         assert_eq!(copies[0].data, Ok(b"two".to_vec()));
         assert_eq!((copies[1].title.as_str(), copies.len()), ("d5", 2));
         assert_eq!(copies[1].data, Err(status::FAILED));

@@ -118,6 +118,9 @@ impl<F: Copy> Layout<F> {
         all
     }
     fn align(&mut self, room: f32, side: Side) {
+        if side == Side::Left {
+            return;
+        }
         let wide = if room.is_finite() {
             room
         } else {
@@ -155,11 +158,15 @@ impl<F: Copy> Layout<F> {
     }
     /// The gap between two letters that is nearest to this place, as a byte of the text.
     pub fn at(&self, (x, y): (f32, f32)) -> usize {
-        let below = |line: &&Line| y < line.area.y + line.area.height;
-        let line = self.lines.iter().find(below);
-        let line = line.unwrap_or(&self.lines[self.lines.len() - 1]);
+        let row = self
+            .lines
+            .partition_point(|line| line.area.y + line.area.height <= y);
+        let line = &self.lines[row.min(self.lines.len() - 1)];
         let letters = &self.letters[line.letters.clone()];
         for (i, letter) in letters.iter().enumerate() {
+            if letter.byte >= line.bytes.end {
+                break;
+            }
             let next = letters
                 .get(i + 1)
                 .map_or(line.area.x + line.area.width, |l| l.x);
@@ -182,16 +189,23 @@ impl<F: Copy> Layout<F> {
     }
     /// What is behind the letters of these bytes when they are chosen: a box for each line.
     pub fn boxes(&self, chosen: Range<usize>) -> impl Iterator<Item = Area> + '_ {
-        self.lines.iter().filter_map(move |line| {
-            let from = chosen.start.max(line.bytes.start);
-            let to = chosen.end.min(line.bytes.end);
-            let x = (from < to).then(|| self.x(line, from))?;
-            Some(Area {
-                x,
-                width: self.x(line, to) - x,
-                ..line.area
+        let start = self
+            .lines
+            .partition_point(|line| line.bytes.end <= chosen.start);
+        let end = chosen.end;
+        self.lines[start..]
+            .iter()
+            .take_while(move |line| line.bytes.start < end)
+            .filter_map(move |line| {
+                let from = chosen.start.max(line.bytes.start);
+                let to = chosen.end.min(line.bytes.end);
+                let x = (from < to).then(|| self.x(line, from))?;
+                Some(Area {
+                    x,
+                    width: self.x(line, to) - x,
+                    ..line.area
+                })
             })
-        })
     }
     fn x(&self, line: &Line, byte: usize) -> f32 {
         let letters = &self.letters[line.letters.clone()];
@@ -238,10 +252,25 @@ impl<M: Measure> Work<'_, M> {
             if letter != ' ' && x + step > self.room && index > first {
                 let (end, width, begin) = cut.take().unwrap_or((byte, x, index));
                 self.line(from..end, first..begin, width);
-                let moved = self.all.letters.get(begin).map_or(x, |letter| letter.x);
-                let rest = &mut self.all.letters[begin..];
-                rest.iter_mut().for_each(|letter| letter.x -= moved);
-                (first, from) = (begin, rest.first().map_or(byte, |letter| letter.byte));
+                let mut moved = self.all.letters.get(begin).map_or(x, |letter| letter.x);
+                for i in begin..index {
+                    let old = self.all.letters[i];
+                    let left = old.x - moved;
+                    self.all.letters[i].x = left;
+                    if old.letter == '\t' {
+                        // Tab stops start at the new margin. Every following
+                        // letter moves by the difference in tab widths too.
+                        let after = self.all.letters.get(i + 1).map_or(x, |l| l.x);
+                        moved = after - (left + self.step('\t', None, old.face, left));
+                    }
+                }
+                (first, from) = (
+                    begin,
+                    self.all
+                        .letters
+                        .get(begin)
+                        .map_or(byte, |letter| letter.byte),
+                );
                 x -= moved;
                 step = self.step(letter, next, face, x);
                 // What went to the next line can be too long for that one as well.
@@ -704,6 +733,19 @@ mod tests {
         let layout = lay("a\tb\t\tc", 100);
         let x: Vec<_> = layout.letters().map(|(_, l)| l.x).collect();
         assert_eq!(x, [0.0, 10.0, 40.0, 50.0, 80.0, 120.0]);
+    }
+
+    #[test]
+    fn wrapped_tabs_and_trailing_spaces_use_the_visible_line() {
+        let layout = lay("a b\tc", 4);
+        assert_eq!(layout.lines().len(), 3);
+        assert_eq!(layout.lines()[1].area.width, 40.0);
+        assert_eq!(layout.caret(4).x, 0.0);
+        let layout = lay("a    b", 4);
+        assert_eq!(layout.at((32.0, 0.0)), 1);
+        assert_eq!(layout.at((0.0, 15.0)), 5);
+        assert_eq!(layout.boxes(5..6).count(), 1);
+        assert_eq!(layout.boxes(1..5).count(), 0);
     }
 
     fn ink(letters: &mut Letters, face: Face, text: &str) -> (Vec<u32>, f32) {

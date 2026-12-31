@@ -686,6 +686,12 @@ and a power cut between two writes does no harm. Its `Keeper` goes into a `Worke
   work is in files. The answer names the documents that have no new copy, for example
   because there was no room. They keep the last one, and the others are safe.
 
+When upgrading an application that used the previous single copy, start with
+`Keeper::with_legacy(b"")` for a raw file. For a list written with the former
+`append_document`, pass the exact header your application wrote before the first
+title. The first successful lookup publishes all documents together before retiring
+the old copy. An existing index, even an empty one, takes precedence.
+
 All copies together have up to 252 MiB, and `private_data_bytes` needs room for all of
 them, once more for the largest one, and 64 KiB. `Window::protect` in
 [app.rs](../examples/paint/src/app.rs) decides when. With several documents a `Shelf`
