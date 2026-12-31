@@ -4,6 +4,7 @@ use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 pub mod pack;
+pub mod plural;
 
 pub const EN: u64 = u16::from_le_bytes(*b"en") as u64;
 pub const PL: u64 = u16::from_le_bytes(*b"pl") as u64;
@@ -63,26 +64,35 @@ impl Message {
     }
 }
 
-/// Decimal punctuation for quantities displayed by an application.
-pub fn decimal_separator() -> char {
-    if is_polish(current()) {
-        ','
-    } else {
-        '.'
+/// The language in which this process shows its text.
+pub fn tag() -> pack::Tag {
+    match current() {
+        EN => pack::Tag::EN,
+        PL => pack::Tag::PL,
+        handle => pack::installed(handle).map_or(pack::Tag::EN, |p| p.tag),
     }
 }
 
-/// Select the cardinal noun form for a non-negative integer in the active language.
-pub fn count_noun(n: u64, one: Message, few: Message, many: Message) -> &'static str {
-    let tag = current();
-    let form = if n == 1 {
-        one
-    } else if is_polish(tag) && (2..=4).contains(&(n % 10)) && !(12..=14).contains(&(n % 100)) {
-        few
+/// Decimal punctuation for quantities displayed by an application.
+pub fn decimal_separator() -> char {
+    let tag = tag();
+    match tag.as_str().split('-').next() {
+        Some("en" | "he" | "hi" | "ja" | "ko" | "th" | "zh") => '.',
+        _ => ',',
+    }
+}
+
+/// The noun that stands with this number. The message holds all its forms, in
+/// the order of `plural::form` and separated by `|`.
+pub fn count_noun(n: u64, forms: Message) -> &'static str {
+    let text = forms.text();
+    // A message that a translation lacks comes in English, with its forms.
+    let tag = if core::ptr::eq(text, forms.0) {
+        pack::Tag::EN
     } else {
-        many
+        tag()
     };
-    form.for_tag(tag)
+    plural::choose(text, tag.as_str(), n)
 }
 
 pub struct Formatted<'a>(Message, &'a [fmt::Arguments<'a>]);

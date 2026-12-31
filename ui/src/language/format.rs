@@ -1,6 +1,8 @@
 //! The bounded TOML subset used in the installed plain-text catalogs.
 //! The caller owns the buffers and decides when a validated draft is published.
-pub const MAX_LABEL: usize = 256;
+/// Bytes of one text. A leaf of a view holds half of it: only what a program puts
+/// on several lines itself may be longer.
+pub const MAX_LABEL: usize = 512;
 /// Resource identifiers are ASCII. Translated labels are single-line, plain UTF-8.
 pub fn identifier(value: &str) -> bool {
     !value.is_empty()

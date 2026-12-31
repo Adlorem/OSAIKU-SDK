@@ -51,6 +51,15 @@ impl Tag {
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.0[..self.0.iter().position(|b| *b == 0).unwrap_or(32)]).unwrap()
     }
+    /// The language without its variants in capitals, as the taskbar shows it: "DE".
+    pub fn code(self) -> [u8; 32] {
+        let end = self.0.iter().position(|b| matches!(b, 0 | b'-'));
+        let mut code = [0; 32];
+        for (to, from) in code.iter_mut().zip(&self.0[..end.unwrap_or(0)]) {
+            *to = from.to_ascii_uppercase();
+        }
+        code
+    }
     pub fn local(self) -> bool {
         !matches!(self.as_str(), "" | "en" | "pl")
     }

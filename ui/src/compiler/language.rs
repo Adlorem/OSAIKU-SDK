@@ -26,22 +26,18 @@ enum Section<'a> {
     Translations,
 }
 
+/// Read a catalog. Only the English source has message sections.
 fn entries<'a>(
     input: &'a str,
     domain: &str,
-    english: bool,
+    language: &str,
 ) -> Result<BTreeMap<&'a str, &'a str>, String> {
+    let english = language == "en";
     let mut entries = BTreeMap::new();
     let mut section = Section::None;
     let (mut locale, mut saw_domain, mut saw_tag, mut translations) = (false, false, false, false);
     for (i, line) in input.lines().map(str::trim).enumerate() {
-        let invalid = || {
-            format!(
-                "{}:{}: invalid catalog entry",
-                if english { "en" } else { "pl" },
-                i + 1
-            )
-        };
+        let invalid = || format!("{language}:{}: invalid catalog entry", i + 1);
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -81,7 +77,7 @@ fn entries<'a>(
                 saw_tag = true;
                 continue;
             }
-            (Section::Locale, "language") if !english && !saw_tag && value == "pl" => {
+            (Section::Locale, "language") if !english && !saw_tag && value == language => {
                 saw_tag = true;
                 continue;
             }
@@ -107,6 +103,19 @@ fn entries<'a>(
     Ok(entries)
 }
 
+/// Read the translations of one domain into a language other than English. The
+/// caller checks them against the source of that domain.
+pub fn translations<'a>(
+    domain: &str,
+    language: &str,
+    text: &'a str,
+) -> Result<BTreeMap<&'a str, &'a str>, String> {
+    if language == "en" {
+        return Err("English is the source".to_string());
+    }
+    entries(text, domain, language)
+}
+
 /// Compile the package ID's English source and optional Polish translations.
 /// Omitted translations inherit English. An unknown key or mismatched format
 /// argument fails the build, before either resource can be packaged.
@@ -118,9 +127,9 @@ pub fn compile<'a>(
     if !identifier(domain) {
         return Err("invalid catalog domain".to_string());
     }
-    let english = entries(english, domain, true)?;
+    let english = entries(english, domain, "en")?;
     let polish = match polish {
-        Some(text) => entries(text, domain, false)?,
+        Some(text) => entries(text, domain, "pl")?,
         None => BTreeMap::new(),
     };
     if let Some(key) = polish.keys().find(|k| !english.contains_key(**k)) {

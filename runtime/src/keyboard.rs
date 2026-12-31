@@ -232,6 +232,20 @@ impl<'a> Layout<'a> {
         let at = if polish { 80 } else { 32 };
         padded(&self.bytes[at..at + Self::NAME_BYTES]).unwrap_or("")
     }
+    /// The name in the language of the system. The file has the English and the
+    /// Polish one; the pack of a language carries the others under the English one.
+    pub fn label(&self) -> &'a str {
+        use osaiku_ui::language::{current, pack, PL};
+        let (english, tag) = (self.name(false), current());
+        if tag == PL {
+            return self.name(true);
+        }
+        let id = osaiku_ui::symbol(english);
+        pack::installed(tag)
+            .and_then(|p| p.text(id, id))
+            .filter(|name| name.len() <= Self::NAME_BYTES)
+            .unwrap_or(english)
+    }
     /// Whether it has a second page, for Latin letters.
     pub fn has_latin(&self) -> bool {
         self.bytes[128] & LATIN != 0

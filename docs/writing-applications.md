@@ -602,6 +602,10 @@ them. A key is one of two things, by its name:
   `bind:text="l10n.<package id>.menu.file"`, with
   `messages::DOMAIN.localized(&model)` given to the encoder.
 
+A noun after a number has its forms in one message, `"file|files"`, and
+`osaiku_ui::language::count_noun(n, messages::FILES)` takes the right one.
+[The languages and their forms](native-runtime.md#following-the-system-language).
+
 A text needed in both places needs two keys. `app.name` is the name of the program
 on the desktop. The person can change the language while the window is open. The
 runtime asks for a new frame; only texts that you have stored need `language_changed`.
