@@ -58,11 +58,21 @@ pub fn languages(id: &str) {
     write("messages.rs", catalog.rust.as_bytes());
 }
 
-/// Link every program of this package as an application of the system. Does
-/// nothing in a build for the developer's own computer.
+/// Link every program of this package as an application of the system, with or
+/// without the standard library. Does nothing in a build for the developer's own
+/// computer.
 pub fn link() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../runtime/linker.ld");
+        // tools/std_build.py builds for this vendor.
+        let library = env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("osaiku");
+        let script = if library {
+            "linker-std.ld"
+        } else {
+            "linker.ld"
+        };
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../runtime")
+            .join(script);
         println!("cargo:rerun-if-changed={}", script.display());
         println!("cargo:rustc-link-arg-bins=-T{}", script.display());
     }

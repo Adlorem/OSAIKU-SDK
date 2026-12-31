@@ -25,10 +25,9 @@ unfinished renders, file permissions and tab selection are process-local.
   another edit arrives during a write, its recipe still needs saving. On
   failure the footer offers **Retry**. A failed read blocks editing to keep
   the only copy intact. Wait for the save to complete before closing the app.
-- Two helpers are shared by source with [Paint](../paint/src). To start an
-  independent project copy `files.rs` and `worker.rs` into `src`, remove
-  their two path attributes and set the Cargo package fields and dependency
-  paths as in [Writing an application](../../docs/writing-applications.md).
+- Files and workers come from [`osaiku-program`](../../program/src). To start an
+  independent project copy this folder and set the Cargo package fields and
+  dependency paths as in [Writing an application](../../docs/writing-applications.md).
 
 ## Building from the SDK directory
 

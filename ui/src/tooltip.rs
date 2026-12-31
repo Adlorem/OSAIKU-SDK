@@ -1,7 +1,7 @@
 //! Nonmodal help: a `ui-tooltip` leaf paints a question mark in normal flow,
 //! and its text above the view after a quiet hover or keyboard focus.
 use crate::{
-    font, input,
+    input,
     layout::{Layout, Rect},
     state,
     text_size::{length, Size, NOTE},
@@ -247,48 +247,9 @@ pub fn hit_index(
 }
 
 /// Word wrapping shared by overlay measurement and paint, including long words.
-#[derive(Clone)]
-pub struct Lines<'a> {
-    rest: &'a str,
-    width: u32,
-}
+pub use crate::font::Lines;
 pub fn lines(text: &str, width: u32) -> Lines<'_> {
-    Lines { rest: text, width }
-}
-impl<'a> Iterator for Lines<'a> {
-    type Item = &'a str;
-    fn next(&mut self) -> Option<Self::Item> {
-        self.rest = self.rest.trim_start();
-        if self.rest.is_empty() {
-            return None;
-        }
-        let mut end = self.rest.len();
-        let mut space = 0;
-        let mut advance = 0u32;
-        for (i, c) in self.rest.char_indices() {
-            if c == '\n' {
-                end = i;
-                break;
-            }
-            if c.is_whitespace() {
-                space = i;
-            }
-            advance += font::ui_text_glyph(c, FONT.px()).map_or(0, |g| g.advance());
-            if (advance + 32) / 64 > self.width {
-                end = if space > 0 {
-                    space
-                } else if i > 0 {
-                    i
-                } else {
-                    c.len_utf8()
-                };
-                break;
-            }
-        }
-        let (line, rest) = self.rest.split_at(end);
-        self.rest = rest;
-        Some(line.trim_end())
-    }
+    Lines::new(text, FONT.px(), width)
 }
 pub fn bounds(anchor: Rect, viewport: Rect, text: &str) -> Rect {
     let mx = 8.min(viewport.width / 2);

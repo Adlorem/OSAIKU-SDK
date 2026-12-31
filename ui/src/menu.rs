@@ -549,8 +549,9 @@ impl State {
 
     /// Add the open menus to a bound view, by a layout of this same view, and
     /// give the entry in use the focus. While all are closed, only their
-    /// accelerators are added, out of sight. Call it last, after the
-    /// application has set its own focus.
+    /// accelerators are added, out of sight. The search visits up to 128
+    /// distinct menus, starting at the bar and following enabled submenus
+    /// in breadth-first order. Call it last, after setting the focus.
     pub fn show(
         &self,
         tree: &(impl Tree + ?Sized),
@@ -874,7 +875,7 @@ fn accelerators(
     view: &mut Document,
     pattern: &Pattern,
 ) -> Result<(), Error> {
-    const MENUS: usize = 64;
+    const MENUS: usize = 128;
     let mut menus = [0; MENUS];
     let mut count = 0;
     let mut ready = [false; ACCELERATORS.len()];
@@ -1250,6 +1251,7 @@ pub(crate) fn paint(
     clip: Rect,
 ) {
     let columns = Columns::of(font);
+    // An icon that is not one of the masks has colours of its own.
     let mut mark = |x: i32, set: &ImageSet, side: u32| {
         let Some(image) = set.fit(side, side) else {
             return;
@@ -1261,7 +1263,11 @@ pub(crate) fn paint(
             width,
             height,
         };
-        painter.tinted_image(at, image, color, 255, clip);
+        if set.name.starts_with(crate::image::TINT_PREFIX) {
+            painter.tinted_image(at, image, color, 255, clip);
+        } else {
+            painter.image(at, image, clip);
+        }
     };
     let middle = r.x + (r.width.saturating_sub(columns.side) / 2) as i32;
     if value & item::ABOVE != 0 {

@@ -448,8 +448,72 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
             .or_else(|| self.images.iter().find(|set| set.name == name))
     }
 
-    /// Bind immutable host text without copying a Document-sized recipe. The
-    /// current single-line text subset has no text-dependent intrinsic metrics.
+    fn image_of(&self, symbol: u32) -> Option<&'a crate::image::ImageSet> {
+        let set = self
+            .images
+            .iter()
+            .find(|set| crate::symbol(set.name) == symbol)?;
+        self.image_named(set.name)
+    }
+    /// The picture of a button and the place that it leaves for the words: the two
+    /// are aligned together. None without such a picture; then the words stand alone.
+    fn button_icon(
+        &self,
+        painter: &mut impl Painter,
+        i: usize,
+        r: Rect,
+        s: Style,
+        clip: Rect,
+    ) -> Option<Rect> {
+        let node = &self.view.nodes[i];
+        let set = self.image_of(node.icon()?)?;
+        let words = if node.icon_alone() {
+            ""
+        } else {
+            self.text_of(i)
+        };
+        let (side, gap) = (
+            layout::icon_side(s.font_size),
+            layout::icon_gap(s.font_size),
+        );
+        let (room, taken) = if words.is_empty() {
+            ((r.width, r.height), r.width)
+        } else {
+            let words = font::ui_font_text_width(words, s.font_size)
+                + u32::from(self.view.decoration(s).semibold());
+            (
+                (side, side.min(r.height)),
+                (side + gap + words).min(r.width),
+            )
+        };
+        let image = set.fit(room.0, room.1)?;
+        let (width, height) = (u32::from(image.width), u32::from(image.height));
+        let start = r.x
+            + match s.text_align {
+                1 => (r.width - taken) / 2,
+                2 => r.width - taken,
+                _ => 0,
+            } as i32;
+        let at = Rect {
+            x: start + (room.0.saturating_sub(width) / 2) as i32,
+            y: r.y + (r.height.saturating_sub(height) / 2) as i32,
+            width,
+            height,
+        };
+        if set.name.starts_with(crate::image::TINT_PREFIX) {
+            painter.tinted_image(at, image, s.color, 255, clip);
+        } else {
+            painter.image(at, image, clip);
+        }
+        let left = (side + gap).min(taken);
+        Some(Rect {
+            x: start + left as i32,
+            width: if words.is_empty() { 0 } else { taken - left },
+            ..r
+        })
+    }
+    /// Bind immutable host text without copying a Document-sized recipe. Such text
+    /// is not measured: neither `fit-content` nor `text-wrap` follows it.
     /// Both paint and semantics read this same bounded binding; data is never
     /// interpreted as markup. Use Document::bind_into for transported updates.
     pub fn with_text_binding(mut self, binding: u32, text: &'a str) -> Result<Self, Error> {
@@ -501,8 +565,9 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                 kind: n.kind,
                 role: n.role,
                 text: semantic_label(n.kind, self.text_of(i)),
-                value: (n.value <= 10000 && !matches!(n.kind, Kind::TextArea | Kind::MenuItem))
-                    .then_some(n.value),
+                value: (n.value <= 10000
+                    && !matches!(n.kind, Kind::TextArea | Kind::MenuItem | Kind::Button))
+                .then_some(n.value),
                 series: &self.view.points
                     [n.series_start as usize..(n.series_start + n.series_len) as usize],
                 state: n.state
@@ -839,10 +904,33 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
                 Kind::TextInput => self.text_input(painter, i, r, s, p.clip),
                 Kind::Text | Kind::Button | Kind::Cell => {
                     let text = self.text_of(i);
-                    let at = aligned(r, text, s, decoration);
-                    painter.text(at, text, s.font_size, color, p.clip);
-                    if decoration.semibold() {
-                        painter.text(Rect { x: at.x + 1, ..at }, text, s.font_size, color, p.clip);
+                    let icon = self.button_icon(painter, i, r, s, p.clip);
+                    let mut words = |r: Rect, text: &str| {
+                        let at = aligned(r, text, s, decoration);
+                        painter.text(at, text, s.font_size, color, p.clip);
+                        if decoration.semibold() {
+                            let again = Rect { x: at.x + 1, ..at };
+                            painter.text(again, text, s.font_size, color, p.clip);
+                        }
+                    };
+                    if n.kind == Kind::Text && decoration.wraps() {
+                        let line = text_area::line_height(s.font_size);
+                        for (row, text) in
+                            crate::font::Lines::new(text, s.font_size, r.width).enumerate()
+                        {
+                            let at = Rect {
+                                y: r.y + (row as u32 * line) as i32,
+                                height: line,
+                                ..r
+                            };
+                            words(at, text);
+                        }
+                    } else {
+                        match icon {
+                            Some(left) if left.width == 0 => {}
+                            Some(left) => words(left, text),
+                            None => words(r, text),
+                        }
                     }
                 }
                 Kind::TextArea => self.text_area(painter, i, r, s, p.clip),
@@ -1592,7 +1680,7 @@ fn aligned(r: Rect, text: &str, s: Style, decoration: Decoration) -> Rect {
         _ => 0,
     };
     let spare = r.height as i32 - size as i32;
-    let y = match decoration.vertical_align & !Decoration::SEMIBOLD {
+    let y = match decoration.text_place() {
         1 => spare.div_euclid(2),
         2 => spare,
         _ => 0,

@@ -270,6 +270,17 @@ pub mod state {
     pub const FOCUS_RING: u8 = 128;
 }
 
+/// Bits of `Node::wants`: input that an element has to ask for, so that a program
+/// never gets an event that it was not written for.
+pub mod wants {
+    /// The secondary button of the pointer, as `input::CONTEXT`: `context-menu`.
+    pub const CONTEXT: u8 = 1;
+    /// Enter, Page Up and Page Down with Shift, Ctrl or Alt, and the function
+    /// keys, on an image with `key-input="all"`: `input::keys::Press::Held`.
+    pub const HELD_KEYS: u8 = 2;
+    pub const ALL: u8 = CONTEXT | HELD_KEYS;
+}
+
 /// Percent widths are encoded as negative percentages; i16::MAX is auto and
 /// [`FIT_WIDTH`] as wide as the content.
 /// u16::MAX denotes auto height; zero pixel dimensions retain CSS meaning.
@@ -351,7 +362,9 @@ pub struct Decoration {
     pub border_sides: u8,
     /// Text placement inside the content box: 0 top, 1 middle, 2 bottom;
     /// with [`Decoration::SEMIBOLD`], the element's own text in a heavier
-    /// weight (CSS `font-weight: 600`, not inherited).
+    /// weight (CSS `font-weight: 600`, not inherited); with
+    /// [`Decoration::WRAPS`], its own text in as many lines as it takes
+    /// (`text-wrap: wrap`, not inherited).
     pub vertical_align: u8,
     /// Vertical placement of a row's children: 0 start, 1 center, 2 end,
     /// 3 stretch (auto-height children fill the row).
@@ -379,8 +392,16 @@ impl Decoration {
     /// The UI typeface has one weight. A heavier one is the same glyph struck
     /// twice, a pixel apart, as browsers do for a face without a bold.
     pub const SEMIBOLD: u8 = 4;
+    pub const WRAPS: u8 = 8;
     pub fn semibold(self) -> bool {
         self.vertical_align & Self::SEMIBOLD != 0
+    }
+    pub fn wraps(self) -> bool {
+        self.vertical_align & Self::WRAPS != 0
+    }
+    /// 0 top, 1 middle, 2 bottom.
+    pub fn text_place(self) -> u8 {
+        self.vertical_align & !(Self::SEMIBOLD | Self::WRAPS)
     }
     pub const NONE: Self = Self {
         radius: 0,
@@ -400,7 +421,7 @@ impl Decoration {
         self.border_width <= Self::MAX_BORDER
             && self.border_sides <= 15
             && (self.border_width == 0) == (self.border_sides == 0)
-            && self.vertical_align & !Self::SEMIBOLD <= 2
+            && self.text_place() <= 2
             && self.align_items <= 3
             && self.border_token <= theme::TOKEN_COUNT
             && (usize::from(self.background_image) <= appearance::BACKGROUNDS.len()
@@ -445,7 +466,8 @@ pub struct Node {
     pub text_len: u16,
     pub bindings: [u32; 6],
     /// Percent value, the configuration index for Kind::VirtualList, the
-    /// anchor's x for Kind::Popup, or [`CHART_WITHOUT_AXES`] for Kind::Chart.
+    /// anchor's x for Kind::Popup, or [`CHART_WITHOUT_AXES`] for Kind::Chart. With
+    /// a picture on a Kind::Button whether it stands alone, see [`Node::icon`].
     pub value: u16,
     pub series_start: u16,
     pub series_len: u16,
@@ -453,11 +475,14 @@ pub struct Node {
     pub narrow: Style,
     pub breakpoint: u16,
     /// Requested vertical offset, clamped by the shared layout; the anchor's
-    /// y for Kind::Popup, which never scrolls.
+    /// y for Kind::Popup, which never scrolls, and the picture of a Kind::Button.
     pub scroll_y: u32,
     /// `Kind::TextArea` only: its horizontal scrollbar (`text_area::encode_horizontal_scroll`).
     /// Carried on the wire for text areas alone; zero on every other node.
     pub scroll_x: u8,
+    /// What the element takes besides, see [`wants`]. A host that does not know a bit
+    /// refuses the document.
+    pub wants: u8,
     /// Seven nonempty disabled/selected/focused combinations, wide then narrow.
     /// NO_STATE_STYLE reuses the corresponding base style.
     pub state_styles: [u8; 14],
@@ -479,6 +504,28 @@ impl Node {
             self.scroll_y = y.min(4096);
         }
     }
+    /// The picture of a button, as the [`symbol`] of its name: `<button src="…">`.
+    /// It takes the text's colour if its name begins with `tint-`, and its words
+    /// stand beside it.
+    pub fn icon(&self) -> Option<u32> {
+        (self.kind == Kind::Button && self.scroll_y != 0).then_some(self.scroll_y)
+    }
+    /// Whether a button shows its picture alone (`icon-only`). Its words are then for
+    /// who cannot see the picture.
+    pub fn icon_alone(&self) -> bool {
+        self.icon().is_some() && self.value == ICON_ALONE
+    }
+    /// Give a button a picture, or another one, or none with an empty name.
+    pub fn set_icon(&mut self, name: &str, alone: bool) {
+        if self.kind == Kind::Button {
+            self.scroll_y = if name.is_empty() { 0 } else { symbol(name) };
+            self.value = match (name, alone) {
+                ("", _) => Self::EMPTY.value,
+                (_, true) => ICON_ALONE,
+                (_, false) => ICON_AND_WORDS,
+            };
+        }
+    }
     pub const EMPTY: Self = Self {
         id: 0,
         parent: NONE,
@@ -497,10 +544,14 @@ impl Node {
         breakpoint: 0,
         scroll_y: 0,
         scroll_x: 0,
+        wants: 0,
         state_styles: [NO_STATE_STYLE; 14],
         inherited: [0; 16],
     };
 }
+
+const ICON_AND_WORDS: u16 = 0;
+const ICON_ALONE: u16 = 1;
 
 /// `Style::direction` of a row with `flex-wrap: wrap`: a child without room
 /// beside the ones before it starts the next line.
@@ -583,6 +634,13 @@ pub trait Bindings {
     fn get(&self, name: u32) -> Option<Value<'_>>;
 }
 
+/// Whether an element may ask for this much, see [`wants`].
+fn wants_valid(n: &Node) -> bool {
+    let menu = matches!(n.kind, Kind::Popup | Kind::MenuItem | Kind::Tooltip);
+    n.wants & !wants::ALL == 0
+        && (n.wants & wants::CONTEXT == 0 || n.action != 0 && !menu)
+        && (n.wants & wants::HELD_KEYS == 0 || n.state & state::KEY_INPUT != 0)
+}
 /// A text area whose program knows its letters, see `state::DRAG_POINTER`.
 fn area_places(n: &Node) -> bool {
     use state::{DRAG_POINTER, KEY_INPUT, TRACK_POINTER};
@@ -640,13 +698,14 @@ impl Document {
                 || (n.state & state::DRAG_POINTER != 0
                     && n.text_len == 0
                     && n.kind != Kind::TextArea)
+                || !wants_valid(n)
                 || !style_valid(&n.style)
                 || !style_valid(&n.narrow)
                 || n.breakpoint > 4096
                 || (n.value > 10001
                     && !(busy_turn(n.value).is_some()
                         && matches!(n.kind, Kind::Ring | Kind::ValueBar)))
-                || (n.scroll_y > 1_048_576 && n.kind != Kind::TextArea)
+                || (n.scroll_y > 1_048_576 && !matches!(n.kind, Kind::TextArea | Kind::Button))
                 || n.state_styles.iter().any(|index| {
                     *index != NO_STATE_STYLE && usize::from(*index) >= self.state_style_len as usize
                 })
@@ -719,6 +778,10 @@ impl Document {
                     || self.nodes[n.parent as usize].kind != Kind::Popup)
             {
                 return Err(Error::Structure);
+            }
+            // The value of a button says whether its picture stands alone.
+            if n.icon().is_some() && n.value > ICON_ALONE {
+                return Err(Error::Value);
             }
             // A popup is positioned by its anchor, never by a list row.
             if n.kind == Kind::Popup

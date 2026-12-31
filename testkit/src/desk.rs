@@ -63,6 +63,30 @@ pub struct Desk<A: WindowApplication> {
     _running: Running,
 }
 
+impl Computer {
+    /// Simulate Files sending an open request, without rendering a frame
+    /// or polling the application. This lets a test interleave file transfers
+    /// and worker completions. Call `opened` and `submitted` with the same window.
+    pub fn offer_file(&self, app: &mut impl WindowApplication, name: &str) -> bool {
+        let Some(scope) = self.hand_over(name) else {
+            return false;
+        };
+        let sender = ProcessEndpoint::new(ProcessId(1), 1);
+        let mut reply = [0; 256];
+        let length = {
+            let _scope = self.memory().enter();
+            app.host_message(sender, &scope.encode(), &mut reply)
+        };
+        let accepted = length
+            .and_then(|n| reply.get(..n))
+            .is_some_and(|bytes| scope.accepted(bytes));
+        if !accepted {
+            self.revoke(scope.token);
+        }
+        accepted
+    }
+}
+
 impl<A: WindowApplication> Desk<A> {
     /// Open the window on a new computer, with a content of this size.
     pub fn open(width: u32, height: u32) -> Self {
@@ -335,14 +359,38 @@ impl<A: WindowApplication> Desk<A> {
         let (x, y) = middle(self.scene().layout().nodes[found].clip, words);
         self.click_at(x, y);
     }
-    /// Turn the mouse wheel by one step, away from the person or towards them.
+    /// Press the secondary button there. False when nothing in the window takes it,
+    /// not even an open menu, which it closes.
+    pub fn context_at(&mut self, x: i32, y: i32) -> bool {
+        self.move_to(x, y);
+        let event = input::secondary_event(&self.view, &self.scene(), self.identity, x, y);
+        let taken = event.is_some();
+        if let Some(event) = event {
+            self.deliver(event.with_modifiers(&self.view, self.modifiers));
+        }
+        self.settle();
+        taken
+    }
+    /// Press it in the middle of an element.
+    pub fn context(&mut self, id: &str) -> bool {
+        let (x, y) = self.middle(id);
+        self.context_at(x, y)
+    }
+    /// Turn the mouse wheel by one step, away from the person or towards them, with
+    /// the keys that [`Self::hold`] holds.
     pub fn wheel(&mut self, up: bool) {
         let phase = if up {
             PointerPhase::WheelUp
         } else {
             PointerPhase::WheelDown
         };
-        let event = input::wheel_event(&self.view, &self.scene(), self.identity, phase);
+        let event = input::wheel_event(
+            &self.view,
+            &self.scene(),
+            self.identity,
+            phase,
+            self.modifiers,
+        );
         if let Some(event) = event {
             self.deliver(event);
         }
@@ -405,21 +453,7 @@ impl<A: WindowApplication> Desk<A> {
     /// Open a file in Files with this application. False when it does not take
     /// the file.
     pub fn hand_over(&mut self, name: &str) -> bool {
-        let Some(scope) = self.computer.hand_over(name) else {
-            return false;
-        };
-        let sender = ProcessEndpoint::new(ProcessId(1), 1);
-        let mut reply = [0; 256];
-        let length = {
-            let _scope = self.memory.enter();
-            self.app().host_message(sender, &scope.encode(), &mut reply)
-        };
-        let accepted = length
-            .and_then(|n| reply.get(..n))
-            .is_some_and(|bytes| scope.accepted(bytes));
-        if !accepted {
-            self.computer.revoke(scope.token);
-        }
+        let accepted = self.computer.clone().offer_file(self.app(), name);
         self.settle();
         accepted
     }

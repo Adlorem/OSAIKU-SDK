@@ -20,6 +20,8 @@ ui-text-input:focus { background-color: theme(input-focus); }
 .action-label { width: fit-content; height: 24px; vertical-align: middle; }
 .action-icon { width: 20px; height: 20px; }
 .action-icon-large { width: 28px; height: 28px; }
+/* `<button class="action action-square action-quiet" src="…" icon-only>`: one element,
+   whose words are for who cannot see the picture. */
 .action-square { width: 36px; padding: 8px; gap: 0px; border-width: 0px; }
 .action-round { width: 52px; height: 52px; padding: 12px; gap: 0px; border-width: 0px; border-radius: 26px; }
 /* The word of a button that shows only its mark, for who cannot see the mark.
