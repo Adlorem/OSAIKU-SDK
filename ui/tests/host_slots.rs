@@ -85,3 +85,68 @@ fn borrowed_host_text_is_literal_and_matches_painted_semantics() {
         Err(Error::Binding)
     ));
 }
+
+#[test]
+fn all_eight_host_bindings_keep_their_full_symbols_and_share_text() {
+    use osaiku_ui::{layout::Layout, MAX_LEAF_TEXT};
+
+    let mut markup = String::from(r#"<main id="root">"#);
+    for i in 0..9 {
+        markup.push_str(&format!(
+            r#"<span id="s{i}" bind:text="b{i}">fallback</span>"#
+        ));
+    }
+    markup.push_str(r#"<span id="again" bind:text="b0"></span></main>"#);
+    let doc = compile(&markup, "").unwrap();
+    let mut layout = Layout::EMPTY;
+    let longest = "Ż".repeat(MAX_LEAF_TEXT / 2);
+    let values = [longest.as_str(), "", "2", "3", "4", "5", "6", "7"];
+    let mut scene = Scene::prepare(&doc, 320, 400, &mut layout).unwrap();
+    for (i, text) in values.iter().enumerate().rev() {
+        scene = scene
+            .with_text_binding(symbol(&format!("b{i}")), text)
+            .unwrap();
+    }
+    let labels: Vec<_> = scene.semantics().skip(1).map(|s| s.text).collect();
+    assert_eq!(labels[..8], values);
+    assert_eq!(labels[8], "fallback");
+    assert_eq!(labels[9], longest);
+    assert!(matches!(
+        scene.with_text_binding(symbol("b8"), "9"),
+        Err(Error::Limit)
+    ));
+    let fresh = || Scene::from_document(&doc, 320, 400).unwrap();
+    assert!(matches!(
+        fresh()
+            .with_text_binding(symbol("b0"), "first")
+            .unwrap()
+            .with_text_binding(symbol("b0"), "second"),
+        Err(Error::Binding)
+    ));
+    assert!(matches!(
+        fresh().with_text_binding(0, ""),
+        Err(Error::Binding)
+    ));
+    assert!(matches!(
+        fresh().with_text_binding(symbol("b0"), &"x".repeat(MAX_LEAF_TEXT + 1)),
+        Err(Error::Text)
+    ));
+}
+
+#[test]
+fn host_binding_can_start_at_the_last_document_node() {
+    use osaiku_ui::MAX_NODES;
+
+    let mut markup = String::from(r#"<main id="root">"#);
+    for i in 1..MAX_NODES - 1 {
+        markup.push_str(&format!(r#"<span id="s{i}"></span>"#));
+    }
+    markup.push_str(r#"<span id="last" bind:text="label"></span></main>"#);
+    let doc = compile(&markup, "").unwrap();
+    assert_eq!(usize::from(doc.len), MAX_NODES);
+    let scene = Scene::from_document(&doc, 320, 400)
+        .unwrap()
+        .with_text_binding(symbol("label"), "Żółć")
+        .unwrap();
+    assert_eq!(scene.semantics().last().unwrap().text, "Żółć");
+}

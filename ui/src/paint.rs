@@ -191,13 +191,19 @@ fn fill_gradient(
     }
 }
 
+const MAX_TEXT_BINDINGS: usize = 8;
+const _: () = assert!(MAX_NODES <= u8::MAX as usize + 1);
+
 /// Bound to a layout produced for this exact immutable recipe. Hosts must keep
 /// the pair together through admission, rasterization and presentation.
 pub struct Scene<'a, L = Layout> {
     view: &'a Document,
     layout: L,
-    text_bindings: [(u32, &'a str); 8],
-    text_binding_len: usize,
+    // Keep the text slices contiguous. The first node using a binding
+    // supplies its full symbol from the immutable document.
+    text_bindings: [&'a str; MAX_TEXT_BINDINGS],
+    binding_nodes: [u8; MAX_TEXT_BINDINGS],
+    text_binding_len: u8,
     theme: theme::Theme,
     /// The host's accent: an `appearance::ACCENTS` index plus one; 0 keeps
     /// the one the palette comes with. One byte keeps the scene small.
@@ -209,6 +215,8 @@ pub struct Scene<'a, L = Layout> {
     private: Option<(u32, &'a str)>,
     pictures: Option<&'a dyn crate::image::PictureSource>,
 }
+const _: () = assert!(core::mem::size_of::<Scene<'_, &Layout>>() < 256);
+
 pub struct Semantic<'a> {
     pub id: u32,
     pub parent: Option<u32>,
@@ -271,21 +279,7 @@ impl Scrollbar {
 impl<'a> Scene<'a> {
     /// Use an already validated immutable publication layout.
     pub fn from_layout(view: &'a Document, layout: Layout) -> Result<Self, Error> {
-        if layout.len != view.len as usize || layout.len > MAX_NODES {
-            return Err(Error::Limit);
-        }
-        Ok(Self {
-            view,
-            layout,
-            text_bindings: [(0, ""); 8],
-            text_binding_len: 0,
-            theme: theme::Theme::Dark,
-            accent: 0,
-            images: &[],
-            letters: None,
-            private: None,
-            pictures: None,
-        })
+        Self::from_storage(view, layout)
     }
     /// Compose host-owned slots without creating a second paint/input layout.
     pub fn in_slots(
@@ -294,18 +288,7 @@ impl<'a> Scene<'a> {
         height: u32,
         slots: &[layout::HostSlot],
     ) -> Result<Self, Error> {
-        Ok(Self {
-            view,
-            layout: Layout::in_slots(view, width, height, slots)?,
-            text_bindings: [(0, ""); 8],
-            text_binding_len: 0,
-            theme: theme::Theme::Dark,
-            accent: 0,
-            images: &[],
-            letters: None,
-            private: None,
-            pictures: None,
-        })
+        Self::from_storage(view, Layout::in_slots(view, width, height, slots)?)
     }
     /// Native hosts use offsets from the immutable submitted recipe.
     pub fn from_document(view: &'a Document, width: u32, height: u32) -> Result<Self, Error> {
@@ -321,18 +304,7 @@ impl<'a> Scene<'a> {
         height: u32,
         scroll: &[u32; MAX_NODES],
     ) -> Result<Self, Error> {
-        Ok(Self {
-            view,
-            layout: Layout::compute(view, width, height, scroll)?,
-            text_bindings: [(0, ""); 8],
-            text_binding_len: 0,
-            theme: theme::Theme::Dark,
-            accent: 0,
-            images: &[],
-            letters: None,
-            private: None,
-            pictures: None,
-        })
+        Self::from_storage(view, Layout::compute(view, width, height, scroll)?)
     }
 }
 impl<'a> Scene<'a, &'a Layout> {
@@ -357,18 +329,7 @@ impl<'a> Scene<'a, &'a Layout> {
         scratch: &mut layout::Workspace,
     ) -> Result<Self, Error> {
         Layout::compute_in(view, width, height, scratch, workspace)?;
-        Ok(Self {
-            view,
-            layout: workspace,
-            text_bindings: [(0, ""); 8],
-            text_binding_len: 0,
-            theme: theme::Theme::Dark,
-            accent: 0,
-            images: &[],
-            letters: None,
-            private: None,
-            pictures: None,
-        })
+        Self::from_storage(view, workspace)
     }
 }
 impl<'a, L: AsRef<Layout>> Scene<'a, L> {
@@ -380,7 +341,8 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
         Ok(Self {
             view,
             layout,
-            text_bindings: [(0, ""); 8],
+            text_bindings: [""; MAX_TEXT_BINDINGS],
+            binding_nodes: [0; MAX_TEXT_BINDINGS],
             text_binding_len: 0,
             theme: theme::Theme::Dark,
             accent: 0,
@@ -535,32 +497,37 @@ impl<'a, L: AsRef<Layout>> Scene<'a, L> {
         if text.len() > MAX_LEAF_TEXT {
             return Err(Error::Text);
         }
-        if binding == 0
-            || !self.view.nodes[..self.view.len as usize]
-                .iter()
-                .any(|n| n.bindings[0] == binding)
-        {
+        if binding == 0 {
             return Err(Error::Binding);
         }
-        if self.text_bindings[..self.text_binding_len]
+        let node = self.view.nodes[..self.view.len as usize]
             .iter()
-            .any(|(id, _)| *id == binding)
-        {
+            .position(|n| n.bindings[0] == binding)
+            .ok_or(Error::Binding)? as u8;
+        let slot = usize::from(self.text_binding_len);
+        if self.binding_nodes[..slot].contains(&node) {
             return Err(Error::Binding);
         }
-        *self
-            .text_bindings
-            .get_mut(self.text_binding_len)
-            .ok_or(Error::Limit)? = (binding, text);
+        if slot == MAX_TEXT_BINDINGS {
+            return Err(Error::Limit);
+        }
+        self.binding_nodes[slot] = node;
+        self.text_bindings[slot] = text;
         self.text_binding_len += 1;
         Ok(self)
     }
     fn text_of(&self, index: usize) -> &str {
         let binding = self.view.nodes[index].bindings[0];
-        self.text_bindings[..self.text_binding_len]
-            .iter()
-            .find(|(id, _)| *id == binding)
-            .map_or_else(|| self.view.text_of(index), |(_, text)| *text)
+        // Several nodes can share a symbol. Match it even on later nodes.
+        if binding != 0 {
+            for slot in 0..usize::from(self.text_binding_len) {
+                let node = usize::from(self.binding_nodes[slot]);
+                if self.view.nodes[node].bindings[0] == binding {
+                    return self.text_bindings[slot];
+                }
+            }
+        }
+        self.view.text_of(index)
     }
     pub fn layout(&self) -> &Layout {
         self.layout.as_ref()
